@@ -28,7 +28,8 @@ extern MapUnitRecord x1_MapUnit[MAP_UNIT_COUNT];
  * motion update (a script placing the actor, a reset) is left as written: the step does not
  * cover it. A component written that way on two logic frames in a row is a move (a script that
  * carries the actor on an elevator writes its height on every logic frame) and is shown along
- * the step like the others. The motion update posed the actor before that write, so the field
+ * the step like the others, and so is the position of an actor that rides a moving map unit from
+ * the first such logic frame. The motion update posed the actor before that write, so the field
  * loop poses it again where it is shown (x1_ActStepPoseAgain).
  *
  * With pieces of a whole logic frame nothing is recorded and every transform is the original's.
@@ -47,6 +48,7 @@ typedef struct {
     float jump;           /* a move longer than this in one logic frame is shown at once, 0 for none */
     int actor;            /* a sudden move out of a slow one is shown at once too */
     float moved, turned;  /* what the logic frame before this one moved and turned it */
+    float way[3];         /* how the logic frame before this one moved it, a placement too; 0 after a jump */
     unsigned int placed;  /* the last logic frame in which it was placed, 0 for none */
     unsigned int live;    /* one bit per component that advances on the pieces */
     float theta;          /* the fraction of the logic frame reached */
@@ -121,10 +123,18 @@ static int stepActive(void) {
 }
 
 /* A move of one logic frame of at least this, and a turn, in which an actor did not move or turned
- * but little before is a placement: a person walks and runs by less. */
+ * but little before is a placement: a person walks and runs by less. After a placement the actor
+ * counts as at rest, but a move that goes on the way of the logic frame before, off it by at most
+ * STEP_GOES_ON of its length, is a step: a script that carries the actor on a lift that sets off at
+ * full speed places it on the first logic frame only. A move that a map unit makes in the same
+ * logic frame, off it by at most STEP_RIDES of its length, is a step too when the unit goes on its
+ * own way: the actor rides a lift that was already moving, also on the first logic frame after a
+ * jump onto it. */
 #define STEP_PLACED_MOVE 0.25f
 #define STEP_PLACED_TURN 1.0f
 #define STEP_PLACED_RATIO 3.0f
+#define STEP_GOES_ON 0.5f
+#define STEP_RIDES 0.0625f
 
 static void stepLengths(const StepRecord *record, const Vector4 *position, const Vector4 *rotation, float *moved,
                         float *turned) {
@@ -140,6 +150,45 @@ static void stepLengths(const StepRecord *record, const Vector4 *position, const
     }
     *moved = __builtin_sqrtf(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
     *turned = __builtin_sqrtf(way[3] * way[3] + way[4] * way[4] + way[5] * way[5]);
+}
+
+/* Whether the move of this logic frame goes on the way of the logic frame before. */
+static int stepGoesOn(const StepRecord *record, const Vector4 *position) {
+    const float before =
+        record->way[0] * record->way[0] + record->way[1] * record->way[1] + record->way[2] * record->way[2];
+    const float x = position->x - record->start[0] - record->way[0];
+    const float y = position->y - record->start[1] - record->way[1];
+    const float z = position->z - record->start[2] - record->way[2];
+
+    return before > 0.0f && x * x + y * y + z * z <= before * (STEP_GOES_ON * STEP_GOES_ON);
+}
+
+/* Whether the actor makes the move of this logic frame with a map unit that goes on its own way:
+ * it rides the unit. */
+static int stepRides(const StepRecord *record, const Vector4 *position) {
+    int i;
+
+    for (i = 0; i < MAP_UNIT_COUNT; i++) {
+        const StepRecord *unit = &sUnitStep[i];
+        const Vector4 *at = &x1_MapUnit[i].position;
+        float way[3];
+        float x;
+        float y;
+        float z;
+
+        if (unit->state != STEP_BEGUN || unit->serial != sStepSerial || unit->owner != x1_MapUnit[i].serial ||
+            !stepGoesOn(unit, at))
+            continue;
+        way[0] = at->x - unit->start[0];
+        way[1] = at->y - unit->start[1];
+        way[2] = at->z - unit->start[2];
+        x = position->x - record->start[0] - way[0];
+        y = position->y - record->start[1] - way[1];
+        z = position->z - record->start[2] - way[2];
+        if (x * x + y * y + z * z <= (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]) * (STEP_RIDES * STEP_RIDES))
+            return 1;
+    }
+    return 0;
 }
 
 /* Whether the transform is a placement, not a step: far from where the logic frame found it, a
@@ -162,7 +211,8 @@ static int stepPlaced(StepRecord *record, const Vector4 *position, const Vector4
         return 0;
     stepLengths(record, position, rotation, &moved, &turned);
     if (moved > record->jump ||
-        (record->actor && ((moved > STEP_PLACED_MOVE && moved > record->moved * STEP_PLACED_RATIO) ||
+        (record->actor && ((moved > STEP_PLACED_MOVE && moved > record->moved * STEP_PLACED_RATIO &&
+                            !stepGoesOn(record, position) && !stepRides(record, position)) ||
                            (turned > STEP_PLACED_TURN && turned > record->turned * STEP_PLACED_RATIO)))) {
         record->placed = sStepSerial;
         return 1;
@@ -176,21 +226,28 @@ static void stepBegin(StepRecord *record, int owner, Vector4 *position, Vector4 
     record->state = STEP_IDLE;
     if (!stepActive())
         return;
-    if (record->serial != 0 && record->serial + 1 == sStepSerial && record->owner == owner &&
-        record->placed != record->serial) {
+    if (record->serial != 0 && record->serial + 1 == sStepSerial && record->owner == owner) {
         float moved;
         float turned;
+        int jumped;
 
-        /* What the logic frame before made of it, up to this one's start. */
+        /* What the logic frame before made of it, up to this one's start. After a jump or a
+         * placement the actor counts as at rest; the way of a placement is kept (stepGoesOn), the
+         * way of a jump is not. */
         stepLengths(record, position, rotation, &moved, &turned);
-        if (record->jump > 0.0f && moved > record->jump) {
+        jumped = record->jump > 0.0f && moved > record->jump;
+        if (jumped || record->placed == record->serial) {
             record->moved = record->turned = 0.0f;
         } else {
             record->moved = moved;
             record->turned = turned;
         }
+        record->way[0] = jumped ? 0.0f : position->x - record->start[0];
+        record->way[1] = jumped ? 0.0f : position->y - record->start[1];
+        record->way[2] = jumped ? 0.0f : position->z - record->start[2];
     } else if (record->serial != sStepSerial) {
         record->moved = record->turned = 0.0f;
+        record->way[0] = record->way[1] = record->way[2] = 0.0f;
     }
     record->state = STEP_BEGUN;
     record->serial = sStepSerial;
@@ -218,11 +275,29 @@ static unsigned int stepScriptCutMask(const StepRecord *record, int owner) {
     return record->script_mask & ~record->script_prev_mask;
 }
 
+/* One bit per component that something wrote after the motion update: it holds neither the value
+ * the logic frame found nor the one the update posed the actor at. */
+static unsigned int stepLate(const StepRecord *record, Vector4 *position, Vector4 *rotation, Vector4 *scale) {
+    unsigned int late = 0;
+    int i;
+
+    if (!record->marked)
+        return 0;
+    for (i = 0; i < STEP_COMPONENTS; i++) {
+        const float end = *stepComponent(position, rotation, scale, i);
+
+        if (!stepSame(end, record->start[i]) && !stepSame(end, record->mark[i]))
+            late |= 1u << i;
+    }
+    return late;
+}
+
 /* Returns whether a component that was written after the motion update is shown along the step. */
 static int stepShow(StepRecord *record, int owner, Vector4 *position, Vector4 *rotation, Vector4 *scale) {
     const unsigned int lateBefore = record->late_serial + 1 == sStepSerial ? record->late : 0;
     const unsigned int scriptCut = stepScriptCutMask(record, owner);
-    unsigned int late = 0;
+    unsigned int late;
+    unsigned int carried;
     int moved = 0;
     int i;
 
@@ -233,11 +308,22 @@ static int stepShow(StepRecord *record, int owner, Vector4 *position, Vector4 *r
         record->state = STEP_IDLE;
         return 0;
     }
+    /* What was written after the motion update is kept for the next logic frame, a placement's
+     * too: what a script goes on writing then is shown along that frame. */
+    late = stepLate(record, position, rotation, scale);
+    record->late = late;
     /* A placement is not a step: it shows at once. */
     if (stepPlaced(record, position, rotation, scale)) {
         record->state = STEP_IDLE;
         return 0;
     }
+    /* A component written late is carried when it was written late on the logic frame before too,
+     * and so is the position of an actor that rides a map unit from the first such logic frame.
+     * What a script writes in this logic frame and did not write in the one before still shows at
+     * once (stepScriptCutMask), on a moving map unit too. */
+    carried = lateBefore;
+    if (record->actor && (late & ~lateBefore & 7u) != 0 && stepRides(record, position))
+        carried |= 7u;
     record->live = 0;
     for (i = 0; i < STEP_COMPONENTS; i++) {
         float *component = stepComponent(position, rotation, scale, i);
@@ -246,9 +332,8 @@ static int stepShow(StepRecord *record, int owner, Vector4 *position, Vector4 *r
 
         if (stepSame(end, record->start[i]))
             continue;
-        if (record->marked && !stepSame(end, record->mark[i])) {
-            late |= 1u << i;
-            if (!(lateBefore & (1u << i)))
+        if (late & (1u << i)) {
+            if (!(carried & (1u << i)))
                 continue;
             isLate = 1;
         }
@@ -261,7 +346,6 @@ static int stepShow(StepRecord *record, int owner, Vector4 *position, Vector4 *r
         *component = record->shown[i];
         record->live |= 1u << i;
     }
-    record->late = late;
     record->state = record->live != 0 ? STEP_SHOWN : STEP_IDLE;
     return moved;
 }
