@@ -713,6 +713,55 @@ void zr_gpu_texture_write_packed(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, 
 /* Returns the pipeline for a state, creating it on first use. */
 ZrGpuPipeline *zr_gpu_pipeline_get(ZrGpuDevice *d, const ZrGpuPipelineDesc *desc);
 int zr_gpu_pipeline_count(ZrGpuDevice *d);
+/* The draw programs the device's pipelines have needed: each distinct pair of vertex and fragment
+ * stages of the draw shader (the vertex stage alone for the depth prepass) with its constants (the
+ * second layer, the rule of whole levels, the discards, the dither), which the graphics library
+ * compiles. Pipelines that differ only in fixed states (blend, depth, mask, color mask, topology,
+ * formats) share a program. The count is of the programs asked for, whatever the library made or
+ * kept of them. For the thread that uses the device. */
+int zr_gpu_program_count(ZrGpuDevice *d);
+
+/* The draws a session can give, for zr_gpu_warm_draw_programs: whether some are lit per pixel,
+ * have a second layer, are dithered, read the ambient occlusion or are soft particles, and the
+ * sets of extra outputs (bit k: kind k) of the passes that draw the scene: a frame's pass has one
+ * of them, which the frame's content chooses. A set the device cannot draw is left out. */
+#define ZR_GPU_WARM_OUTPUT_SETS 4
+typedef struct ZrGpuWarmDesc {
+    uint8_t lighting;
+    uint8_t second;
+    uint8_t dither;
+    uint8_t occlude;
+    uint8_t soft_particle;
+    uint8_t output_set_count;
+    uint8_t output_sets[ZR_GPU_WARM_OUTPUT_SETS];
+} ZrGpuWarmDesc;
+/* Builds one pipeline of each draw program that the draws of desc can need, those without discards
+ * included, through zr_gpu_pipeline_get as a draw would, so that a later pipeline of one of them
+ * differs from one already built only in fixed states. What the device can draw of desc is asked
+ * first (zr_gpu_lighting_supported, zr_gpu_second_layers_supported, zr_gpu_outputs_supported); a
+ * question not asked before builds its own pipelines there, which are not counted. between,
+ * unless null, is then called with user, once before the first pipeline and after each program
+ * that no pipeline had needed before, and the warm-up stops when it returns false (what was built
+ * stays): the thread of a window takes its events there. It must not use the device. It is also
+ * called after a pipeline that the device could not build: that one is forgotten, with the shader
+ * modules and layouts made for it, its reason in the log and no warning, so that the draw that
+ * needs it makes all of it again and the library reports its error to that draw, as it would
+ * without the warm-up. The programs are compiled in the caller's float environment, as a draw's
+ * are in that of the thread that records it, and the rounding mode of that thread changes what is
+ * compiled: the caller is in that of its frames. Returns the number of programs built, and writes
+ * one line to the log with it, the pipelines and the time (which includes the questions asked
+ * first) when it built one, could not build one or was stopped before the end. For the thread that
+ * uses the device, outside a pass. */
+int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*between)(void *user), void *user);
+/* Whether zr_gpu_warm_draw_programs spares the later pipelines their compile on this device: on
+ * Direct3D 12 the graphics library (wgpu-native v29.0.1.1) compiles each stage of a program with
+ * DXC and keeps the result in memory by the stage's HLSL text and entry point, never between runs,
+ * and builds the rest of such a pipeline in a few milliseconds (docs/base/render-device.md has the
+ * details).
+ * On the other backends it keeps no compiled stage that a later pipeline could share: the driver
+ * gets each pipeline whole. ZOHAR_GPU_WARM=0 in the environment says no, ZOHAR_GPU_WARM=1 yes on
+ * every backend. */
+bool zr_gpu_warm_up_pays(ZrGpuDevice *d);
 
 /* Adds vertices to the frame's stream and returns the index of the first one. The vertices
  * are copied before the call returns. */

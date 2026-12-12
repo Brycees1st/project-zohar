@@ -625,6 +625,22 @@ typedef struct ZrAntialiasingLevel {
 void zr_antialiasing_level(int level, ZrAntialiasingLevel *out);
 void zr_context_set_picture_options(ZrContext *c, const ZrPictureOptions *options);
 void zr_context_picture_options(ZrContext *c, ZrPictureOptions *out);
+/* Builds the device's draw programs that the frames can need with the lighting, the shadows and the
+ * picture's options set so far (zr_gpu_warm_draw_programs), on a device where that spares the later
+ * draws their compile (zr_gpu_warm_up_pays), so that the frames of the game do not wait for them.
+ * reflections and glow say that the game's frames ask for the reflections (zr_frame_reflections)
+ * and give glowing parts (zr_frame_glow), as the game's picture additions tell. With the
+ * reflections' option on, the programs of the scene's passes are built for both sets of extra
+ * outputs of such a game, without the reflections' (a frame none of whose surfaces reflects) and
+ * with them; the glow's option counts for the output it reads only in a game that gives glowing
+ * parts. Waits for the submitted frames. From the game thread, at a moment it waits anyway (the
+ * session calls it at start-up, after the display settings and before its first turn). The
+ * programs are built in the float mode of game code (zrt_float_mode_enter), whatever the caller's:
+ * the frames of a game build theirs in it, and a program built under another rounding draws single
+ * pixels a level apart. between and user as for zr_gpu_warm_draw_programs; between is called in
+ * the caller's float environment. Returns the number of programs built. A program left out, or
+ * needed after a later change of a setting, is built by its first draw. */
+int zr_context_warm_draw_programs(ZrContext *c, bool reflections, bool glow, bool (*between)(void *user), void *user);
 /* The glow of a frame: the game drew the parts that glow into the capture slot's page, and the glow
  * of them is drawn here, over the picture: with options.glow, the light they throw on the surfaces
  * around them and their bloom, made by the render services. True when the services draw it, and the

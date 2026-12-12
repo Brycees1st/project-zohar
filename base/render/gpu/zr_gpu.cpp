@@ -252,6 +252,20 @@ struct AbovePlan {
     bool exact = true;
 };
 
+/* A draw program (zr_gpu_program_count): what the graphics library compiles for a pipeline of the
+ * draws, the module and entry point of each stage (names written in create_pipeline, which live as
+ * long as the program) and the constants of the fragment stage. */
+struct DrawProgram {
+    WGPUShaderModule vertex_module = nullptr, fragment_module = nullptr;
+    const char *vertex_entry = "", *fragment_entry = "";
+    uint8_t second = 0, level_rule = 0, discards = 0, dither = 0;
+    bool operator==(const DrawProgram &o) const {
+        return vertex_module == o.vertex_module && fragment_module == o.fragment_module && second == o.second &&
+               level_rule == o.level_rule && discards == o.discards && dither == o.dither &&
+               std::strcmp(vertex_entry, o.vertex_entry) == 0 && std::strcmp(fragment_entry, o.fragment_entry) == 0;
+    }
+};
+
 } // namespace
 
 struct ZrGpuTexture {
@@ -483,6 +497,8 @@ struct ZrGpuDevice {
     /* The library's pipelines by the key of their mask class: states that differ only in the
      * mask reference share one. */
     std::map<uint64_t, WGPURenderPipeline> handles;
+    /* The draw programs of the pipelines made (zr_gpu_program_count). */
+    std::vector<DrawProgram> programs;
     WGPURenderPipeline blit_pipeline = nullptr, ui_pipeline = nullptr;
 
     Stream vertex_stream, index_stream, surface_stream, second_stream;
@@ -1495,19 +1511,32 @@ WGPUTextureFormat library_format(int format) {
     }
 }
 
-void on_scope(WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView, void *user, void *);
-
-/* Pops the error scope pushed last and tells whether nothing failed inside it. */
-bool scope_passed(ZrGpuDevice *d) {
+/* What a popped error scope found: 1 nothing, -1 an error, with the library's message for the
+ * caller that asks for it. */
+struct ScopeResult {
     int result = 0;
+    std::string *reason = nullptr;
+};
+
+/* Pops the error scope pushed last and tells whether nothing failed inside it. reason, unless
+ * null, takes what the library says failed, when it is still empty. */
+bool scope_passed(ZrGpuDevice *d, std::string *reason = nullptr) {
+    ScopeResult result;
+    result.reason = reason;
     WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
     callback.mode = WGPUCallbackMode_AllowSpontaneous;
-    callback.callback = on_scope;
+    callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void *user,
+                           void *) {
+        ScopeResult *r = static_cast<ScopeResult *>(user);
+        r->result = status == WGPUPopErrorScopeStatus_Success && type == WGPUErrorType_NoError ? 1 : -1;
+        if (r->result < 0 && r->reason && r->reason->empty() && message.data)
+            r->reason->assign(message.data, message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length);
+    };
     callback.userdata1 = &result;
     wgpuDevicePopErrorScope(d->device, callback);
-    for (int tries = 0; result == 0 && tries < 1000; tries++)
+    for (int tries = 0; result.result == 0 && tries < 1000; tries++)
         wgpuDevicePoll(d->device, true, nullptr);
-    return result == 1;
+    return result.result == 1;
 }
 
 /* A pipeline of a state, or with above the draw number part (1 or 2) of the pixels whose blend
@@ -1704,6 +1733,25 @@ ZrGpuPipeline *create_pipeline(ZrGpuDevice *d, const ZrGpuPipelineDesc &desc, co
     }
     fragment.constantCount = constant_count;
     fragment.constants = constant_count ? constants : nullptr;
+    /* The program the library compiles for the pipeline (zr_gpu_program_count): a pipeline whose
+     * program was compiled before costs a few milliseconds where the library keeps programs. The
+     * time of a new one is taken only for the log's debug level. */
+    DrawProgram program;
+    program.vertex_module = module;
+    program.vertex_entry = vertex_entry;
+    if (!p->depth_only) {
+        program.fragment_module = fragment_module;
+        program.fragment_entry = fragment_entry;
+        program.second = p->second ? 1 : 0;
+        program.level_rule = p->second ? static_cast<uint8_t>(level_rule) : 0;
+        program.discards = p->discards ? 1 : 0;
+        program.dither = desc.dither && desc.view == ZR_GPU_VIEW_NONE ? 1 : 0;
+    }
+    const bool new_program = std::find(d->programs.begin(), d->programs.end(), program) == d->programs.end();
+    if (new_program)
+        d->programs.push_back(program);
+    const bool timed = new_program && zlog_enabled(log_channel(), ZLOG_DEBUG);
+    const auto program_start = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
 
     WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
     const bool has_depth = p->depth_only || desc.has_depth != 0;
@@ -1791,7 +1839,76 @@ ZrGpuPipeline *create_pipeline(ZrGpuDevice *d, const ZrGpuPipelineDesc &desc, co
         p->pipeline = wgpuDeviceCreateRenderPipeline(d->device, &pd);
         d->handles[key] = p->pipeline;
     }
+    if (timed)
+        zlog_write(log_channel(), ZLOG_DEBUG, "draw program %zu built in %.1f ms: %s, %s%s%s%s%s%s", d->programs.size(),
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - program_start).count(),
+                   vertex_entry, p->depth_only ? "no fragment stage" : fragment_entry, lit ? ", lit" : "",
+                   p->second ? ", second layer" : "", written ? ", extra outputs" : "",
+                   program.dither ? ", dithered" : "", p->discards || p->depth_only ? "" : ", no discards");
     return p;
+}
+
+/* The modules, layouts and buffers that create_pipeline makes for the first pipeline that needs
+ * them and keeps on the device: the programs of the sets of extra outputs, of the lit draws, of
+ * the draws that read the occlusion and of the soft particles, with the layouts and the uniform
+ * buffers of the last two. (The layouts of the lighting are not among them: a pipeline is lit only
+ * after zr_gpu_lighting_supported made them.) zr_gpu_warm_draw_programs notes them before a
+ * pipeline and gives those that a failed one made back (lazy_draw_forget). */
+struct LazyDraw {
+    WGPUShaderModule output_shaders[kOutputSets] = {}, lit_output_shaders[kOutputSets] = {};
+    WGPUShaderModule lit_shader = nullptr, draw_occlude_shader = nullptr, lit_occlude_shader = nullptr,
+                     draw_soft_shader = nullptr;
+    WGPUBindGroupLayout occlusion_layout = nullptr, soft_depth_layout = nullptr;
+    WGPUPipelineLayout draw_occlude_layout = nullptr, lit_occlude_layout = nullptr, draw_soft_layout = nullptr;
+    WGPUBuffer occlusion_uniform = nullptr, soft_depth_uniform = nullptr;
+};
+
+LazyDraw lazy_draw_objects(const ZrGpuDevice *d) {
+    LazyDraw made;
+    for (int set = 0; set < kOutputSets; set++) {
+        made.output_shaders[set] = d->output_shaders[set];
+        made.lit_output_shaders[set] = d->lit_output_shaders[set];
+    }
+    made.lit_shader = d->lit_shader;
+    made.draw_occlude_shader = d->draw_occlude_shader;
+    made.lit_occlude_shader = d->lit_occlude_shader;
+    made.draw_soft_shader = d->draw_soft_shader;
+    made.occlusion_layout = d->occlusion_layout;
+    made.soft_depth_layout = d->soft_depth_layout;
+    made.draw_occlude_layout = d->draw_occlude_layout;
+    made.lit_occlude_layout = d->lit_occlude_layout;
+    made.draw_soft_layout = d->draw_soft_layout;
+    made.occlusion_uniform = d->occlusion_uniform;
+    made.soft_depth_uniform = d->soft_depth_uniform;
+    return made;
+}
+
+/* Releases the objects of LazyDraw that the device has and before lacks, and forgets them, so
+ * that the next pipeline that needs one makes it again: one that the library refused would
+ * otherwise stay, and fail every later pipeline with an error that names only an invalid object.
+ * Nothing else holds them yet: the pipeline they were made for is gone. */
+void lazy_draw_forget(ZrGpuDevice *d, const LazyDraw &before) {
+    auto forget = [](auto &now, auto was, auto release) {
+        if (now && !was) {
+            release(now);
+            now = nullptr;
+        }
+    };
+    for (int set = 0; set < kOutputSets; set++) {
+        forget(d->output_shaders[set], before.output_shaders[set], wgpuShaderModuleRelease);
+        forget(d->lit_output_shaders[set], before.lit_output_shaders[set], wgpuShaderModuleRelease);
+    }
+    forget(d->lit_shader, before.lit_shader, wgpuShaderModuleRelease);
+    forget(d->draw_occlude_shader, before.draw_occlude_shader, wgpuShaderModuleRelease);
+    forget(d->lit_occlude_shader, before.lit_occlude_shader, wgpuShaderModuleRelease);
+    forget(d->draw_soft_shader, before.draw_soft_shader, wgpuShaderModuleRelease);
+    forget(d->draw_occlude_layout, before.draw_occlude_layout, wgpuPipelineLayoutRelease);
+    forget(d->lit_occlude_layout, before.lit_occlude_layout, wgpuPipelineLayoutRelease);
+    forget(d->draw_soft_layout, before.draw_soft_layout, wgpuPipelineLayoutRelease);
+    forget(d->occlusion_layout, before.occlusion_layout, wgpuBindGroupLayoutRelease);
+    forget(d->soft_depth_layout, before.soft_depth_layout, wgpuBindGroupLayoutRelease);
+    forget(d->occlusion_uniform, before.occlusion_uniform, wgpuBufferRelease);
+    forget(d->soft_depth_uniform, before.soft_depth_uniform, wgpuBufferRelease);
 }
 
 int present_mode_of(WGPUPresentMode mode) {
@@ -4677,6 +4794,236 @@ bool zr_gpu_second_layers_supported(ZrGpuDevice *d) {
 
 int zr_gpu_pipeline_count(ZrGpuDevice *d) {
     return static_cast<int>(d->pipelines.size());
+}
+
+int zr_gpu_program_count(ZrGpuDevice *d) {
+    return static_cast<int>(d->programs.size());
+}
+
+int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*between)(void *user), void *user) {
+    if (!d || !desc)
+        return 0;
+    const auto start = std::chrono::steady_clock::now();
+    /* What the device draws, asked first: a question not asked before builds pipelines of its
+     * own, which are not counted here and get no call of between. */
+    const bool lit = desc->lighting && zr_gpu_lighting_supported(d);
+    const bool second = desc->second && zr_gpu_second_layers_supported(d);
+    int sets[ZR_GPU_WARM_OUTPUT_SETS] = {};
+    int set_count = 0;
+    for (int k = 0; k < desc->output_set_count && k < ZR_GPU_WARM_OUTPUT_SETS; k++) {
+        const int set = desc->output_sets[k] & (kOutputSets - 1);
+        if (set != 0 && zr_gpu_outputs_supported(d, set))
+            sets[set_count++] = set;
+    }
+    const size_t programs_before = d->programs.size(), handles_before = d->handles.size();
+    /* stopped: the callback said to stop; cut: that left a state unbuilt. */
+    bool stopped = false, cut = false;
+    auto go_on = [between, user, &stopped] {
+        if (!stopped && between && !between(user))
+            stopped = true;
+        return !stopped;
+    };
+    go_on();
+    /* A pipeline made ahead of any draw is made under the error scopes that the library offers
+     * (it takes no scope for its internal errors, so a failure it reports as one is logged by the
+     * device's handler here, as it would be at the draw, and the pipeline stays): a state that no
+     * draw has tried on this device may fail to build. One that fails is forgotten, with its
+     * program, its place in the device's maps and the modules and layouts made for it
+     * (lazy_draw_forget), and the reason goes to the log without a warning, so that the draw that
+     * needs it makes all of it again and gets the library's own error, as it would without the
+     * warm-up. made is false for a pipeline that was there before, which is left as it is. */
+    int failed = 0;
+    std::string first_reason;
+    auto guard = [d] {
+        wgpuDevicePushErrorScope(d->device, WGPUErrorFilter_OutOfMemory);
+        wgpuDevicePushErrorScope(d->device, WGPUErrorFilter_Validation);
+    };
+    auto stands = [d, &failed, &first_reason](ZrGpuPipeline *p, bool made, size_t programs, size_t handles,
+                                              const LazyDraw &lazy) {
+        std::string reason;
+        const bool valid = scope_passed(d, &reason);
+        const bool memory = scope_passed(d, &reason);
+        if (valid && memory && p->pipeline)
+            return true;
+        if (!made)
+            return false;
+        if (d->handles.size() != handles) {
+            auto handle = d->handles.find(pipeline_handle_key(p->desc, 0, p->discards));
+            if (handle != d->handles.end()) {
+                if (handle->second)
+                    wgpuRenderPipelineRelease(handle->second);
+                d->handles.erase(handle);
+            }
+        }
+        const bool new_program = d->programs.size() != programs;
+        d->programs.resize(programs);
+        lazy_draw_forget(d, lazy);
+        failed++;
+        /* The library's reason comes as several indented lines; the log gets them as one, whole
+         * at the debug level and cut short in the summary. */
+        std::string line;
+        for (char c : reason) {
+            const bool space = c == ' ' || c == '\n' || c == '\r' || c == '\t';
+            if (!(space && (line.empty() || line.back() == ' ')))
+                line += space ? ' ' : c;
+        }
+        while (!line.empty() && line.back() == ' ')
+            line.pop_back();
+        if (line.empty())
+            line = "no reason given";
+        if (zlog_enabled(log_channel(), ZLOG_DEBUG)) {
+            /* A new program had its line and its number from create_pipeline already; the number
+             * goes to the next program. */
+            const std::string which =
+                new_program ? "draw program " + std::to_string(programs + 1) + " is forgotten, its pipeline"
+                            : "a pipeline of a program built before";
+            const char *kind = p->depth_only ? "depth only" : (p->lit ? "lit" : "not lit");
+            zlog_write(log_channel(), ZLOG_DEBUG, "%s could not be built ahead of its draws (%s%s%s%s%s%s%s): %s",
+                       which.c_str(), kind, p->second ? ", second layer" : "", p->desc.outputs ? ", extra outputs" : "",
+                       p->occlude ? ", occlusion" : "", p->soft_particle ? ", soft particle" : "",
+                       p->desc.dither ? ", dithered" : "", p->discards || p->depth_only ? "" : ", no discards",
+                       line.c_str());
+        }
+        if (first_reason.empty()) {
+            /* Cut between two characters of the library's UTF-8 text. */
+            size_t end = std::min<size_t>(line.size(), 240);
+            while (end > 0 && end < line.size() && (static_cast<unsigned char>(line[end]) & 0xC0) == 0x80)
+                end--;
+            first_reason = end < line.size() ? line.substr(0, end) + "..." : line;
+        }
+        return false;
+    };
+    /* A state and its copy without discards (taken by the draws whose pixels all pass), as a draw
+     * would make them. The pipelines of the factors above 1.0 and the clamp of the subtracting
+     * blends share the state's program. */
+    auto warm = [d, &stopped, &cut, &go_on, &guard, &stands](const ZrGpuPipelineDesc &state) {
+        if (stopped) {
+            cut = true;
+            return;
+        }
+        size_t programs = d->programs.size(), handles = d->handles.size();
+        const size_t pipelines = d->pipelines.size();
+        LazyDraw lazy = lazy_draw_objects(d);
+        guard();
+        ZrGpuPipeline *p = zr_gpu_pipeline_get(d, &state);
+        const bool made = d->pipelines.size() != pipelines;
+        if (!stands(p, made, programs, handles, lazy)) {
+            if (made) {
+                d->pipelines.erase(pipeline_key(p->desc));
+                delete p;
+                go_on();
+            }
+            return;
+        }
+        if (d->programs.size() != programs && !go_on())
+            return;
+        if (!p->kept_all && !p->depth_only && state.view == ZR_GPU_VIEW_NONE) {
+            programs = d->programs.size();
+            handles = d->handles.size();
+            lazy = lazy_draw_objects(d);
+            guard();
+            ZrGpuPipeline *all = create_pipeline(d, p->desc, nullptr, 0, false);
+            if (!stands(all, true, programs, handles, lazy)) {
+                delete all;
+                go_on();
+                return;
+            }
+            p->kept_all = all;
+            if (d->programs.size() != programs)
+                go_on();
+        }
+    };
+    ZrGpuPipelineDesc opaque = {};
+    opaque.color_mask = ZR_COLOR_MASK_RGB | ZR_COLOR_MASK_ALPHA;
+    opaque.has_depth = 1;
+    opaque.depth_test = ZR_DEPTH_GEQUAL;
+    opaque.depth_write = 1;
+    ZrGpuPipelineDesc blended = opaque;
+    blended.depth_write = 0;
+    blended.blend_enable = 1;
+    blended.blend_a = ZR_SEL_CS;
+    blended.blend_b = ZR_SEL_CD;
+    blended.blend_c = ZR_SEL_AS;
+    blended.blend_d = ZR_SEL_CD;
+    for (int l = 0; l <= (lit ? 1 : 0); l++) {
+        for (int s = 0; s <= (second ? 1 : 0); s++) {
+            /* The surfaces of the scene, which write the extra outputs of their pass from their
+             * vertices (dithered with the scene's dither), and the draws that write none. */
+            ZrGpuPipelineDesc state = opaque;
+            state.lighting = static_cast<uint8_t>(l);
+            state.second = static_cast<uint8_t>(s);
+            state.dither = desc->dither ? 1 : 0;
+            for (int k = 0; k < set_count; k++) {
+                state.outputs = state.output_write = static_cast<uint8_t>(sets[k]);
+                state.output_source = ZR_GPU_OUTPUT_VERTEX;
+                warm(state);
+                /* The pass's other draws that write the depth, which write zero to the outputs:
+                 * those of the scene dithered as it is, the 2D ones never. */
+                if (l == 0 && s == 0) {
+                    state.output_source = ZR_GPU_OUTPUT_ZERO;
+                    warm(state);
+                    if (state.dither) {
+                        state.dither = 0;
+                        warm(state);
+                        state.dither = 1;
+                    }
+                }
+            }
+            state.outputs = state.output_write = state.output_source = 0;
+            warm(state);
+            if (state.dither) {
+                state.dither = 0;
+                warm(state);
+            }
+        }
+        /* The translucent draws that read the ambient occlusion, which write no depth and so have
+         * neither a second layer nor the dither. */
+        if (desc->occlude) {
+            ZrGpuPipelineDesc state = blended;
+            state.lighting = static_cast<uint8_t>(l);
+            state.occlude = 1;
+            warm(state);
+        }
+    }
+    if (desc->soft_particle) {
+        ZrGpuPipelineDesc state = blended;
+        state.soft_particle = 1;
+        warm(state);
+    }
+    /* The depth prepass. */
+    ZrGpuPipelineDesc depth = {};
+    depth.depth_only = 1;
+    depth.has_depth = 1;
+    depth.depth_test = ZR_DEPTH_GEQUAL;
+    depth.depth_write = 1;
+    warm(depth);
+    const int built = static_cast<int>(d->programs.size() - programs_before);
+    if (built > 0 || failed > 0 || cut) {
+        const size_t pipelines = d->handles.size() - handles_before;
+        std::string left;
+        if (failed == 1)
+            left = ", 1 pipeline could not be built and is left to its draw (" + first_reason + ")";
+        else if (failed > 1)
+            left = ", " + std::to_string(failed) +
+                   " pipelines could not be built and are left to their draws (the first: " + first_reason + ")";
+        zlog_write(log_channel(), ZLOG_INFO, "draw programs built ahead of the draws: %d %s in %zu %s, %.0f ms%s%s",
+                   built, built == 1 ? "program" : "programs", pipelines, pipelines == 1 ? "pipeline" : "pipelines",
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
+                   left.c_str(), cut ? ", stopped by the caller" : "");
+    }
+    return built;
+}
+
+bool zr_gpu_warm_up_pays(ZrGpuDevice *d) {
+    if (!d)
+        return false;
+    if (const char *env = std::getenv("ZOHAR_GPU_WARM")) {
+        if (std::strcmp(env, "0") == 0)
+            return false;
+        if (std::strcmp(env, "1") == 0)
+            return true;
+    }
+    return std::strcmp(d->info.backend, "dx12") == 0;
 }
 
 uint32_t zr_gpu_vertices(ZrGpuDevice *d, const ZrGpuVertex *vertices, uint32_t count) {

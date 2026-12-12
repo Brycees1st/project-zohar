@@ -60,7 +60,7 @@ The game code is compiled with Clang only. A build with another compiler (the `g
 
 ### Graphics path tests
 
-The device layer, the render services and the scene renderer are tested once per graphics path of the machine. Each registration passes its path as an argument (`default`, `vulkan`) and skips with 77 when the machine lacks it. The device always comes from Vulkan, Direct3D 12 or Metal, so a machine with no adapter of those skips them all.
+The device layer, the render services and the scene renderer are tested once per graphics path of the machine. Each registration passes its path as an argument (`default`, `vulkan`) and skips with 77 when the machine lacks it. The device always comes from Vulkan, Direct3D 12 or Metal, so a machine with no adapter of those skips them all. On Windows the tests' devices come from Vulkan, since the build puts `dxcompiler.dll` beside `zohar` only; `test_zr_gpu` also takes `dx12` as its path, for a run by hand with that library copied beside it.
 
 `test_zr_antialias` checks the area filter at the factors 1.5, 2 and 3 against means weighted by coverage, the meaning of the levels and the supersampled sizes, SMAA on a synthetic stair edge (alpha and far pixels unchanged) and the history of TAA (an exact half mix on the next frame, an exact restart after a gap). The tests of the device layer and of the scene renderer also check the level of a mipmapped texture against the formula, a draw at the card's level with and without anisotropy, and the choices of the settings; `test_x2_texture_levels` checks the formula on the processor and the converter's round trip of the levels.
 
