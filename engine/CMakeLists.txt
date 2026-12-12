@@ -20,6 +20,7 @@ target_link_libraries(zohar_engine_saves PUBLIC zohar_base PRIVATE zohar_warning
 # runtime library, the rules of the console's float units and the vector library.
 if(CMAKE_C_COMPILER_ID MATCHES "Clang")
     add_library(zohar_engine_support STATIC support/zgs_compat.c support/zgs_vec.c
+        support/zgs_minimap.c
         support/zgs_texture_set.c support/zgs_loaded.c support/zgs_text.c support/zgs_card.c support/zgs_save_picture.c support/zgs_sound_clock.c support/zgs_quick_heal.c)
     target_include_directories(zohar_engine_support PUBLIC include)
     target_compile_options(zohar_engine_support PRIVATE -std=gnu17 -fno-strict-aliasing -fwrapv -fsigned-char)

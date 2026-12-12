@@ -12,6 +12,7 @@
 #include "x2_files.h"
 #include "x2_frame.h"
 #include "x2_options.h"
+#include "x2_minimap.h"
 #include "x2_overlay.h"
 #include "x2_port.h"
 #include "x2_release.h"
@@ -93,6 +94,7 @@ static int run(const ZGameRunArgs *args) {
     x2_saves_set_program(args->program);
     x2_files_set_disc_service(args->look_for_discs, args->wait_for_disc, args->service_user);
     x2_files_set_system(args->files);
+    x2_minimap_init(args->files);
     /* The game text, before the overlays keep the initial values of their data. */
     x2_text_mount(args->files, X2_TEXT_LANGUAGE);
     x2_overlay_init();

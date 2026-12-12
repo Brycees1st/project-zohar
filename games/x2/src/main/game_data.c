@@ -30,6 +30,7 @@
 #include "main/xgl_studio.h"
 #include "x2_step_audit.h"
 #include "x2_frame.h"
+#include "x2_minimap.h"
 #include "main/cfePlugIn.h"
 #include "main/control_entry.h"
 #include "main/xgl_font.h"
@@ -485,6 +486,7 @@ static void GameFieldDrawRun(void) {
             x2_uwamonoPlayerStepShow(x2_StepShown);
         }
         x2_XenoActorDisp();
+        x2_minimap_queue();
     }
     x2_xglSleepFrame();
     x2_StepDrawRun = 0;
@@ -887,6 +889,7 @@ void x2_Game(void) {
                     x2_pxyProfileBegin("XenoActorDisp");
                     x2_XenoActorDisp();
                     x2_pxyProfileEnd("XenoActorDisp");
+                    x2_minimap_queue();
                 }
             }
             if (x2_gameWork.encounterReaction == -1) {

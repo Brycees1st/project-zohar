@@ -38,6 +38,7 @@
 #include "main/playerController.h"
 #include "x3_step_audit.h"
 #include "x3_frame.h"
+#include "x3_minimap.h"
 /* slotSetupMode0 arguments used under LOOP_FLAG_SLOT_SETUP. */
 #define GAME_LOOP_SLOT_INDEX 0xA0
 #define GAME_LOOP_SLOT_SETUP_VALUE 0x22
@@ -155,6 +156,7 @@ static void gameFieldDrawRun(void) {
     x3_mapUnitPartsStepShow(x3_StepShown);
     x3_elevatorStepShow(x3_StepShown);
     x3_XenoActorDisp();
+    x3_minimap_queue();
     x3_xglSleepFrame();
     x3_StepDrawRun = 0;
 }
@@ -358,6 +360,7 @@ void x3_gameLoopSceneDisplay(void) {
     x3_pxyProfileBegin(x3_gProfileActorDispLabel);
     x3_XenoActorDisp();
     loopBlock->actorDispMs = x3_pxyProfileEndMs(x3_gProfileActorDispLabel);
+    x3_minimap_queue();
 }
 
 /* Profile overlay: when LOOP_SUBFLAG_SHOW_PROFILE is set, prints the phase timings of GameLoopBlock, one line each. */
