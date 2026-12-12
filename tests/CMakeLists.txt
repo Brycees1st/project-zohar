@@ -1104,6 +1104,11 @@ if(TARGET zohar_x1_main AND ZOHAR_GAME_LINK_TESTS)
     target_link_libraries(test_x1_xgl_menu PRIVATE zohar_x1_main zohar_x1_port zohar_x1_flags zohar_base)
     target_link_options(test_x1_xgl_menu PRIVATE -Wl,--allow-multiple-definition)
     add_test(NAME test_x1_xgl_menu COMMAND test_x1_xgl_menu)
+    # The place lines of the save screen's slots (menu_1.c): a map with a save place row, a map of the
+    # same area without one (a save away from a save point), an area without a row. Needs no game data.
+    add_executable(test_x1_save_places test_x1_save_places.c)
+    target_link_libraries(test_x1_save_places PRIVATE zohar_x1_main zohar_x1_port zohar_x1_flags zohar_base)
+    add_test(NAME test_x1_save_places COMMAND test_x1_save_places)
     # The shooting game's models: every robot, weapon and background model registers its twin
     # when the game's file system reads it, with the counts of the file.
     add_executable(test_x1_shooting_models test_x1_shooting_models.c)
