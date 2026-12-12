@@ -285,6 +285,7 @@ These variables exist for development and for tests. A player never needs them.
 | Variable | Read by | Effect |
 | --- | --- | --- |
 | `ZOHAR_VERTEX_STAGE` | `zr_frame.cpp`, at context creation | `precise`, `fast`, `very_fast` or `compare`: the stage a context starts with. The program's setting replaces it |
+| `ZOHAR_REFLECT_WARM` | `zr_frame.cpp`, at context creation | Whether a context builds the programs of the [reflections](render.md#reflections) ahead of the first reflective surface. `0`: never. `1`: on every backend. Unset or anything else: on Direct3D 12 only |
 | `ZOHAR_VERTEX_STAGE_COMPARE_NATIVE=1` | `app/display.cpp` | The comparison computes and compares the `very_fast` passes too |
 | `ZOHAR_CARD_ALPHA_CHECK=1` | `zr_scene.cpp` | Checks every card strip's alphas against its range and prints the totals at exit |
 | `ZOHAR_SCENE_PREPARE_CHECK=1` | `zr_scene.cpp` | Prepares every item that takes a kept set-up again, compares the two, logs the first that differs and prints the totals at exit |

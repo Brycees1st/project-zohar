@@ -845,6 +845,10 @@ ZrGpuImageCompute *zr_gpu_image_compute_create(ZrGpuDevice *d, const char *sourc
 void zr_gpu_image_compute_destroy(ZrGpuDevice *d, ZrGpuImageCompute *p);
 bool zr_gpu_image_compute_dispatch(ZrGpuDevice *d, ZrGpuImageCompute *p, ZrGpuTexture *const *textures,
                                    const void *uniform, int bytes, uint32_t gx, uint32_t gy, uint32_t gz);
+/* How many programs of image passes and of image compute passes the device has made since it was
+ * created, those destroyed since included and those it could not build left out. A difference of
+ * zero says that no such program was made in between; it says nothing of the draws' pipelines. */
+int zr_gpu_image_program_count(ZrGpuDevice *d);
 
 /* Runs the recorded work. This and zr_gpu_present end a frame: they wait until the device
  * has finished the frame two frames back, so that queued work stays bounded. */
