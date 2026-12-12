@@ -38,6 +38,19 @@ These pages explain how to install mods, how to make your own and how to share t
 
 Advanced modders can also replace a whole game file byte for byte. [Getting the game's files](getting-the-files.md#raw-files) shows how.
 
+### Episode I field minimap
+
+An enabled Episode I mod with `files/zohar/x1/field-minimap.txt` replaces the field radar with a top-right minimap. It follows the party leader and shows nearby walkable floors and character markers. The white arrow shows the leader's position and facing. The game's **Radar Display** setting controls its visibility.
+
+The file can contain any text. To make a standalone minimap mod, place it at that path in a mod folder with the following `mod.toml`, then enable the folder in the launcher's Mods screen. You can also pack the folder with `zmod pack`.
+
+```toml
+id = "field-minimap"
+name = "Field Minimap"
+version = "1.0"
+game = "x1"
+```
+
 ## How making a mod works
 
 Making a mod always takes four steps. [Making your first mod](first-mod.md) goes through them on one picture, with checking and sharing as steps of their own:
