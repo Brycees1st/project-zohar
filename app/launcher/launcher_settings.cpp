@@ -1,6 +1,9 @@
 #include "launcher_settings.h"
 
+#include "achievement_account.h"
+#include "achievement_lists.h"
 #include "launcher_list.h"
+#include "zohar/zlog.h"
 #include "ui_strings.h"
 
 #include "zohar/zi.h"
@@ -8,6 +11,7 @@
 #include <RmlUi/Core.h>
 
 #include <algorithm>
+#include <filesystem>
 
 namespace {
 
@@ -28,9 +32,13 @@ enum Ask {
     ASK_DELETE,
     ASK_RESTORE, /* the default profile as it came */
     ASK_DEVICE,  /* the bindings of the device as they came */
-    ASK_PROGRAM  /* the program's controls as they came */
+    ASK_PROGRAM, /* the program's controls as they came */
+    ASK_ACCOUNT_NAME,     /* RetroAchievements: the user name */
+    ASK_ACCOUNT_PASSWORD, /* and the password */
+    ASK_ACCOUNT_WAIT,     /* the server is asked */
+    ASK_ACCOUNT_OUT       /* signing out */
 };
-const int kAskYes = 100, kAskNo = 101;
+const int kAskYes = 100, kAskNo = 101, kAskShow = 102;
 
 /* Where Back goes from a page. */
 struct Place {
@@ -70,6 +78,11 @@ struct LauncherSettings {
     std::string pane_title, pane_text;
     int ask = ASK_NOTHING;
     std::string ask_name, ask_error; /* the name the dialog's field starts with, and why it was refused */
+    std::string account_user;        /* the user name typed, while the password is asked */
+    bool account_checking = false;   /* the kept sign-in is checked, as the launcher opens */
+    bool lists_wanted = false;       /* the Achievements screen was entered: fetch once the account is free */
+    bool account_shown = false;      /* the password is shown as typed */
+    std::string account_typed;       /* the password typed, kept while it is shown or hidden */
     bool left = false; /* the button under the list has the focus */
     bool live = false; /* the focused setting is alone on the screen */
     std::vector<std::string> gamepads; /* those that the page of the controls lists */
@@ -125,7 +138,8 @@ void write_pane(LauncherSettings *s) {
     std::string title, text;
     if (s->focus >= 0 && !s->left) {
         const SettingsRow &row = s->shown[static_cast<size_t>(s->focus)].row;
-        text = settings_row_description(&s->rows, row);
+        if (row.kind != SETTINGS_ROW_ACHIEVEMENT) /* its box holds it */
+            text = settings_row_description(&s->rows, row);
         title = text.empty() ? "" : settings_row_name(row);
     }
     if (title == s->pane_title && text == s->pane_text)
@@ -143,7 +157,7 @@ void write_pane(LauncherSettings *s) {
 void write_rows(LauncherSettings *s, bool again) {
     for (int i = 0; i < s->tabs->GetNumChildren(); i++) {
         Rml::Element *label = s->tabs->GetChild(i)->GetLastChild();
-        const std::string title = launcher_encode(settings_rows_category_title(i));
+        const std::string title = launcher_encode(settings_rows_category_title(s->rows, i));
         if (label->GetInnerRML() != title)
             label->SetInnerRML(title);
     }
@@ -212,6 +226,9 @@ const char *row_markup(const SettingsRow &row) {
     case SETTINGS_ROW_PATH:
         return LAUNCHER_ROW_START "<div class=\"value is-path\"><span class=\"path-clear\"/><span class=\"path-box\"/></div>";
     case SETTINGS_ROW_ITEM: return LAUNCHER_ROW_START "<div class=\"value\"><span class=\"item-text\"/></div>";
+    case SETTINGS_ROW_ACHIEVEMENT:
+        return "<div class=\"rim\"/><div class=\"plate\"/><div class=\"ach-picture\"/><div class=\"ach-main\"><span class=\"row-name\"/>"
+               "<span class=\"ach-about\"/></div><div class=\"ach-side\"><span class=\"ach-points\"/><span class=\"ach-note\"/></div>";
     case SETTINGS_ROW_BIND_HEAD:
         return "<span class=\"row-name\"/><span class=\"bind-cell\"/><span class=\"bind-cell\"/>";
     default: return "";
@@ -226,8 +243,9 @@ void build_rows(LauncherSettings *s) {
         Rml::ElementPtr made = s->document->CreateElement("div");
         const bool chosen = row.kind == SETTINGS_ROW_VALUE || row.kind == SETTINGS_ROW_BIND ||
                             row.kind == SETTINGS_ROW_LINK || row.kind == SETTINGS_ROW_ITEM ||
-                            row.kind == SETTINGS_ROW_PATH;
-        made->SetClassNames(chosen                                ? "row"
+                            row.kind == SETTINGS_ROW_PATH || row.kind == SETTINGS_ROW_ACHIEVEMENT;
+        made->SetClassNames(row.kind == SETTINGS_ROW_ACHIEVEMENT ? (row.locked ? "row achievement is-locked" : "row achievement")
+                            : chosen                                ? "row"
                             : row.kind == SETTINGS_ROW_HEAD      ? "rows-head"
                             : row.kind == SETTINGS_ROW_BIND_HEAD ? "bind-head"
                                                                  : "about");
@@ -240,6 +258,19 @@ void build_rows(LauncherSettings *s) {
             r.name = r.element->GetChild(2);
         else if (row.kind != SETTINGS_ROW_BIND_HEAD)
             r.name = r.element;
+        if (row.kind == SETTINGS_ROW_ACHIEVEMENT) {
+            r.name = r.element->GetChild(3)->GetChild(0);
+            r.element->GetChild(3)->GetChild(1)->SetInnerRML(launcher_encode(row.about));
+            r.element->GetChild(4)->GetChild(0)->SetInnerRML(launcher_encode(row.text));
+            std::string note = launcher_encode(row.note);
+            for (size_t at = note.find('\n'); at != std::string::npos; at = note.find('\n', at))
+                note.replace(at, 1, "<br/>");
+            r.element->GetChild(4)->GetChild(1)->SetInnerRML(note);
+            /* A picture that is not there yet leaves its place empty. */
+            std::error_code none;
+            if (std::filesystem::exists(std::filesystem::path(std::u8string(row.picture.begin(), row.picture.end())), none))
+                r.element->GetChild(2)->SetInnerRML("<img src=\"" + launcher_encode(row.picture) + "\"/>");
+        }
         if (row.kind == SETTINGS_ROW_VALUE) {
             r.value = r.element->GetChild(3)->GetChild(1);
         } else if (row.kind == SETTINGS_ROW_PATH) {
@@ -357,6 +388,8 @@ bool controls_link(LauncherSettings *s, const SettingsRow &row) {
     return true;
 }
 
+ZcfgOption *account_option(LauncherSettings *s);
+
 void choose(LauncherSettings *s) {
     if (s->focus < 0)
         return;
@@ -381,6 +414,9 @@ void choose(LauncherSettings *s) {
             listen(s, s->focus);
     } else if (controls_link(s, row)) {
         return;
+    } else if (row.link == SETTINGS_LINK_ACCOUNT) {
+        const ZcfgOption *user = account_option(s);
+        ask(s, user && zcfg_get_string(user)[0] ? ASK_ACCOUNT_OUT : ASK_ACCOUNT_NAME);
     } else if (row.link != SETTINGS_LINK_NONE) {
         s->link = row.link;
         s->link_row = row;
@@ -433,6 +469,111 @@ std::string free_name(InputRuntime *rt) {
         const std::string name = ui_format("launcher.controls.new_name", {std::to_string(n)});
         if (std::none_of(ids.begin(), ids.end(), [&](const std::string &id) { return input_scheme_label(rt, id) == name; }))
             return name;
+    }
+}
+
+ZcfgOption *account_option(LauncherSettings *s) {
+    return zcfg_find(s->rows.registry, "achievements.user");
+}
+
+bool is_account_ask(int ask) {
+    return ask >= ASK_ACCOUNT_NAME && ask <= ASK_ACCOUNT_OUT;
+}
+
+void account_dialog(LauncherSettings *s, HomeDialog *d) {
+    const auto button = [d](int id, const char *key) { d->buttons.push_back({id, ui_text(key)}); };
+    switch (s->ask) {
+    case ASK_ACCOUNT_NAME:
+    case ASK_ACCOUNT_PASSWORD:
+        d->title = ui_text("launcher.achievements.sign_in");
+        d->text = ui_text(s->ask == ASK_ACCOUNT_NAME ? "launcher.achievements.user" : "launcher.achievements.password");
+        d->has_field = true;
+        d->secret = s->ask == ASK_ACCOUNT_PASSWORD && !s->account_shown;
+        d->field = s->ask == ASK_ACCOUNT_NAME ? s->ask_name : s->account_typed;
+        d->message = s->ask_error;
+        button(kAskYes, s->ask == ASK_ACCOUNT_NAME ? "launcher.achievements.next" : "launcher.achievements.sign_in");
+        if (s->ask == ASK_ACCOUNT_PASSWORD)
+            button(kAskShow, s->account_shown ? "launcher.achievements.hide" : "launcher.achievements.show");
+        button(kAskNo, "input.profile.cancel");
+        return;
+    case ASK_ACCOUNT_WAIT:
+        d->title = ui_text("launcher.achievements.sign_in");
+        d->text = ui_text("launcher.achievements.signing_in");
+        button(kAskNo, "input.profile.cancel");
+        return;
+    default:
+        d->title = ui_text("launcher.achievements.sign_out");
+        d->text = ui_format("launcher.achievements.sign_out_text", {zcfg_get_string(account_option(s))});
+        button(kAskNo, "input.profile.cancel");
+        button(kAskYes, "launcher.achievements.sign_out");
+        return;
+    }
+}
+
+void account_answer(LauncherSettings *s, int choice, const std::string &text) {
+    const int asked = s->ask;
+    if (choice == kAskShow && asked == ASK_ACCOUNT_PASSWORD) {
+        s->account_typed = text;
+        s->account_shown = !s->account_shown;
+        return;
+    }
+    /* The password is forgotten whatever the answer. */
+    s->account_typed.assign(s->account_typed.size(), '\0');
+    s->account_typed.clear();
+    s->account_shown = false;
+    if (choice != kAskYes) {
+        if (asked == ASK_ACCOUNT_WAIT)
+            account_cancel();
+        ask(s, ASK_NOTHING);
+        s->account_user.clear();
+        return;
+    }
+    switch (asked) {
+    case ASK_ACCOUNT_NAME:
+        if (text.empty())
+            return;
+        s->account_user = text;
+        ask(s, ASK_ACCOUNT_PASSWORD);
+        return;
+    case ASK_ACCOUNT_PASSWORD:
+        if (text.empty())
+            return;
+        account_sign_in(account_option(s), s->account_user, text, zlog_channel("achievements"));
+        ask(s, ASK_ACCOUNT_WAIT);
+        return;
+    case ASK_ACCOUNT_OUT:
+        account_sign_out(account_option(s), zlog_channel("achievements"));
+        ask(s, ASK_NOTHING);
+        launcher_settings_reload(s);
+        return;
+    default: return;
+    }
+}
+
+/* The answer of the server to a sign-in, when it is in. */
+void account_update(LauncherSettings *s) {
+    if (s->account_checking) {
+        const int state = account_turn();
+        if (state == ACCOUNT_WORKING)
+            return;
+        s->account_checking = false;
+        if (state == ACCOUNT_EXPIRED && s->ask == ASK_NOTHING) {
+            ask(s, ASK_ACCOUNT_NAME, zcfg_get_string(account_option(s)));
+            s->ask_error = ui_text("launcher.achievements.expired");
+        }
+        return;
+    }
+    if (s->ask != ASK_ACCOUNT_WAIT)
+        return;
+    const int state = account_turn();
+    if (state == ACCOUNT_SIGNED_IN) {
+        ask(s, ASK_NOTHING);
+        s->account_user.clear();
+        launcher_settings_reload(s);
+    } else if (state == ACCOUNT_FAILED) {
+        const std::string why = account_message();
+        ask(s, ASK_ACCOUNT_NAME, s->account_user);
+        s->ask_error = why;
     }
 }
 
@@ -559,14 +700,29 @@ void launcher_settings_destroy(LauncherSettings *s) {
     delete s;
 }
 
+int launcher_settings_category(const LauncherSettings *s) {
+    return s->page.category;
+}
+
 void launcher_settings_show(LauncherSettings *s, int category) {
-    if (!settings_rows_category(category))
+    if (!settings_rows_category_present(s->rows, category))
         return;
+    /* Each entering of the screen, and each return to its list, fetches anew; between two episodes' lists nothing is fetched again. */
+    const bool between_lists = settings_rows_achievement_list(s->page.category) && settings_rows_achievement_list(category);
     s->page = SettingsPage();
     s->page.category = category;
     s->before.clear();
-    for (int i = 0; i < s->tabs->GetNumChildren(); i++)
+    if (settings_rows_achievement_list(category) && !s->rows.in_game && !between_lists)
+        s->lists_wanted = true;
+    /* The settings and the Achievements screen each show their own tabs. */
+    const bool achievements = category >= settings_rows_achievements();
+    /* The list's boxes take the whole width, with nothing beside them. */
+    s->list.box->GetParentNode()->SetClass("is-boxes", settings_rows_achievement_list(category));
+    for (int i = 0; i < s->tabs->GetNumChildren(); i++) {
         s->tabs->GetChild(i)->SetClass("is-current", i == category);
+        s->tabs->GetChild(i)->SetClass("is-other", (i >= settings_rows_achievements()) != achievements ||
+                                                  !settings_rows_category_present(s->rows, i));
+    }
     show_page(s, 0, 0.0f);
 }
 
@@ -613,6 +769,8 @@ void launcher_settings_returned(LauncherSettings *s) {
 }
 
 std::string launcher_settings_select_text(const LauncherSettings *s) {
+    if (s->focus >= 0 && s->shown[static_cast<size_t>(s->focus)].row.kind == SETTINGS_ROW_ACHIEVEMENT)
+        return ""; /* there is nothing to choose */
     const int link = s->focus >= 0 ? s->shown[static_cast<size_t>(s->focus)].row.link : SETTINGS_LINK_NONE;
     return ui_text(link == SETTINGS_LINK_EXPORT     ? "launcher.saves.export"
                    : link == SETTINGS_LINK_LICENSES ? "launcher.setup.data_folder"
@@ -626,6 +784,8 @@ std::string launcher_settings_reset_text(const LauncherSettings *s) {
         return source ? ui_text("launcher.mods.remove") : "";
     }
     const SettingsRow *row = s->focus >= 0 ? &s->shown[static_cast<size_t>(s->focus)].row : nullptr;
+    if (row && row->kind == SETTINGS_ROW_ACHIEVEMENT)
+        return ""; /* its box holds it */
     if (row && row->kind == SETTINGS_ROW_PATH)
         return !zcfg_get_string(row->option)[0]       ? ""
                : row->link == SETTINGS_LINK_FONT ? ui_text("launcher.options.default")
@@ -752,7 +912,27 @@ void launcher_settings_refresh(LauncherSettings *s) {
     launcher_list_mark_edges(s->list);
 }
 
+/* The achievement lists, fetched while the Achievements screen wants them. */
+static void lists_update(LauncherSettings *s) {
+    bool changed = false;
+    if (s->lists_wanted && !s->account_checking && s->ask == ASK_NOTHING) {
+        s->lists_wanted = false;
+        s->rows.lists_fetching = achievement_lists_fetch(zlog_channel("achievements"));
+        changed = s->rows.lists_fetching;
+    }
+    if (achievement_lists_turn())
+        changed = true;
+    if (s->rows.lists_fetching && !achievement_lists_busy()) {
+        s->rows.lists_fetching = false;
+        changed = true;
+    }
+    if (changed && settings_rows_achievement_list(s->page.category))
+        launcher_settings_reload(s);
+}
+
 void launcher_settings_update(LauncherSettings *s, uint64_t now_ns) {
+    account_update(s);
+    lists_update(s);
     if (s->listening >= 0 && input_capture_update(s->rows.input, now_ns) != ZI_CAPTURE_WAITING) {
         listen(s, -1);
         if (s->page.kind == SETTINGS_PAGE_SOURCES)
@@ -776,14 +956,32 @@ void launcher_settings_update(LauncherSettings *s, uint64_t now_ns) {
 }
 
 bool launcher_settings_moving(const LauncherSettings *s) {
-    return s->stale || s->pressed >= 0 || s->listening >= 0 || launcher_list_scrolled(s->list);
+    return s->lists_wanted || s->rows.lists_fetching || s->stale || s->pressed >= 0 || s->listening >= 0 || launcher_list_scrolled(s->list);
 }
 
 bool launcher_settings_capturing(const LauncherSettings *s) {
     return s->listening >= 0;
 }
 
+/* At the launcher's start: the kept sign-in is checked, when achievements are on. */
+void launcher_settings_check_account(LauncherSettings *s) {
+    const ZcfgOption *enabled = zcfg_find(s->rows.registry, "achievements.enabled");
+    if (!enabled || !zcfg_get_bool(enabled))
+        return;
+    account_check(account_option(s), zlog_channel("achievements"));
+    s->account_checking = true;
+}
+
+bool launcher_settings_account_asks(LauncherSettings *s) {
+    account_update(s);
+    return is_account_ask(s->ask) || s->account_checking;
+}
+
 bool launcher_settings_question(LauncherSettings *s, HomeDialog *dialog) {
+    if (is_account_ask(s->ask)) {
+        account_dialog(s, dialog);
+        return true;
+    }
     if (s->ask != ASK_NOTHING) {
         profiles_dialog(s, dialog);
         return true;
@@ -810,6 +1008,10 @@ bool launcher_settings_question(LauncherSettings *s, HomeDialog *dialog) {
 }
 
 void launcher_settings_answer(LauncherSettings *s, int choice, const std::string &text) {
+    if (is_account_ask(s->ask)) {
+        account_answer(s, choice, text);
+        return;
+    }
     if (s->ask != ASK_NOTHING) {
         profiles_answer(s, choice, text);
         return;

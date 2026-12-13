@@ -3,6 +3,7 @@
  * A session runs the game's own thread module: the renderer thread, the file service thread,
  * the studio thread and the control thread, in the original order. */
 #include "x1_module.h"
+#include "x1_achievements.h"
 #include "x1_autosave.h"
 #include "x1_save_card.h"
 #include "x1_boot.h"
@@ -242,4 +243,5 @@ const ZGameModule x1_game_module = {
     &x1_game_modding,
     &x1_save_transfer,
     ZGAME_PICTURE_REFLECTIONS,
+    &x1_achievements,
 };

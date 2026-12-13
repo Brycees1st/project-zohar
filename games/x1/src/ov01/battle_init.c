@@ -6443,3 +6443,15 @@ static const X1TextCell x1_text_cells[] = {
                        X1_TEXT_OV01_BATTLE_INIT_UNABLE_TO_MOVE_MSG_UNABLE_TO_MOVE_DUE_TO),
 };
 X1_TEXT_CELLS(x1_text_cells)
+
+/* For the achievements (port/x1_achievements.c): the battle's state that lay at fixed addresses, the
+ * cursor's two counts, the command of the status effect and the camera script's argument. */
+const void *x1_achBattleCursor(void) {
+    return &scenarioPtr.count;
+}
+const void *x1_achStatCommand(void) {
+    return &statUnit.cmd;
+}
+const void *x1_achCameraParam(void) {
+    return &camEv.param;
+}

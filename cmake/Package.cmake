@@ -56,12 +56,15 @@ endif()
 # the movie decoding libraries by the list the build has of them (cmake/FFmpeg.cmake) and the
 # shader compiler from cmake/Dependencies.cmake instead.
 if(WIN32)
+    install(TARGETS zohar_achievements RUNTIME DESTINATION . COMPONENT ${ZOHAR_PACKAGE_COMPONENT})
     install(TARGETS zohar zconv zmod RUNTIME DESTINATION . COMPONENT ${ZOHAR_PACKAGE_COMPONENT})
     if(ZOHAR_FFMPEG_DLLS)
         install(FILES ${ZOHAR_FFMPEG_DLLS} DESTINATION ${_package_lib_dir} COMPONENT ${ZOHAR_PACKAGE_COMPONENT})
     endif()
     install(FILES "${ZOHAR_DXC_DLL}" DESTINATION . COMPONENT ${ZOHAR_PACKAGE_COMPONENT})
 else()
+    # The achievements module beside the program, where the program looks for it (achievements_module.cpp).
+    install(TARGETS zohar_achievements LIBRARY DESTINATION . COMPONENT ${ZOHAR_PACKAGE_COMPONENT})
     install(TARGETS zohar zconv zmod
         RUNTIME_DEPENDENCY_SET zohar_release_libraries
         RUNTIME DESTINATION . COMPONENT ${ZOHAR_PACKAGE_COMPONENT})

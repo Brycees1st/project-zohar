@@ -78,3 +78,8 @@ BattleUnit *x2_unitSideClaim(void) {
     }
     return 0;
 }
+
+/* A unit slot, claimed or not, for the achievements (port/x2_achievements.c). */
+BattleUnit *x2_achUnitSlot(int index) {
+    return &unitSideTable[index].object;
+}

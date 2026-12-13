@@ -4323,3 +4323,8 @@ struct CalcTables x2_calcTables = {{0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x
                                  0x14, 0x0F, 0x0F, 0x0F, 0x14, 0x0F, 0x0F, 0x19, 0x14, 0x14, 0x14},
                                 {0x00140014, 0x00008000, 0x00004000, 0x00002000, 0x00001000, 0x00000800, 0x00000400,
                                  0x00000200, 0x00000000, 0x00000000, 0x00000000}};
+
+/* The two pools of battle blocks, for the achievements (port/x2_achievements.c): the party's and the enemies'. */
+void *x2_achBattlePool(int enemies) {
+    return enemies ? (void *)battleEntryPoolB : (void *)battleEntryPoolA;
+}

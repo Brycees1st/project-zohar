@@ -3,6 +3,7 @@
  * The game has no threads of its own: one cooperative thread runs its entry point, and the
  * program gets its turn at every frame boundary (x3_xglSleep). */
 #include "x3_module.h"
+#include "x3_achievements.h"
 #include "x3_autosave.h"
 #include "x3_boot.h"
 #include "x3_files.h"
@@ -252,4 +253,5 @@ const ZGameModule x3_game_module = {
     &x3_game_modding,
     &x3_save_transfer,
     ZGAME_PICTURE_REFLECTIONS | ZGAME_PICTURE_GLOW,
+    &x3_achievements,
 };

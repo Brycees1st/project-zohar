@@ -1,0 +1,206 @@
+#include "x2_achievements.h"
+
+#include "common.h"
+#include "main/xgl_render.h"
+#include "main/game_data.h"
+#include "main/pt_member.h"
+#include "main/xgl_mc_request.h"
+#include "ov01/battle_init.h"
+#include "ov01/calc.h"
+#include "ov01/choice_menu.h"
+#include "ov01/data_record_get.h"
+#include "ov01/sb_vm.h"
+#include "ov01/scene.h"
+#include "ov01/unit_cmd.h"
+#include "x2_script_hooks.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+/* The set's two discs. The second has a program of its own, so its data carry both serial numbers. */
+static const ZGameAchievementDisc kDiscs[] = {
+    {"SLUS-20892, SLUS-21133", 0, "1ed66275ae625a901408161803875a19"},
+    {"SLUS-20892", 0, "1ed66275ae625a901408161803875a19"},
+    {"SLUS-21133", 0, "3fbbc0056dca779ccfcce9941badb1e6"},
+};
+
+extern SaveBattleSlots x2_battleSlotTable;
+extern int x2_slotRecordTable[0x100];
+extern short x2_dataBoxQuantityTable1[0x100];
+extern short x2_dataBoxQuantityTable2[0x100];
+extern short x2_dataBoxQuantityTable3[0x100];
+extern short x2_dataBoxQuantityTable4[0x100];
+extern PartyTakenBits x2_ptMemberTakenTable[10];
+extern unsigned char x2_questFlags[];
+extern int x2_battleResultState;
+extern unsigned char *x2_xglCdArenaStart;
+extern unsigned char x2_mapSceneScriptBuffer[0x20000];
+
+/* The values the set reads are laid out as the original had them; these hold the port's copies to it. */
+_Static_assert(sizeof(GameWork) == 0x1B30 && offsetof(GameWork, resourceId) == 0x20 &&
+                   offsetof(GameWork, eventFlags) == 0x1520 && offsetof(GameWork, panelValue) == 0x1B24,
+               "the game's work block");
+_Static_assert(sizeof(StatBlock) == 0x108 && offsetof(StatBlock, expLevel) == 0x13 && offsetof(StatBlock, hp) == 0x5C &&
+                   offsetof(StatBlock, key) == 0x62,
+               "a battle block");
+_Static_assert(sizeof(SaveBattleSlots) == 16 * 0x108 && sizeof(PartyTakenBits) == 0x2B &&
+                   offsetof(struct EventSlot, skillPointMultiplier) == 8,
+               "the tables");
+_Static_assert(offsetof(SbThread, sp) == 4, "a script thread");
+
+/* Blocks the port keeps whole, in the original's layout. */
+typedef struct Mapped {
+    uint32_t address, size;
+    const void *start;
+} Mapped;
+
+static const Mapped kMapped[] = {
+    {0x002B5D90, sizeof(GameWork), &x2_gameWork},                   /* the map, the event flags, the timers */
+    {0x003C6DC0, sizeof(x2_mapSceneScriptBuffer), x2_mapSceneScriptBuffer}, /* the map's script and its variables */
+    {0x003ECA40, 0x24, x2_questFlags},                              /* the good samaritan jobs */
+    {0x0061B380, sizeof(x2_battleSlotTable), &x2_battleSlotTable},  /* the characters' battle blocks */
+    {0x0061C400, sizeof(x2_slotRecordTable), x2_slotRecordTable},   /* what each has learned */
+    {0x0061C800, 0x200, x2_dataBoxQuantityTable1},                  /* the items held, by kind */
+    {0x0061CA00, 0x200, x2_dataBoxQuantityTable2},
+    {0x0061CC00, 0x200, x2_dataBoxQuantityTable3},
+    {0x0061CE00, 0x200, x2_dataBoxQuantityTable4},
+    {0x0069D8F8, sizeof(x2_battleResultState), &x2_battleResultState}, /* the step of the results screen */
+    {0x006A5880, sizeof(x2_ptMemberTakenTable), x2_ptMemberTakenTable}, /* the skill lines */
+};
+
+/* The original's addresses of what needs more than a copy. */
+#define ENDING_ADDRESS 0x0011FBB4     /* two words that the ending leaves behind */
+#define ARENA_ADDRESS 0x00888800      /* the first block the disc arena hands out */
+#define ARENA_SIZE 0x00078000         /* as far as the set reads, short of the battle code */
+#define UNIT_MODELS_ADDRESS 0x00804930 /* three halfwords: the models of the party's units in battle */
+#define UNIT_SLOTS_ADDRESS 0x00ABBDF0 /* nine unit objects */
+#define UNIT_SLOT_SIZE 0x1F0u
+#define MOVE_FLAG_ADDRESS 0x00ABDE0C
+#define MENU_CURSOR_ADDRESS 0x00AC109C /* the battle command menu: column, then row */
+#define PARTY_POOL_ADDRESS 0x00AC16A0
+#define ENEMY_POOL_ADDRESS 0x00AC1EE0
+#define EVENT_SLOT_ADDRESS 0x00AC2460
+#define SCENE_FRAMES_ADDRESS 0x00AC4194
+#define SCRIPT_DEPTH_ADDRESS 0x00AC51CC /* the stack in use by the first script thread */
+/* The first block of the resource area, which starts at 0x1000000, where a battle's script is read to. The place is
+ * the port's own measure of it, laid out as the original's. */
+#define BATTLE_SCRIPT_ADDRESS 0x0112D600
+#define BATTLE_SCRIPT_SIZE 0x12000
+
+#define MAP_ID_GAME_END 0x1B91 /* game_over.c's name */
+
+/* The models of the party's units, in the order of their unit slots, as the original's loader listed them. */
+static void unit_models(uint16_t models[3]) {
+    int count = 0;
+
+    memset(models, 0, 3 * sizeof(models[0]));
+    for (int i = 0; i < 9 && count < 3; i++) {
+        const BattleUnit *unit = x2_achUnitSlot(i);
+
+        if (!(unit->slotFlags & OV01_OBJECT_IN_USE) || unit->stats == NULL || unit->stats->key <= 0 ||
+            unit->stats->key >= 16)
+            continue;
+        const unsigned char *record = x2_batUnitRecordGet(unit->stats->key);
+        if (record != NULL)
+            memcpy(&models[count++], record + 0x1E, sizeof(models[0]));
+    }
+}
+
+/* One word of a unit object, which the port lays out otherwise. */
+static uint32_t unit_word(int index, uint32_t offset) {
+    const BattleUnit *unit = x2_achUnitSlot(index);
+
+    switch (offset) {
+    case 0x134: return (uint32_t)unit->commandQueue.lastIndex;
+    case 0x138: return (uint32_t)unit->commandQueue.flag; /* the frames the command has waited */
+    case 0x140: return (uint32_t)unit->commandCode;
+    default: return 0;
+    }
+}
+
+static int read_byte(uint32_t address, uint8_t *out) {
+    for (size_t i = 0; i < sizeof kMapped / sizeof kMapped[0]; i++) {
+        const Mapped *m = &kMapped[i];
+
+        if (address >= m->address && address - m->address < m->size) {
+            *out = ((const uint8_t *)m->start)[address - m->address];
+            return 1;
+        }
+    }
+
+    uint32_t word = 0, at = 0;
+
+    if (address >= ENDING_ADDRESS && address < ENDING_ADDRESS + 8) {
+        at = address - ENDING_ADDRESS;
+        if (x2_gameWork.mapId == MAP_ID_GAME_END)
+            word = at < 4 ? 0x01938000u : 0x100u;
+    } else if (address >= UNIT_MODELS_ADDRESS && address < UNIT_MODELS_ADDRESS + 6) {
+        uint16_t models[3];
+
+        unit_models(models);
+        *out = ((const uint8_t *)models)[address - UNIT_MODELS_ADDRESS];
+        return 1;
+    } else if (address >= ARENA_ADDRESS && address < ARENA_ADDRESS + ARENA_SIZE) {
+        /* Zero while nothing has opened the arena. */
+        const uintptr_t first = ((uintptr_t)x2_xglCdArenaStart + 0x7FF) & ~(uintptr_t)0x7FF;
+
+        *out = x2_xglCdArenaStart != NULL ? ((const uint8_t *)first)[address - ARENA_ADDRESS] : 0;
+        return 1;
+    } else if (address >= UNIT_SLOTS_ADDRESS && address < UNIT_SLOTS_ADDRESS + 9 * UNIT_SLOT_SIZE) {
+        const uint32_t offset = (address - UNIT_SLOTS_ADDRESS) % UNIT_SLOT_SIZE;
+
+        at = offset & 3;
+        word = unit_word((int)((address - UNIT_SLOTS_ADDRESS) / UNIT_SLOT_SIZE), offset - at);
+    } else if (address == MOVE_FLAG_ADDRESS) {
+        /* Not traced. The set only resets a challenge while this is 1, so 1 cannot grant one. */
+        word = 1;
+    } else if (address >= MENU_CURSOR_ADDRESS && address < MENU_CURSOR_ADDRESS + 8) {
+        at = address - MENU_CURSOR_ADDRESS;
+        word = (uint32_t)(at < 4 ? x2_menuWepSpPanelCursorGet() : x2_menuWepSpPanelRowCountGet());
+    } else if (address >= PARTY_POOL_ADDRESS && address < PARTY_POOL_ADDRESS + 8 * sizeof(StatBlock)) {
+        *out = ((const uint8_t *)x2_achBattlePool(0))[address - PARTY_POOL_ADDRESS];
+        return 1;
+    } else if (address >= ENEMY_POOL_ADDRESS && address < ENEMY_POOL_ADDRESS + 5 * sizeof(StatBlock)) {
+        *out = ((const uint8_t *)x2_achBattlePool(1))[address - ENEMY_POOL_ADDRESS];
+        return 1;
+    } else if (address >= EVENT_SLOT_ADDRESS && address < EVENT_SLOT_ADDRESS + sizeof(struct EventSlot)) {
+        *out = ((const uint8_t *)x2_actStepCounterGet())[address - EVENT_SLOT_ADDRESS];
+        return 1;
+    } else if (address >= SCENE_FRAMES_ADDRESS && address < SCENE_FRAMES_ADDRESS + 4) {
+        at = address - SCENE_FRAMES_ADDRESS;
+        word = (uint32_t)x2_ov01SceneFrameCount();
+    } else if (address >= SCRIPT_DEPTH_ADDRESS && address < SCRIPT_DEPTH_ADDRESS + 4) {
+        at = address - SCRIPT_DEPTH_ADDRESS;
+        word = (uint32_t)x2_sbThreadTableGet()[0].sp;
+    } else if (address >= BATTLE_SCRIPT_ADDRESS && address < BATTLE_SCRIPT_ADDRESS + BATTLE_SCRIPT_SIZE) {
+        /* Zero before the field has taken the block. */
+        *out = x2_gameLinks.resBuffer != NULL
+                   ? ((const uint8_t *)x2_gameLinks.resBuffer)[address - BATTLE_SCRIPT_ADDRESS]
+                   : 0;
+        return 1;
+    } else {
+        return 0;
+    }
+    *out = (uint8_t)(word >> (8 * (at & 3)));
+    return 1;
+}
+
+/* A read that leaves what the port knows reads as nothing, as a whole. */
+static uint32_t read_mapped(uint32_t address, uint8_t *buffer, uint32_t num_bytes) {
+    for (uint32_t i = 0; i < num_bytes; i++)
+        if (!read_byte(address + i, &buffer[i]))
+            return 0;
+    return num_bytes;
+}
+
+/* The frames of the 60 Hz screens. The set counts the step of the results screen, which is one. */
+static uint64_t screen_frames(void) {
+    return x2_xglRenderPaces[X2_RENDER_PACE_FIELD].fieldMillionths / 1000000u;
+}
+
+const ZGameAchievements x2_achievements = {
+    .discs = kDiscs,
+    .disc_count = sizeof kDiscs / sizeof kDiscs[0],
+    .read = read_mapped,
+    .screen_frames = screen_frames,
+};

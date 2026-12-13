@@ -84,6 +84,12 @@ const Place kPlaces[] = {
     {"ui.font_size", "ui", ""},
     {"files.dump_textures", "mods", "tools"},
     {"debug.tester_tools", "advanced", "tools"},
+    {"achievements.enabled", "achievements", ""},
+    {"achievements.popups", "achievements", "show"},
+    {"achievements.popup_position", "achievements", "show"},
+    {"achievements.indicators", "achievements", "show"},
+    {"achievements.progress", "achievements", "show"},
+    {"achievements.sound", "achievements", "show"},
 };
 
 /* The categories in the order shown, and the sections of each in their order. A section whose id is
@@ -102,6 +108,7 @@ const GroupOrder kGroups[] = {
     {"ui", {""}},
     {"mods", {"mod_lists", "tools"}},
     {"advanced", {"tools"}},
+    {"achievements", {"", "show"}},
 };
 
 /* An option that only acts under one choice of another option, or under any choice but one when the
@@ -130,6 +137,11 @@ const EnableRule kEnableRules[] = {
     {"video.antialiasing_level", "video.antialiasing", "!off"},
     {"video.hdr_paper_white", "video.hdr", "!off"},
     {"video.materials", "video.lighting", "pixel"},
+    {"achievements.popups", "achievements.enabled", "true"},
+    {"achievements.popup_position", "achievements.popups", "true"},
+    {"achievements.indicators", "achievements.enabled", "true"},
+    {"achievements.progress", "achievements.enabled", "true"},
+    {"achievements.sound", "achievements.enabled", "true"},
 };
 
 /* Settings the lists leave out: the window's place and size and the display it was on, which the
@@ -139,6 +151,8 @@ const char *const kUnlisted[] = {
     "video.window_width", "video.window_height", "video.window_x", "video.window_y", "video.display",
     "video.display_name", "video.scale", "video.integer_aspect", "ui.font", "saves.autosave_test_seconds",
     /* the fast forward's older key and button, moved into the program control input.program.fast_forward */
+    /* who is signed in to RetroAchievements: the Achievements category shows it in a row of its own */
+    "achievements.user",
     "input.fast_forward.key", "input.fast_forward.pad"};
 
 /* The options of a picture addition that needs calls of the game's own (ZGameModule.picture_additions). */

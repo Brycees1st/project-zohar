@@ -74,6 +74,7 @@ struct HomeDialog {
     bool message_good = false; /* or what went well, in the colour of what is done */
     std::vector<HomeDialogButton> buttons;
     bool has_field = false; /* a line to type in. Enter in it chooses the first button */
+    bool secret = false;    /* the field shows dots for what is typed: a password */
     std::string field;      /* what it says when the dialog shows it first */
     int focus = 0;          /* the index of the button that has the focus first */
     bool small = false;     /* one line and its buttons: the dialog is as wide as they are */
@@ -102,6 +103,8 @@ LauncherMods *home_mods(const LauncherHome *h);
  * and not to home_event. */
 bool home_capturing(const LauncherHome *h);
 /* The settings screen's own question, to show with home_set_dialog, and its answer. */
+bool home_account_asks(LauncherHome *h);
+void home_check_account(LauncherHome *h);
 bool home_settings_question(LauncherHome *h, HomeDialog *dialog);
 void home_settings_answer(LauncherHome *h, int choice, const std::string &text);
 /* What a row of the settings screen asks of the launcher, once: SETTINGS_LINK_ (settings_rows.h), 0 for

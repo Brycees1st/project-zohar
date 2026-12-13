@@ -1,5 +1,6 @@
 /* The launcher: lists the games of the program, converts a disc into a game's data and
  * starts a session in a new process. */
+#include "achievement_options.h"
 #include "app.h"
 #include "autosave.h"
 #include "conversion.h"
@@ -832,6 +833,8 @@ void settings_open(SettingsScreen &screen, int log) {
     autosave_register_options(screen.registry, &autosave);
     FieldOptions field;
     field_register_options(screen.registry, &field);
+    AchievementOptions achievements;
+    achievement_register_options(screen.registry, &achievements);
     /* Every game's options too, so that the screen shows them and writing the file keeps them. */
     for (const ZGameModule *game : app_games()) {
         if (game->register_options)
@@ -2311,7 +2314,7 @@ void home_frame(Launcher *l) {
         l->notice = choice == HOME_DIALOG_NONE ? l->notice : "";
     else if (l->mods.stage != MODS_STAGE_IDLE || l->mods.failed)
         mods_answer(l, choice);
-    else if (home_settings_shown(l->home))
+    else if (home_settings_shown(l->home) || home_account_asks(l->home))
         home_settings_answer(l->home, choice, typed);
     else if (home_mods(l->home))
         mods_answer(l, choice);
@@ -2365,7 +2368,7 @@ void home_frame(Launcher *l) {
         home_set_dialog(l->home, &question);
     } else if (mods_dialog(l, &question)) {
         home_set_dialog(l->home, &question);
-    } else if (home_settings_shown(l->home)) {
+    } else if (home_settings_shown(l->home) || home_account_asks(l->home)) {
         home_set_dialog(l->home, home_settings_question(l->home, &question) ? &question : nullptr);
     } else if (home_mods(l->home)) {
         home_set_dialog(l->home, nullptr);
@@ -2526,6 +2529,10 @@ void hide_for_game(Launcher *l, bool focus_lost) {
 
 /* The game has ended, in whatever way: the launcher is back in front if it was hidden or asked for. */
 void session_ended(Launcher *l, int reason) {
+    if (reason == Z_EXIT_TO_DESKTOP) {
+        l->quit = true;
+        return;
+    }
     const bool back = l->hidden_for_game || reason == Z_EXIT_TO_LAUNCHER;
     if (!l->render) {
         /* The device again, and a first frame drawn before the window shows, so that it never shows empty. */
@@ -2736,11 +2743,15 @@ int app_run_launcher(const AppArgs &args) {
         SettingsRows rows;
         rows.registry = l.settings.registry;
         rows.input = l.settings.input_runtime;
-        for (const ZGameModule *game : app_games())
+        for (const ZGameModule *game : app_games()) {
             rows.games.push_back({game->id, game->label});
+            if (game->achievements)
+                rows.achievement_games.push_back(game->id);
+        }
         rows.components.assign(std::begin(kComponents), std::end(kComponents));
         rows.saves = [&l]() { return saves_list(&l); };
         home_set_settings(l.home, rows);
+        home_check_account(l.home);
         home_set_mods(l.home, mods_source(&l));
         if (!l.automatic)
             open_screen(&l);

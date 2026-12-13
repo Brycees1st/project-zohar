@@ -19,6 +19,7 @@
       <div class="menu-item" id="play"><div class="halo"/><div class="fill"><div class="shine"/></div><span id="play-text"/></div>
       <div class="menu-item" id="settings"><div class="halo"/><div class="fill"><div class="shine"/></div><span id="settings-text"/></div>
       <div class="menu-item" id="mods"><div class="halo"/><div class="fill"><div class="shine"/></div><span id="mods-text"/></div>
+      <div class="menu-item" id="achievements"><div class="halo"/><div class="fill"><div class="shine"/></div><span id="achievements-text"/></div>
       <div class="menu-item" id="quit"><div class="halo"/><div class="fill"><div class="shine"/></div><span id="quit-text"/></div>
     </div>
 
@@ -71,6 +72,7 @@
       <span><span class="key" id="move-key">A</span><span id="prompt-move"/></span>
       <span><span class="key" id="back-key-2">B</span><span id="prompt-back-2"/></span>
     </div>
+    <div class="dialog-button bar-button game-only" id="achievements-row"><div class="halo"/><div class="fill"/><span id="achievements-row-text"/></div>
     <div class="dialog-button bar-button game-only" id="quit-row"><div class="halo"/><div class="fill"/><span id="quit-row-text"/></div>
     <span class="status home-only" id="status"/>
     <div class="prompts settings-only">
@@ -97,7 +99,7 @@
     <div class="confirm">
       <div class="dialog-title" id="dialog-title"/>
       <div class="dialog-part" id="dialog-text"/>
-      <div class="dialog-part" id="dialog-field-box"><input type="text" id="dialog-field" maxlength="48"/></div>
+      <div class="dialog-part" id="dialog-field-box"><input type="text" id="dialog-field" class="dialog-input" maxlength="128"/><input type="password" id="dialog-secret" class="dialog-input" maxlength="128"/></div>
       <div class="dialog-part" id="dialog-rows"/>
       <div class="dialog-part" id="dialog-progress">
         <div class="convert-track"><div class="convert-fill" id="dialog-fill"/></div>

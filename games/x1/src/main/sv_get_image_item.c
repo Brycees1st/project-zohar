@@ -3178,3 +3178,8 @@ void x1_svDrawScheduler3D(void) {
     x1_MEfObjExec1st();
     x1_SGsRestoreEnv();
 }
+
+/* For the achievements (port/x1_achievements.c): the draw passes' counters per type list. */
+const void *x1_achDrawCounters(void) {
+    return x1__imageMapper.referenceImages;
+}

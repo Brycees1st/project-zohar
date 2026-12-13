@@ -1,4 +1,6 @@
 /* A game session: one run of a game in this process. */
+#include "achievement_options.h"
+#include "achievements.h"
 #include "app.h"
 #include "audio_options.h"
 #include "autosave.h"
@@ -144,6 +146,8 @@ struct Session {
     std::vector<std::string> notices_shown;   /* what the overlay shows now */
     std::map<int, std::string> pad_names;     /* the connected gamepads by device, for the notice when one goes */
     AutosaveRuntime *game_autosave = nullptr; /* the automatic save of the game */
+    AchievementsRun *achievements = nullptr;  /* RetroAchievements, null while they are off */
+    const AchievementOptions *achievement_options = nullptr;
 };
 
 /* Whether a button of a gamepad drives a control of the game in the profile in effect for that
@@ -906,6 +910,16 @@ bool autosave_on(void *user) {
     return s->game_autosave && autosave_enabled(s->game_autosave);
 }
 
+/* The achievements' popups and indicators of this turn. */
+void achievement_popup_turn_session(Session *s) {
+    const uint64_t now = zp_time_ns();
+    if (!s->achievement_options)
+        return;
+    AchievementIndicators indicators = achievements_indicators(s->achievements);
+    indicators.indicator_place = zcfg_get_int(s->achievement_options->indicator_position);
+    indicators.progress_place = zcfg_get_int(s->achievement_options->progress_position);
+    achievement_popup_turn(s->overlay, now, zcfg_get_int(s->achievement_options->position), indicators);
+}
 /* The main thread's turn, once per round of the game's threads. */
 bool service(void *user) {
     Session *s = static_cast<Session *>(user);
@@ -934,6 +948,7 @@ bool service(void *user) {
          * panels read the device's counters: the render thread is idle for it. No frame can be
          * submitted meanwhile, since the game's threads wait for this turn to end. The overlay
          * set here goes with every frame after the one just shown, never with half of one. */
+        achievement_popup_turn_session(s);
         set_picture_rect(s);
         game_menu_turn(s->menu);
         keep_running = keep_running && !game_menu_quits(s->menu);
@@ -943,6 +958,11 @@ bool service(void *user) {
     debug_turn(s->debug, s->step || s->replay, s->unfocused, game_menu_is_open(s->menu));
     if (s->game_autosave)
         autosave_turn(s->game_autosave);
+    if (s->achievements) {
+        achievements_turn(s->achievements, zrt_clock_frame_count());
+        for (const AchievementPopup &popup : achievements_take_popups(s->achievements))
+            achievement_popup_add(popup, zcfg_get_bool(s->achievement_options->sound));
+    }
     detectors_turn();
     audio_turn(s->audio, s->unfocused);
     /* In a deterministic run the sound follows the frames: what they have lasted is mixed now. */
@@ -1295,6 +1315,8 @@ int app_run_session(const AppArgs &args) {
     autosave_register_options(settings, &autosave_options);
     FieldOptions field_options;
     field_register_options(settings, &field_options);
+    AchievementOptions achievement_options;
+    achievement_register_options(settings, &achievement_options);
     std::vector<std::string> game_ids;
     for (const ZGameModule *known : app_games()) {
         game_ids.push_back(known->id);
@@ -1499,6 +1521,16 @@ int app_run_session(const AppArgs &args) {
     detectors_start(detector_start);
     /* The automatic save, with its debug action, before the actions of the command line are queued. */
     s.game_autosave = autosave_start(game, autosave_options, detector_start.deterministic, autosave_notify, &s, s.log);
+    /* RetroAchievements, never in a run that replays or steps: what it would send is no play. */
+    if (!detector_start.deterministic) {
+        AchievementsStart achievements;
+        achievements.options = &achievement_options;
+        achievements.game = game;
+        achievements.variant = data_identity.variant;
+        achievements.dump_path = args.achievements_dump;
+        achievements.log = zlog_channel("achievements");
+        s.achievements = achievements_start(achievements);
+    }
     /* Early exit after background threads (watchdog, render) have started: stop and join them
      * before returning and tearing down stack state they reference. */
     auto abort_start = [&]() {
@@ -1633,8 +1665,11 @@ int app_run_session(const AppArgs &args) {
         rows.registry = settings;
         rows.input = input;
         rows.running_game = game->id;
-        for (const ZGameModule *each : app_games())
+        for (const ZGameModule *each : app_games()) {
             rows.games.push_back({each->id, each->label});
+            if (each->achievements)
+                rows.achievement_games.push_back(each->id);
+        }
         s.menu = game_menu_create(s.window, s.render, rows, s.log);
         zdbg_overlay_set_settings(s.overlay, [](void *menu) { game_menu_open(static_cast<GameMenu *>(menu), ""); }, s.menu);
         if (args.settings_page)
@@ -1679,7 +1714,11 @@ int app_run_session(const AppArgs &args) {
     if (args.float_trap && float_trap_start())
         float_trap_report();
     HeapTrim *heap_trim = heap_trim_start(s.log);
+    s.achievement_options = &achievement_options;
     int reason = game->run(&run);
+    achievements_stop(s.achievements);
+    achievement_popup_clear();
+    s.achievements = nullptr;
     g_quick_heal = nullptr;
     g_quick_heal_priority = nullptr;
     g_quick_heal_notice = nullptr;
@@ -1715,7 +1754,9 @@ int app_run_session(const AppArgs &args) {
      * must reach the disk. The process ends right after. */
     int status = reason;
     if (game_menu_quits(s.menu) && status == Z_EXIT_QUIT)
-        status = Z_EXIT_TO_LAUNCHER;
+        status = !game_menu_quits_to_desktop(s.menu) ? Z_EXIT_TO_LAUNCHER
+                 : zp_parent_running()               ? Z_EXIT_TO_DESKTOP /* the launcher closes too */
+                                                     : Z_EXIT_QUIT;
     if (args.frame_limit > 0) {
         uint64_t errors = zr_gpu_error_count(zr_context_gpu(s.render));
         uint64_t frames = zr_context_frames(s.render);

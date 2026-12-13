@@ -74,6 +74,16 @@ static void _pop(void);
 static int _Title(int mode);
 static void _VsCpuGame(int difficulty);
 static void _2PGame(void);
+
+/* The game against the computer that is running, for the achievements. */
+static const RgGameInfo *s_achGame;
+
+/* For the achievements (port/x1_achievements.c): the wins of the stage and, at +8, the stage, all
+ * zero while no game against the computer runs. */
+const void *x1_achRobotGame(void) {
+    static const RgGameInfo none;
+    return s_achGame ? s_achGame : &none;
+}
 static void _Help(void);
 
 static int _IsEndOfMode(void) {
@@ -923,6 +933,7 @@ static void _VsCpuGame(int difficulty) {
     RgGameInfo info;
     int serial;
 
+    s_achGame = &info;
     x1_InitRgBattleInit(&init);
     _LoadBattleData();
     if (difficulty != 0) {
@@ -979,6 +990,7 @@ static void _VsCpuGame(int difficulty) {
         }
         x1_XrgSoundSystemStopSequence();
     }
+    s_achGame = 0;
     _DisposeBattleDatas();
 }
 
