@@ -208,7 +208,7 @@ static void xglRenderSyncWait(void) {
 
     x3_gRenderStateBlock.frame_delta = 0;
     x3_gRenderStateBlock.syncBacklogFull = 0;
-    if (span.num == span.den) {
+    if (span.num == span.den && span.den != 1000000u) {
         zrt_clock_wait_frame(fields, &late);
         if (late > 0)
             x3_gRenderStateBlock.frame_delta = 1;

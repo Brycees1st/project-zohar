@@ -492,6 +492,71 @@ void test_closed_loop_audio_sync() {
         }
     }
 
+    /* Case 5: FMV (ZRT_CLOCK_AUDIO) at 4x fast-forward with 240 FPS (1/4 field spans) on a
+     * 60 Hz FIFO-limited display (16.7 ms present every ~16.7 ms, intermediate frames skipped).
+     * Audio speed must stay steady near 4.0x (no 4x -> 0.5x stuttering) and video logic must stay
+     * tightly synced with audio. */
+    {
+        struct AudioOrigin {
+            uint64_t base = 0;
+        } origin;
+        origin.base = za_dev_rendered_ns();
+        auto audio_src = [](void *u) -> uint64_t {
+            const uint64_t now = za_dev_rendered_ns();
+            const uint64_t base = static_cast<AudioOrigin *>(u)->base;
+            return now > base ? now - base : 0;
+        };
+        zcfg_set_from_text(o.factor, "4");
+        g_cutscene = false;
+        zrt_clock_set_audio_source(audio_src, &origin);
+        zrt_clock_set_mode(ZRT_CLOCK_AUDIO);
+        zrt_clock_wait_span(1, 250000, 1000000, true, nullptr);
+        speed_control_turn();
+
+        speed_fast_forward_command(1);
+        speed_control_turn();
+        const uint64_t fmv_logic_start = zrt_clock_logic_ns();
+        const uint64_t fmv_audio_start = za_dev_rendered_ns();
+        uint64_t last_present_wall = zp_time_ns();
+        uint32_t late_budget = 0;
+        double min_fmv_scale = 4.0;
+        uint64_t fmv_ticks = 0;
+        const uint64_t fmv_wall_end = last_present_wall + 600000000ull;
+        while (zp_time_ns() < fmv_wall_end) {
+            const uint64_t now_w = zp_time_ns();
+            if (now_w - last_present_wall >= 16666667ull) {
+                zp_sleep_until_ns(now_w + 16666667ull);
+                last_present_wall = zp_time_ns();
+            }
+            const bool tick = late_budget >= 750000u || (fmv_ticks & 3u) == 0;
+            if (late_budget >= 750000u)
+                late_budget -= 750000u;
+            const uint32_t actual = zrt_clock_wait_span(1, 250000, 1000000, tick, nullptr);
+            if (actual > 250000u) {
+                late_budget += actual - 250000u;
+                if (late_budget > 1000000u)
+                    late_budget = 1000000u;
+            }
+            fmv_ticks++;
+            speed_control_turn();
+            const double sc = za_dev_speed_scale();
+            if (sc < min_fmv_scale)
+                min_fmv_scale = sc;
+        }
+        const double fmv_logic_ms = static_cast<double>(zrt_clock_logic_ns() - fmv_logic_start) / 1e6;
+        const double fmv_audio_ms = static_cast<double>(za_dev_rendered_ns() - fmv_audio_start) / 1e6;
+        const double fmv_drift_ms = fmv_logic_ms - fmv_audio_ms;
+        std::printf("FMV 4x at 240fps/60Hz FIFO: logic=%.1f ms, audio=%.1f ms, drift=%.1f ms, min_scale=%.2f\n",
+                    fmv_logic_ms, fmv_audio_ms, fmv_drift_ms, min_fmv_scale);
+        ZTEST_CHECK(min_fmv_scale >= 3.5);
+        ZTEST_CHECK(std::fabs(fmv_drift_ms) < 80.0);
+
+        speed_fast_forward_command(0);
+        zrt_clock_set_mode(ZRT_CLOCK_TIMER);
+        zrt_clock_set_audio_source(nullptr, nullptr);
+        speed_control_turn();
+    }
+
     speed_stop();
     g_cutscene = false;
     zcfg_registry_destroy(r);

@@ -67,6 +67,7 @@ struct SpeedStart {
     SpeedOptions options;
     const ZGameModule *game = nullptr; /* for in_battle, may be null */
     ZrContext *render = nullptr;       /* its present interval follows the speed, may be null */
+    ZpWindow *window = nullptr;        /* its display's refresh rate caps present pace, may be null */
     int log = 0;
     /* The player's layers work. False in a deterministic run and in a recording. */
     bool player_layers = false;

@@ -217,7 +217,7 @@ static void xglRenderSyncMove(void) {
 
     /* A frame shorter than a logic frame lasts its share of the two fields, or what it took
      * when nothing fixes the rate. A logic frame is counted when one began in it. */
-    if (span.num != span.den) {
+    if (span.num != span.den || span.den == 1000000u) {
         if (zstep_measured()) {
             x1_xglStepElapsed(zrt_clock_mark_span(RENDER_VSYNC_PER_FRAME, span.ticks != 0));
         } else {

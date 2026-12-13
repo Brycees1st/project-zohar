@@ -397,7 +397,8 @@ struct ZrContext {
     bool first_frame = true;
     std::atomic<bool> hold{false};
     std::atomic<uint64_t> present_min_interval{0};       /* zr_context_set_present_min_interval */
-    uint64_t ff_last_draw_ns = 0;                        /* render side: last drawn+presented frame time during FFW */
+    uint64_t ff_last_draw_ns = 0;                        /* render side: last drawn frame time during FFW */
+    bool ff_skipped_drawn = false;                       /* render side: a drawn frame was skipped since last draw */
     std::atomic<bool> window_shown{true};                /* zr_context_set_window_shown */
     std::atomic<int> line_blend{255};                    /* zr_frame_line_blend: lines << 8 | weight */
     int shown_blend_lines = 0, shown_blend_weight = 255; /* of the frame on screen */
@@ -1934,6 +1935,8 @@ void ZrContext::finish_frame(ZrFrame *frame, std::vector<ZrImage *> &to_destroy)
 }
 
 void ZrContext::execute(ZrFrame *frame) {
+    const bool empty_repeat =
+        frame->commands.empty() && !frame->scene && !frame->vstage && !frame->shadow && !frame->hold;
     bool skip_draw = frames.load(std::memory_order_relaxed) < skip_draw_until.load(std::memory_order_relaxed);
     if (!skip_draw && has_window && shown_once && window_shown.load(std::memory_order_relaxed) && !frame->hold &&
         frame->external_outputs == 0 && zr_views::level(views) == zr_views::kNone &&
@@ -1946,14 +1949,18 @@ void ZrContext::execute(ZrFrame *frame) {
                 last = last_present_ns;
             }
             /* While fast-forward is active, skip GPU drawing for intermediate frames that will
-             * not be presented anyway. On heavy GPU scenes (e.g. 4K + SSAA + DOF) where one
-             * presented frame takes longer than min_interval, extend the skip window up to
+             * not be presented anyway. Never let an empty repeat frame (x{1,2,3}_frame_repeat)
+             * hijack a present slot and reset last_present_ns with a stale target while newly
+             * drawn frames (e.g. FMV pictures) were skipped or are arriving. On heavy GPU scenes
+             * where one drawn frame takes longer than min_interval, extend the skip window up to
              * min(ff_last_draw_ns, 33.3 ms) so the game thread can reach full fast-forward speed
              * while still updating the display at >= ~20-30 Hz. */
             const uint64_t effective_interval =
                 std::max(min_interval, std::min<uint64_t>(ff_last_draw_ns, 33333333ull));
             const uint64_t now = zp_time_ns();
-            if (last != 0 && now >= last && now - last < effective_interval) {
+            if (empty_repeat && (ff_skipped_drawn || (last != 0 && now >= last && now - last < 50000000ull))) {
+                skip_draw = true;
+            } else if (last != 0 && now >= last && now - last < effective_interval) {
                 bool uninitialized_capture = false;
                 for (const Cmd &c : frame->commands) {
                     if (c.type == CmdType::Capture && c.slot >= 0 && c.slot < ZR_CAPTURE_SLOTS &&
@@ -1967,9 +1974,12 @@ void ZrContext::execute(ZrFrame *frame) {
             }
         } else {
             ff_last_draw_ns = 0;
+            ff_skipped_drawn = false;
         }
     }
     if (skip_draw) {
+        if (!empty_repeat)
+            ff_skipped_drawn = true;
         std::vector<ZrImage *> to_destroy;
         apply_image_ops(frame, to_destroy);
         const bool vstage_wrote = zr_vstage::apply_uploads(vstage, frame->vstage);
@@ -1979,6 +1989,8 @@ void ZrContext::execute(ZrFrame *frame) {
         finish_frame(frame, to_destroy);
         return;
     }
+    if (!empty_repeat)
+        ff_skipped_drawn = false;
     const uint64_t exec_start_ns = zp_time_ns();
     /* Snapshot paper white under options_mutex and flush pending present/HDR updates before
      * rendering so run_tonemap() sees the current HDR state without a 1-frame lag or data race. */
@@ -3240,13 +3252,15 @@ void ZrContext::execute(ZrFrame *frame) {
     zr_views::frame_executed(views);
 
     if (has_window) {
-        present_picture(true);
         if (present_min_interval.load(std::memory_order_relaxed) != 0) {
-            const uint64_t exec_end_ns = zp_time_ns();
-            ff_last_draw_ns = exec_end_ns >= exec_start_ns ? exec_end_ns - exec_start_ns : 0;
+            /* Measure CPU/GPU draw time before present_picture() so FIFO VSync wait inside
+             * wgpuSurfaceGetCurrentTexture() never inflates ff_last_draw_ns and skips VSyncs. */
+            const uint64_t draw_end_ns = zp_time_ns();
+            ff_last_draw_ns = draw_end_ns >= exec_start_ns ? draw_end_ns - exec_start_ns : 0;
         } else {
             ff_last_draw_ns = 0;
         }
+        present_picture(true);
     } else {
         zr_gpu_flush(gpu);
     }

@@ -53,6 +53,8 @@ struct State {
     int last_mode = SPEED_MODE_HOLD;
     SpeedSource source = SPEED_SOURCE_NONE;
     uint64_t present_interval = ~0ull; /* the present interval last set */
+    int present_speed = 0;
+    uint32_t present_picture_mhz = 0;
     bool started = false;
 };
 State g;
@@ -81,11 +83,31 @@ void log_change(SpeedSource before, int percent_before, int percent) {
 void set_present_interval(int percent) {
     if (!g.start.render)
         return;
+    const uint32_t pic_mhz = zstep_active() && !zstep_measured() ? zstep_picture_millihertz() : 0;
+    const bool fast = percent > ZRT_SPEED_NORMAL;
+    if (g.present_interval != ~0ull && fast == (g.present_speed > ZRT_SPEED_NORMAL) &&
+        pic_mhz == g.present_picture_mhz)
+        return;
+    g.present_speed = percent;
+    g.present_picture_mhz = pic_mhz;
     uint64_t interval = 0;
-    if (percent > ZRT_SPEED_NORMAL) {
+    if (fast) {
         interval = zrt_clock_field_period_ns();
-        if (zstep_active() && !zstep_measured() && zstep_picture_millihertz() > 0)
-            interval = std::min<uint64_t>(interval, 1000000000000ull / zstep_picture_millihertz());
+        if (pic_mhz > 0)
+            interval = std::min<uint64_t>(interval, 1000000000000ull / pic_mhz);
+        /* Do not present faster than the window's display refresh during fast-forward: on FIFO
+         * swapchains (VSync ON), presenting faster than VSync (e.g. 240 FPS on a 60/144 Hz display)
+         * queues multiple frames a few ms apart and then stalls, causing visible stutter. */
+        if (g.start.window) {
+            ZpDisplayInfo displays[16];
+            const int count = zp_display_list(displays, 16);
+            const int idx = zp_window_display(g.start.window);
+            if (idx >= 0 && idx < count && displays[idx].refresh_millihertz > 0) {
+                const uint64_t display_period =
+                    1000000000000ull / static_cast<uint64_t>(displays[idx].refresh_millihertz);
+                interval = std::max(interval, display_period);
+            }
+        }
         interval = interval * 3 / 4;
     }
     if (interval == g.present_interval)
@@ -173,8 +195,11 @@ void update_audio_speed(int current) {
                 const double actual_audio_ns = static_cast<double>(audio_now - g.sync_audio_start);
                 const double drift_s = (expected_audio_ns - actual_audio_ns) / 1e9;
                 const double min_rate = current > ZRT_SPEED_NORMAL ? 0.5 : 0.25;
-                audio_speed = drift_s < -0.05
-                                  ? std::clamp(clamped_target + 2.5 * (drift_s + 0.05), min_rate, clamped_target)
+                /* Allow up to 120 ms of momentary lead (e.g. a single 16.7 ms 60 Hz FIFO present
+                 * at 4x = 66.7 ms) before throttling audio down so normal VSync presents do not
+                 * cause 4x audio stutter. */
+                audio_speed = drift_s < -0.12
+                                  ? std::clamp(clamped_target + 2.5 * (drift_s + 0.12), min_rate, clamped_target)
                                   : clamped_target;
             }
         }

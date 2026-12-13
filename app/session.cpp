@@ -1480,6 +1480,7 @@ int app_run_session(const AppArgs &args) {
     speed_start_args.options = speed_options;
     speed_start_args.game = game;
     speed_start_args.render = s.render;
+    speed_start_args.window = s.window;
     speed_start_args.log = s.log;
     speed_start_args.player_layers = !args.step && args.replay.empty();
     speed_start(speed_start_args);
