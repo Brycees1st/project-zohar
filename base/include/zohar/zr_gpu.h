@@ -1143,6 +1143,16 @@ void zr_gpu_shadow_draw(ZrGpuDevice *d, ZrGpuBuffer *vertices, ZrGpuBuffer *indi
  * side), which the lit draws read to skip the filter where no caster lies in front of a pixel. After
  * the depth passes of those layers. */
 void zr_gpu_shadow_tiles(ZrGpuDevice *d, ZrGpuShadowMap *map, int layers);
+/* A depth-only pass into one layer of the map's first-static-receiver depth buffer, cleared to the
+ * far side. Records the nearest opaque static-map surface behind the dynamic casters so dynamic
+ * shadows do not pass through solid map geometry (benches, tables, walls) onto surfaces behind it.
+ * Must run after zr_gpu_shadow_tiles. Ended by zr_gpu_pass_end. */
+void zr_gpu_shadow_receiver_pass_begin(ZrGpuDevice *d, ZrGpuShadowMap *map, int layer);
+/* Draws a static-map receiver mesh into the open receiver depth pass using a draw record of
+ * zr_gpu_shadow_casters. */
+void zr_gpu_shadow_receiver_draw(ZrGpuDevice *d, ZrGpuBuffer *vertices, ZrGpuBuffer *indices, uint32_t first_index,
+                                 uint32_t count, int32_t base_vertex, uint32_t draw, ZrGpuTexture *alpha_texture,
+                                 int sampler);
 /* The map and its parameters that the lit draws read from now on, through every flush, until the
  * next call, or null for none. */
 void zr_gpu_shadow_receive(ZrGpuDevice *d, ZrGpuShadowMap *map, const ZrGpuShadowReceive *receive);

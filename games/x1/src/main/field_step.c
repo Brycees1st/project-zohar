@@ -57,6 +57,10 @@ typedef struct {
     unsigned int late;        /* one bit per component that was written after the motion update */
     unsigned int late_serial; /* the logic frame that late is of */
     unsigned int pose_again;  /* the logic frame in which such a component was shown along the step, 0 for none */
+    unsigned int script_serial;    /* the last logic frame in which a script wrote a transform component */
+    int script_owner;              /* the actor identity that script_serial belongs to */
+    unsigned int script_mask;      /* components written by a script in script_serial */
+    unsigned int script_prev_mask; /* components written by a script in script_serial - 1 */
 } StepRecord;
 
 static StepRecord sActorStep[ACTOR_COUNT];
@@ -208,9 +212,16 @@ static void stepMark(StepRecord *record, Vector4 *position, Vector4 *rotation, V
     record->marked = 1;
 }
 
+static unsigned int stepScriptCutMask(const StepRecord *record, int owner) {
+    if (record->script_owner == 0 || record->script_owner != owner || record->script_serial != sStepSerial)
+        return 0;
+    return record->script_mask & ~record->script_prev_mask;
+}
+
 /* Returns whether a component that was written after the motion update is shown along the step. */
 static int stepShow(StepRecord *record, int owner, Vector4 *position, Vector4 *rotation, Vector4 *scale) {
     const unsigned int lateBefore = record->late_serial + 1 == sStepSerial ? record->late : 0;
+    const unsigned int scriptCut = stepScriptCutMask(record, owner);
     unsigned int late = 0;
     int moved = 0;
     int i;
@@ -231,6 +242,7 @@ static int stepShow(StepRecord *record, int owner, Vector4 *position, Vector4 *r
     for (i = 0; i < STEP_COMPONENTS; i++) {
         float *component = stepComponent(position, rotation, scale, i);
         float end = *component;
+        int isLate = 0;
 
         if (stepSame(end, record->start[i]))
             continue;
@@ -238,8 +250,12 @@ static int stepShow(StepRecord *record, int owner, Vector4 *position, Vector4 *r
             late |= 1u << i;
             if (!(lateBefore & (1u << i)))
                 continue;
-            moved = 1;
+            isLate = 1;
         }
+        if ((scriptCut & (1u << i)) != 0)
+            continue;
+        if (isLate)
+            moved = 1;
         record->end[i] = end;
         record->shown[i] = stepAt(record, i, end, record->theta);
         *component = record->shown[i];
@@ -715,8 +731,50 @@ void x1_ActStepCancel(Actor *x1_actor) {
     sActorStep[x1_actor->number].state = STEP_IDLE;
 }
 
+static void stepScriptRecord(StepRecord *record, u32 owner, unsigned int mask) {
+    if (record->script_owner != owner) {
+        record->script_owner = owner;
+        record->script_serial = sStepSerial;
+        record->script_prev_mask = 0;
+        record->script_mask = mask;
+        return;
+    }
+    if (record->script_serial != sStepSerial) {
+        record->script_prev_mask = (record->script_serial + 1 == sStepSerial) ? record->script_mask : 0;
+        record->script_serial = sStepSerial;
+        record->script_mask = mask;
+    } else {
+        record->script_mask |= mask;
+    }
+}
+
+/*
+ * Records that a script directly wrote the actor's transform components in `mask` (bits 0-2
+ * position, 3-5 rotation, 6-8 scale) on this logic frame. A one-shot script write (not also
+ * written on the previous logic frame) is a staging placement and shows at once; consecutive
+ * logic-frame writes interpolate smoothly along the step.
+ */
+void x1_ActStepScriptTransform(const Actor *x1_actor, unsigned int mask) {
+    if (x1_actor == 0 || x1_actor->inUseId == 0 || x1_actor->number < 0 || x1_actor->number >= ACTOR_COUNT)
+        return;
+    stepScriptRecord(&sActorStep[x1_actor->number], x1_actor->inUseId, mask);
+}
+
+/* Same one-shot script staging rule for MapUnitRecord transforms (Unit.setTranslate/Rotate/Scale). */
+void x1_UnitStepScriptTransform(const MapUnitRecord *unit, unsigned int mask) {
+    ptrdiff_t idx;
+
+    if (unit == 0 || unit->serial == 0)
+        return;
+    idx = unit - x1_MapUnit;
+    if (idx < 0 || idx >= MAP_UNIT_COUNT)
+        return;
+    stepScriptRecord(&sUnitStep[idx], unit->serial, mask);
+}
+
 void x1_ActStepMotion(Actor *x1_actor) {
     StepRecord *record = &sActorStep[x1_actor->number];
+    const unsigned int scriptCut = stepScriptCutMask(record, x1_actor->inUseId);
     Vector4 position;
     Vector4 rotation;
     Vector4 scale;
@@ -740,7 +798,7 @@ void x1_ActStepMotion(Actor *x1_actor) {
     for (i = 0; i < STEP_COMPONENTS; i++) {
         float *component = stepComponent(&x1_actor->position, &x1_actor->rotation, &x1_actor->scale, i);
 
-        if (!stepSame(*component, record->start[i]))
+        if ((scriptCut & (1u << i)) == 0 && !stepSame(*component, record->start[i]))
             *component = stepAt(record, i, *component, record->theta);
     }
     x1_ACT_updateMotionShown(x1_actor);
@@ -752,17 +810,18 @@ void x1_ActStepMotion(Actor *x1_actor) {
 
 void x1_ActStepShownPosition(Actor *x1_actor, Vector4 *out) {
     StepRecord *record = &sActorStep[x1_actor->number];
+    const unsigned int scriptCut = stepScriptCutMask(record, x1_actor->inUseId);
 
     *out = x1_actor->position;
     if (!stepBegun(record))
         return;
     if (stepPlaced(record, &x1_actor->position, &x1_actor->rotation, &x1_actor->scale))
         return;
-    if (!stepSame(out->x, record->start[0]))
+    if ((scriptCut & (1u << 0)) == 0 && !stepSame(out->x, record->start[0]))
         out->x = stepAt(record, 0, out->x, record->theta);
-    if (!stepSame(out->y, record->start[1]))
+    if ((scriptCut & (1u << 1)) == 0 && !stepSame(out->y, record->start[1]))
         out->y = stepAt(record, 1, out->y, record->theta);
-    if (!stepSame(out->z, record->start[2]))
+    if ((scriptCut & (1u << 2)) == 0 && !stepSame(out->z, record->start[2]))
         out->z = stepAt(record, 2, out->z, record->theta);
 }
 

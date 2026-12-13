@@ -75,6 +75,7 @@ extern EnemyWorkEntry x1_enepc[16];
 static void ACT_updateMotionCore(Actor *x1_actor, int pause);
 static void ACT_modelDrawSub(Actor *x1_actor);
 static void ACT_updateMotionSub(Actor *x1_actor, int pause);
+static void ACT_clearUploadedPose(const Actor *actor);
 
 /* Entry functions of the model library that main/nml_model_set.h does not declare. */
 extern void x1_nmlModelSetPointLight(unsigned int index, const Vector4 *position, const Vector4 *color);
@@ -632,6 +633,9 @@ static void ACT_producePose(Actor *x1_actor, unsigned int slotFlags, unsigned in
             x1_actor->flags &= ~0x2000u;
         }
     }
+    if ((pending & 0x10) != 0 || (pending & 0x40) != 0 || (didSwap && (pending & 8) != 0)) {
+        ACT_clearUploadedPose(x1_actor);
+    }
 }
 
 /*
@@ -726,10 +730,71 @@ typedef struct ActorHairRecord {
 } ActorHairRecord;
 
 static ActorHairRecord sHairRecords[ACTOR_COUNT];
+/*
+ * Tracks when an actor's current jointMatrices buffer has already been converted in place by
+ * x1_JNT_setModelMatrix(). Multiple actors can share a single modelResource; when one holds its
+ * pose across >30 FPS sub-frames (0x2000 clear) while a sibling overwrites the shared model's
+ * matrix tables, ACT_modelDrawSub re-applies this buffer with x1_JNT_applyModelMatrix().
+ */
+typedef struct ActorUploadedPose {
+    unsigned char valid;
+    short inUseId;
+    const void *matrices;
+    const void *model;
+    const void *move;
+} ActorUploadedPose;
+
+static ActorUploadedPose sUploadedPose[ACTOR_COUNT];
 /* Counts the logic frames, to tell a record of the logic frame before from an older one. */
 static unsigned int sPoseSerial = 1;
 /* The actor table, under a name that the functions' own actor parameter does not hide. */
 static Actor *const sActors = x1_actor;
+
+static int ACT_actorIndex(const Actor *actor) {
+    if (actor == 0 || (uintptr_t)actor < (uintptr_t)sActors ||
+        (uintptr_t)actor >= (uintptr_t)(sActors + ACTOR_COUNT)) {
+        return -1;
+    }
+    return (int)(actor - sActors);
+}
+
+static void ACT_markUploadedPose(const Actor *actor, const void *model, const void *move) {
+    int index = ACT_actorIndex(actor);
+
+    if (index < 0 || actor->inUseId == 0 || actor->jointMatrices == 0 || model == 0 || move == 0) {
+        return;
+    }
+    sUploadedPose[index].valid = 1;
+    sUploadedPose[index].inUseId = actor->inUseId;
+    sUploadedPose[index].matrices = actor->jointMatrices;
+    sUploadedPose[index].model = model;
+    sUploadedPose[index].move = move;
+}
+
+static void ACT_clearUploadedPose(const Actor *actor) {
+    int index = ACT_actorIndex(actor);
+
+    if (index < 0) {
+        return;
+    }
+    sUploadedPose[index].valid = 0;
+    sUploadedPose[index].inUseId = 0;
+    sUploadedPose[index].matrices = 0;
+    sUploadedPose[index].model = 0;
+    sUploadedPose[index].move = 0;
+}
+
+static int ACT_hasUploadedPose(const Actor *actor, const void *model, const void *move) {
+    int index = ACT_actorIndex(actor);
+    const ActorUploadedPose *uploaded;
+
+    if (index < 0 || actor->inUseId == 0 || actor->jointMatrices == 0 || model == 0 || move == 0) {
+        return 0;
+    }
+    uploaded = &sUploadedPose[index];
+    return uploaded->valid && uploaded->inUseId == actor->inUseId && uploaded->matrices == actor->jointMatrices &&
+           uploaded->model == model && uploaded->move == move;
+}
 
 /* Forgets the poses of the logic frame before, as a logic frame begins, and gives each actor
  * back the root translation that its update produced: the logic reads that one. */
@@ -764,6 +829,7 @@ void x1_ACT_clearPoseState(Actor *actor) {
     sHairRecords[index].serial = 0;
     sHairRecords[index].in_use_id = 0;
     sHairRecords[index].hair.chains = 0;
+    ACT_clearUploadedPose(actor);
 }
 
 void x1_ACT_clearAllPoseStates(void) {
@@ -778,6 +844,11 @@ void x1_ACT_clearAllPoseStates(void) {
         sHairRecords[index].serial = 0;
         sHairRecords[index].in_use_id = 0;
         sHairRecords[index].hair.chains = 0;
+        sUploadedPose[index].valid = 0;
+        sUploadedPose[index].inUseId = 0;
+        sUploadedPose[index].matrices = 0;
+        sUploadedPose[index].model = 0;
+        sUploadedPose[index].move = 0;
     }
 }
 
@@ -1556,6 +1627,20 @@ void x1_ACT_modelDraw(Actor *x1_actor) {
     }
 }
 
+static void ACT_applyDeferredShapes(const Actor *x1_actor) {
+    int i;
+
+    if ((x1_actor->drawEnv.flags & 0x400) != 0) {
+        return;
+    }
+    for (i = 0; i < x1_actor->jointProducer.deferred_count; i++) {
+        ActorShapeBinding *shapeRecord = x1_actor->jointProducer.deferred_limits[i];
+        JntMatrix *jointRow = (JntMatrix *)x1_actor->jointMatrices + shapeRecord->jointIndex;
+
+        x1_nmlModelSetShapeId(shapeRecord->shapeId, jointRow->elements[3][2]);
+    }
+}
+
 /*
  * Draws one actor's model. Pending deferred shape bindings are applied first,
  * then the light, scale and render state are set, and the model is submitted.
@@ -1592,19 +1677,17 @@ static void ACT_modelDrawSub(Actor *x1_actor) {
         x1_JNT_setModel(model, move);
         x1_JNT_setMatrix(x1_actor->jointMatrices);
         x1_JNT_setModelMatrix();
-        i = 0u;
-        if (1 <= x1_actor->jointProducer.deferred_count) {
-            while (x1_actor->jointProducer.deferred_count > i) {
-                ActorShapeBinding *shapeRecord = x1_actor->jointProducer.deferred_limits[i];
-                JntMatrix *jointRow = (JntMatrix *)x1_actor->jointMatrices + shapeRecord->jointIndex;
-
-                if ((x1_actor->drawEnv.flags & 0x400) == 0) {
-                    x1_nmlModelSetShapeId(shapeRecord->shapeId, jointRow->elements[3][2]);
-                }
-                i = i + 1;
-            }
-        }
+        ACT_applyDeferredShapes(x1_actor);
         x1_actor->flags &= 0xffffdfffu;
+        ACT_markUploadedPose(x1_actor, model, move);
+        matrices = x1_actor->jointMatrices;
+    } else if (move != 0 && ACT_hasUploadedPose(x1_actor, model, move)) {
+        x1_JNT_animSetFlags(x1_actor->animation.slot.flags);
+        x1_JNT_setFlags(0x8000);
+        x1_JNT_setModel(model, move);
+        x1_JNT_setMatrix(x1_actor->jointMatrices);
+        x1_JNT_applyModelMatrix();
+        ACT_applyDeferredShapes(x1_actor);
         matrices = x1_actor->jointMatrices;
     } else {
         matrices = x1_actor->jointMatrices;
@@ -1923,6 +2006,7 @@ void x1_ACT_setMotion(Actor *x1_actor, int motionId) {
         x1_JNT_setModel(model, move);
         x1_JNT_setMatrix(x1_actor->jointMatrices);
         x1_JNT_setModelMatrix();
+        ACT_markUploadedPose(x1_actor, model, move);
         return;
     }
     if (slot->currentDataId == motionId && (slot->flags & 0x20000000) == 0) {
@@ -1967,6 +2051,7 @@ void x1_ACT_setMotion2(Actor *x1_actor, int motionId, unsigned int flags) {
         x1_JNT_setModel(model, move);
         x1_JNT_setMatrix(x1_actor->jointMatrices);
         x1_JNT_setModelMatrix();
+        ACT_markUploadedPose(x1_actor, model, move);
     } else {
         if (slot->currentDataId != motionId || (flags & 0x20000000) != 0) {
             if (slot->currentDataId == motionId) {
@@ -1996,6 +2081,7 @@ void x1_ACT_setMotion2(Actor *x1_actor, int motionId, unsigned int flags) {
                         x1_actor->staticValueRecords = valueTmp;
                         x1_actor->valueRecords = swapTmp;
                         QuadwordCopyMatrix(x1_actor->jointMatrices, x1_actor->previousJointMatrices);
+                        ACT_clearUploadedPose(x1_actor);
                     }
                     animation->previousDataId = slot->currentDataId;
                     slot->nextDataId = ANIM_DATA_ID_NONE;

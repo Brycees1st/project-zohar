@@ -45,6 +45,7 @@ struct ShadowReceive {
 @group(2) @binding(5) var shadow_tiles: texture_2d_array<f32>;
 @group(2) @binding(6) var shadow_tile_owners: texture_2d_array<u32>;
 @group(2) @binding(7) var shadow_compare: sampler_comparison;
+@group(2) @binding(8) var shadow_receiver: texture_depth_2d_array;
 
 // The owner of casters of several objects, as shadow_tiles.wgsl makes it.
 const SHADOW_MIXED: u32 = 0xFFFFFFFFu;
@@ -213,9 +214,18 @@ fn shadow_cover(p: vec3f, n: vec3f, owner: u32) -> f32 {
         if (tiles.x) {
             return 0.0;
         }
+        // Suppress dynamic shadows that passed through a solid static-map surface (bench, table, wall)
+        // onto another surface behind it along the light ray.
+        let inv_depth = texel.z / max(texel.x, 1e-6);
+        let recv_margin = max(0.08 * shadow.fade.z, 2.0 * texel.x * (1.0 + turned / max(facing, 0.2))) * inv_depth;
+        let map_occluded = textureSampleCompareLevel(shadow_receiver, shadow_compare, uv, k, depth - recv_margin);
+        let eff_weight = weight_scale * (1.0 - map_occluded);
+        if (eff_weight <= 0.0) {
+            return 0.0;
+        }
         // Every texel of the samples below shadows the point: it lies in the shadow.
         if (tiles.z) {
-            return weight_scale;
+            return eff_weight;
         }
         let inv_size = 1.0 / size;
         // PCSS blocker search over a compact 8-tap Vogel disk (2x2 gather per tap = 32 texels)
@@ -284,7 +294,7 @@ fn shadow_cover(p: vec3f, n: vec3f, owner: u32) -> f32 {
                             textureSampleCompareLevel(shadow_map, shadow_compare, sample_uv, k, depth);
                 }
             }
-            return (cover / SHADOW_WEIGHT_TOTAL) * weight_scale;
+            return (cover / SHADOW_WEIGHT_TOTAL) * eff_weight;
         }
         let base_at = uv * size - vec2f(0.5);
         for (var j = 0; j < 4; j = j + 1) {
@@ -317,7 +327,7 @@ fn shadow_cover(p: vec3f, n: vec3f, owner: u32) -> f32 {
                 }
             }
         }
-        return (cover / SHADOW_WEIGHT_TOTAL) * weight_scale;
+        return (cover / SHADOW_WEIGHT_TOTAL) * eff_weight;
     }
     return 0.0;
 }

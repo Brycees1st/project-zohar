@@ -375,16 +375,26 @@ void test_closed_loop_audio_sync() {
     ZTEST_CHECK(throttled_scale > 1.4 && throttled_scale < 2.6);
     ZTEST_CHECK(std::fabs(drift_ms) < 150.0);
 
-    /* Case 2: Releasing fast-forward mid-cutscene restores normal speed and converges cleanly. */
+    /* Case 2: Releasing fast-forward mid-cutscene restores normal speed and converges cleanly
+     * without extreme pitch warping (always staying within [0.85, 1.15]). */
     speed_fast_forward_command(0);
+    double min_conv_scale = za_dev_speed_scale();
+    double max_conv_scale = za_dev_speed_scale();
     for (int i = 0; i < 30; i++) {
         zrt_clock_wait_frame(2, nullptr);
         speed_control_turn();
+        const double s = za_dev_speed_scale();
+        if (s < min_conv_scale)
+            min_conv_scale = s;
+        if (s > max_conv_scale)
+            max_conv_scale = s;
     }
     const double final_drift_ms = (static_cast<double>(zrt_clock_logic_ns() - logic_start) -
                                    static_cast<double>(za_dev_rendered_ns() - audio_start)) /
                                   1e6;
-    std::printf("after releasing fast-forward: drift=%.1f ms, scale=%.2f\n", final_drift_ms, za_dev_speed_scale());
+    std::printf("after releasing fast-forward: drift=%.1f ms, scale=%.2f (range %.2f..%.2f)\n", final_drift_ms,
+                za_dev_speed_scale(), min_conv_scale, max_conv_scale);
+    ZTEST_CHECK(min_conv_scale >= 0.85 && max_conv_scale <= 1.15);
     ZTEST_CHECK(std::fabs(final_drift_ms) < 80.0);
     ZTEST_CHECK(za_dev_speed_scale() == 1.0);
 
@@ -424,6 +434,63 @@ void test_closed_loop_audio_sync() {
     std::printf("after 4x 60fps FFW toggles: drift=%.1f ms, scale=%.2f\n", toggle_drift_ms, za_dev_speed_scale());
     ZTEST_CHECK(std::fabs(toggle_drift_ms) < 55.0);
     ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+
+    /* Case 4: 240 FPS (1/8 spans) with slow GPU frames (~11 ms > 4.2 ms budget), FFW 2x toggling,
+     * and back-to-back cutscenes (in_cutscene staying true across a synchronous 350 ms load stall
+     * and subsequent normal-speed playback with slow frames). Audio must stay synced without
+     * warping at 1x speed. */
+    zcfg_set_from_text(o.factor, "2");
+    g_cutscene = false;
+    speed_control_turn();
+    g_cutscene = true;
+    speed_control_turn();
+    zrt_clock_wait_frame(2, nullptr);
+    /* Short 2x FFW burst at 240 FPS followed by returning to 1x. */
+    speed_fast_forward_command(1);
+    speed_control_turn();
+    for (int lf = 0; lf < 6; lf++) {
+        for (int sf = 0; sf < 8; sf++) {
+            zrt_clock_wait_span(2, 1, 8, sf == 0, nullptr);
+            speed_control_turn();
+        }
+    }
+    speed_fast_forward_command(0);
+    speed_control_turn();
+    /* Settle at 1x for ~0.5 s while slow 11 ms frames occur (3 rendered frames per 33.4 ms logic
+     * frame, matching 240 FPS + frame.slow in ev1190/ev1200). */
+    const uint64_t slow240_logic_start = zrt_clock_logic_ns();
+    const uint64_t slow240_audio_start = za_dev_rendered_ns();
+    for (int lf = 0; lf < 15; lf++) {
+        for (int sf = 0; sf < 3; sf++) {
+            zp_sleep_until_ns(zp_time_ns() + 11100000ull);
+            zrt_clock_wait_span(2, 1, 8, sf == 0, nullptr);
+            speed_control_turn();
+            ZTEST_CHECK(za_dev_speed_scale() >= 0.85 && za_dev_speed_scale() <= 1.15);
+        }
+    }
+    const double slow240_drift_ms = (static_cast<double>(zrt_clock_logic_ns() - slow240_logic_start) -
+                                     static_cast<double>(za_dev_rendered_ns() - slow240_audio_start)) /
+                                    1e6;
+    std::printf("240fps slow frames at 1x after FFW: drift=%.1f ms, scale=%.2f\n", slow240_drift_ms,
+                za_dev_speed_scale());
+    ZTEST_CHECK(std::fabs(slow240_drift_ms) < 80.0);
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+
+    /* Simulate a back-to-back cutscene transition (in_cutscene stays true!) with a 350 ms
+     * synchronous load stall while audio keeps running, followed by normal-speed playback with
+     * slow frames (like ev1200 -> ev1210): audio speed must remain strictly 1.0 throughout. */
+    zp_sleep_until_ns(zp_time_ns() + 350000000ull);
+    zrt_clock_wait_span(2, 1, 8, true, nullptr);
+    speed_control_turn();
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+    for (int lf = 0; lf < 10; lf++) {
+        for (int sf = 0; sf < 3; sf++) {
+            zp_sleep_until_ns(zp_time_ns() + 11100000ull);
+            zrt_clock_wait_span(2, 1, 8, sf == 0, nullptr);
+            speed_control_turn();
+            ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+        }
+    }
 
     speed_stop();
     g_cutscene = false;

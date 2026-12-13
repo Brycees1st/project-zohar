@@ -122,6 +122,29 @@ int main() {
         zrt_clock_wait_span(2, 1, 2, false, &late);
         ZTEST_CHECK_EQ(zrt_clock_logic_ns() - logic_before, 7u * 2u * 4000000u);
         zrt_clock_set_speed(ZRT_SPEED_NORMAL);
+
+        /* High-FPS (240 FPS = 1/8 of a 2-field logic frame) with slow rendered frames:
+         * when each frame takes ~3x its 1/8 share so a logic frame completes in 3 rendered
+         * frames instead of 8, logic_ns must still credit every completed logic frame in full
+         * (never drifting behind actual game logic). */
+        const uint64_t slow_logic_start = zrt_clock_logic_ns();
+        zrt_clock_wait_frame(2, &late); /* prime clock at 1x (8 ms per 2-field logic frame) */
+        const uint64_t after_prime = zrt_clock_logic_ns();
+        ZTEST_CHECK_EQ(after_prime - slow_logic_start, 8000000u);
+        const int logic_frames = 10;
+        for (int lf = 0; lf < logic_frames; lf++) {
+            for (int sf = 0; sf < 3; sf++) {
+                /* Each rendered frame takes ~2.7 ms (> 1.0 ms 1/8 budget), like 11-15 ms frames at 240 FPS. */
+                zp_sleep_until_ns(zp_time_ns() + 2700000ull);
+                const uint32_t actual = zrt_clock_wait_span(2, 1, 8, sf == 0, &late);
+                ZTEST_CHECK(actual > 125000u);
+            }
+        }
+        /* Flush the final open fractional frame by starting one whole frame. */
+        zrt_clock_wait_frame(2, &late);
+        const uint64_t slow_logic_delta = zrt_clock_logic_ns() - after_prime;
+        /* Expected: logic_frames fractional frames + 1 final whole frame = (logic_frames + 1) * 8 ms. */
+        ZTEST_CHECK_EQ(slow_logic_delta, static_cast<uint64_t>(logic_frames + 1) * 8000000u);
     }
 
     /* Toggling speed in timer mode preserves frame progress instead of skipping a frame wait on

@@ -2,7 +2,7 @@
 
 # Shader sources are embedded as string constants.
 set(ZOHAR_SHADER_SOURCES)
-foreach(shader area bounce cinema contact draw lighting present picture shadow shadow_tiles views soft_float vstage_vertices vstage_triangles vstage_integer vstage_native reflect)
+foreach(shader area bounce cinema contact draw lighting present picture shadow shadow_receiver shadow_tiles views soft_float vstage_vertices vstage_triangles vstage_integer vstage_native reflect)
     set(_in "${CMAKE_CURRENT_SOURCE_DIR}/render/gpu/shaders/${shader}.wgsl")
     set(_out "${CMAKE_CURRENT_BINARY_DIR}/shaders/${shader}.wgsl.cpp")
     add_custom_command(OUTPUT "${_out}"

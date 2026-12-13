@@ -2255,11 +2255,12 @@ void ZrContext::execute(ZrFrame *frame) {
                 in_page_scan = false;
             else if (!in_aux_scan && !in_page_scan) {
                 const bool post_scene_ui =
-                    c.type == CmdType::Draw &&
-                    (c.layer >= ZR_LAYER_INTERFACE ||
-                     (last_scene != SIZE_MAX && i > last_scene && !c.scene && !c.world_effect &&
-                      c.layer != ZR_LAYER_EFFECTS && c.anchor != ZR_ANCHOR_PICTURE &&
-                      (c.desc.color_mask & ZR_COLOR_MASK_RGB) != 0));
+                    (c.type == CmdType::Draw &&
+                     (c.layer >= ZR_LAYER_INTERFACE ||
+                      (last_scene != SIZE_MAX && i > last_scene && !c.scene && !c.world_effect &&
+                       c.layer != ZR_LAYER_EFFECTS && c.anchor != ZR_ANCHOR_PICTURE &&
+                       (c.desc.color_mask & ZR_COLOR_MASK_RGB) != 0))) ||
+                    (c.type == CmdType::Capture && c.layer >= ZR_LAYER_INTERFACE);
                 if (post_scene_ui && saw_hdr && first_ui == SIZE_MAX &&
                     (last_scene == SIZE_MAX || i > last_scene) && i >= last_glow) {
                     first_ui = i;
@@ -3328,6 +3329,19 @@ void ZrContext::shadow_passes(ZrFrame *frame) {
         zr_gpu_pass_end(gpu);
     }
     zr_gpu_shadow_tiles(gpu, shadow_map, s->cascades);
+    for (int layer = 0; layer < s->cascades; layer++) {
+        zr_gpu_shadow_receiver_pass_begin(gpu, shadow_map, layer);
+        for (const zr_shadow::Draw &draw : s->receiver_draws) {
+            if (static_cast<int>(draw.layer) != layer)
+                continue;
+            ZrGpuTexture *texture = draw.alpha_image ? draw.alpha_image->texture : nullptr;
+            if (draw.alpha_image && !texture)
+                continue;
+            zr_gpu_shadow_receiver_draw(gpu, shadow_vertices, shadow_indices, draw.first_index, draw.count,
+                                        draw.base_vertex, draw.record, texture, draw.sampler);
+        }
+        zr_gpu_pass_end(gpu);
+    }
     zr_gpu_shadow_receive(gpu, shadow_map, &s->receive);
 }
 
@@ -5130,6 +5144,7 @@ void target_capture(ZrFrame *f, int slot, bool frame_only, const float *area = n
     Cmd cmd;
     cmd.type = CmdType::Capture;
     cmd.slot = slot;
+    cmd.layer = f->layer;
     cmd.page = f->page_open;
     cmd.frame_only = frame_only;
     if (area) {

@@ -307,6 +307,11 @@ struct Clock {
     std::atomic<uint64_t> frames{0};
     std::atomic<uint64_t> step_ns{0};
     std::atomic<uint64_t> logic_ns{0};
+    /* Fractional logic-frame accumulator (guarded by mutex) so zrt_clock_logic_ns stays smooth
+     * across sub-frames AND never loses time when high-FPS frames run late (actual > planned). */
+    bool logic_frac_open = false;
+    uint64_t logic_frac_total_ns = 0;
+    uint64_t logic_frac_added_ns = 0;
     std::atomic<int> frame_fields{0};
     /* Game speed: the percent of the normal pace, the pause, and the logic frame up to which a
      * paused game may still run. */
@@ -500,6 +505,40 @@ void record_work_locked(uint64_t wall_now, uint64_t budget_ns) {
         g_counters.slow_frames.fetch_add(1, std::memory_order_relaxed);
 }
 
+void advance_logic_ns_locked(bool whole, bool count, uint64_t frame_ns_raw, uint64_t step_ns) {
+    uint64_t delta = 0;
+    if (whole) {
+        if (count) {
+            if (g_clock.logic_frac_open) {
+                delta += g_clock.logic_frac_total_ns - g_clock.logic_frac_added_ns;
+                g_clock.logic_frac_open = false;
+                g_clock.logic_frac_total_ns = 0;
+                g_clock.logic_frac_added_ns = 0;
+            }
+            delta += frame_ns_raw;
+        }
+    } else {
+        const uint64_t clamped_step = std::min(step_ns, frame_ns_raw);
+        if (count) {
+            if (g_clock.logic_frac_open)
+                delta += g_clock.logic_frac_total_ns - g_clock.logic_frac_added_ns;
+            g_clock.logic_frac_open = true;
+            g_clock.logic_frac_total_ns = frame_ns_raw;
+            g_clock.logic_frac_added_ns = clamped_step;
+            delta += clamped_step;
+        } else if (g_clock.logic_frac_open) {
+            const uint64_t room = g_clock.logic_frac_total_ns - g_clock.logic_frac_added_ns;
+            const uint64_t add = std::min(clamped_step, room);
+            g_clock.logic_frac_added_ns += add;
+            delta += add;
+        } else {
+            delta += clamped_step;
+        }
+    }
+    if (delta > 0)
+        g_clock.logic_ns.fetch_add(delta);
+}
+
 /* Waits until the frame that began at the previous wait has lasted num / den of the given fields.
  * A new logic frame is counted only when count is set. A whole frame (num == den) that is late
  * ends on a field boundary, a part of one ends at once. */
@@ -561,16 +600,15 @@ void clock_wait_fields(int fields_per_frame, int *late, bool count, uint32_t num
         g_clock.frames.fetch_add(1);
         g_clock.frame_fields.store(fields_per_frame);
     }
-    /* Whole frames add their full logic period on counted frames; fractional fixed-rate spans
-     * (60/120+ FPS) add their exact fractional share on each rendered frame so logic_ns stays
-     * smooth and phase-aligned with audio instead of stepping by +33 ms on tick=1 sub-frames. */
-    if (count && whole)
-        g_clock.logic_ns.fetch_add(static_cast<uint64_t>(fields_per_frame) * raw_field_ns);
-    else if (!whole)
-        g_clock.logic_ns.fetch_add(span_of(raw_field_ns));
+    const uint64_t frame_ns_raw = static_cast<uint64_t>(fields_per_frame) * raw_field_ns;
+    const uint64_t planned_span_ns = span_of(raw_field_ns);
 
     if (mode == ZRT_CLOCK_STEP) {
-        g_clock.step_ns.fetch_add(span_of(raw_field_ns));
+        {
+            std::lock_guard<std::mutex> lock(g_clock.mutex);
+            advance_logic_ns_locked(whole, count, frame_ns_raw, planned_span_ns);
+        }
+        g_clock.step_ns.fetch_add(planned_span_ns);
         return;
     }
     field_ns = paced_field_ns;
@@ -641,8 +679,18 @@ void clock_wait_fields(int fields_per_frame, int *late, bool count, uint32_t num
             }
         }
     }
+    uint64_t logic_step_ns = planned_span_ns;
+    if (!whole && actual_millionths) {
+        const uint32_t planned_m = static_cast<uint32_t>(1000000ull * num / den);
+        if (*actual_millionths > planned_m) {
+            logic_step_ns = static_cast<uint64_t>(
+                (static_cast<double>(frame_ns_raw) * static_cast<double>(*actual_millionths)) / 1000000.0);
+            logic_step_ns = std::clamp(logic_step_ns, planned_span_ns, frame_ns_raw);
+        }
+    }
     const uint64_t end_wall = zp_time_ns();
     std::lock_guard<std::mutex> lock(g_clock.mutex);
+    advance_logic_ns_locked(whole, count, frame_ns_raw, logic_step_ns);
     if (g_clock.mode == mode) {
         g_clock.frame_start = next_start;
         g_clock.last_end_ns = end_wall;
@@ -720,7 +768,6 @@ uint32_t zrt_clock_mark_span(int fields_per_frame, bool tick) {
     }
     if (tick) {
         g_clock.frames.fetch_add(1);
-        g_clock.logic_ns.fetch_add(static_cast<uint64_t>(fields_per_frame) * raw_field_ns);
         g_clock.frame_fields.store(fields_per_frame);
     }
 
@@ -730,6 +777,10 @@ uint32_t zrt_clock_mark_span(int fields_per_frame, bool tick) {
                                  : 1000000000ull / 60;
     {
         std::lock_guard<std::mutex> lock(g_clock.mutex);
+        if (tick) {
+            const uint64_t frame_ns_raw = static_cast<uint64_t>(fields_per_frame) * raw_field_ns;
+            advance_logic_ns_locked(true, true, frame_ns_raw, frame_ns_raw);
+        }
         if (g_clock.mode == mode) {
             g_clock.frame_start = now;
             g_clock.last_end_ns = wall_now;
