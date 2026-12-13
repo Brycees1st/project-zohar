@@ -396,6 +396,8 @@ struct ZrGpuDevice {
     static constexpr int kImageGroupCacheSize = 96;
     ImageGroupEntry image_groups[kImageGroupCacheSize] = {};
     int image_group_next = 0;
+    /* The programs of image passes and image compute passes made (zr_gpu_image_program_count). */
+    std::atomic<int> image_programs_made{0};
     WGPUShaderModule draw_shader = nullptr, present_shader = nullptr;
     /* The draw programs of the passes with extra outputs, per set (made on first use), and
      * whether a set can be drawn: 0 not tried, 1 yes, -1 no. */
@@ -6032,6 +6034,7 @@ ZrGpuImageProgram *image_program_make(ZrGpuDevice *d, const char *source, const 
     p->timed = timed_kind >= 0 && timed_kind < ZR_GPU_TIMED_KINDS ? timed_kind : ZR_GPU_TIMED_FLAT;
     p->replaces = blend == ZR_GPU_IMAGE_REPLACE;
     p->shadowed = shadowed;
+    d->image_programs_made.fetch_add(1, std::memory_order_relaxed);
     return p;
 }
 } // namespace
@@ -6285,7 +6288,12 @@ ZrGpuImageCompute *zr_gpu_image_compute_create(ZrGpuDevice *d, const char *sourc
     for (int i = 0; i < texture_count; i++)
         p->inputs[i] = textures[i];
     p->timed = timed_kind >= 0 && timed_kind < ZR_GPU_TIMED_KINDS ? timed_kind : ZR_GPU_TIMED_FLAT;
+    d->image_programs_made.fetch_add(1, std::memory_order_relaxed);
     return p;
+}
+
+int zr_gpu_image_program_count(ZrGpuDevice *d) {
+    return d ? d->image_programs_made.load(std::memory_order_relaxed) : 0;
 }
 
 void zr_gpu_image_compute_destroy(ZrGpuDevice *d, ZrGpuImageCompute *p) {

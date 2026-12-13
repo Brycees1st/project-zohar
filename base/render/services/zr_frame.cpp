@@ -355,6 +355,8 @@ struct ZrContext {
     /* The state of the screen-space reflections' passes (render side), made on first use. */
     zr_reflect::State *reflect_state = nullptr;
     uint32_t reflect_idle_frames = 0;
+    /* Whether the programs of the reflections are built ahead of the first reflective surface. */
+    bool reflect_ahead = false;
     uint32_t secondary_target_idle = 0;
     /* Deferred end-of-frame full-target capture (e.g. X2/X3 SHOWN): kept lazily as a pointer to
      * targets[current_target] and only allocated/copied if the next frame reads it or does not
@@ -2211,6 +2213,19 @@ void ZrContext::execute(ZrFrame *frame) {
         secondary_target_idle = 0;
     }
     ZrGpuTexture *target = targets[target_index];
+    /* The programs of the reflections, built ahead (reflect_ahead) in the first frame that asks for
+     * the reflections, so that the frame that first draws a reflective surface, in the middle of a
+     * scene, finds them built. The last pass has a form with the occlusion's factor and one without,
+     * and a copy of each that reads the shadow map: the form for the options as they are is built,
+     * and its copy only with dynamic shadows, so the first frame after the occlusion or the shadows
+     * change builds what is missing for them, if anything. After that the call tests a few flags. */
+    if (reflect_ahead && frame->reflections && (output_set & reflect_kinds) == reflect_kinds && target) {
+        if (!reflect_state)
+            reflect_state = zr_reflect::create();
+        zr_reflect::prepare(gpu, reflect_state, zr_gpu_texture_format(target),
+                            picture_options.occlusion && (output_set & occlusion_kinds) == occlusion_kinds,
+                            shadows.load() == ZR_SHADOWS_DYNAMIC);
+    }
     /* The debug views keep the frame's draws, or its scene views, or nothing (the normal case). */
     const int views_level = held ? zr_views::kNone : zr_views::level(views);
     zr_views::Kept *kept = views_level == zr_views::kFrame ? zr_views::begin_keep(views) : nullptr;
@@ -3413,6 +3428,16 @@ ZrContext *zr_context_create(const ZrContextDesc *desc) {
     ZrGpuInfo info = {};
     zr_gpu_get_info(gpu, &info);
     c->max_side = static_cast<int>(std::min<uint32_t>(info.max_texture_size ? info.max_texture_size : 8192, 8192));
+    /* On Direct3D 12 the programs of the reflections are built ahead of the first reflective surface
+     * (execute): their build took the same time in one session after another there. On the other
+     * backends they are built when that surface comes, as before: a Vulkan driver that kept what
+     * it compiled built them in a hundredth of a second. ZOHAR_REFLECT_WARM=1 builds them ahead on
+     * every backend and =0 on none. */
+    c->reflect_ahead = std::strcmp(info.backend, "dx12") == 0;
+    if (const char *warm = std::getenv("ZOHAR_REFLECT_WARM")) {
+        if (std::strcmp(warm, "0") == 0 || std::strcmp(warm, "1") == 0)
+            c->reflect_ahead = warm[0] == '1';
+    }
     c->device_max_side =
         static_cast<int>(info.max_texture_size ? std::min<uint32_t>(info.max_texture_size, 65536) : 8192);
     c->set_target_size(ZR_GAME_WIDTH, ZR_GAME_HEIGHT, ZR_GAME_WIDTH);

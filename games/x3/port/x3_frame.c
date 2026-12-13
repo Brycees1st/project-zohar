@@ -62,7 +62,7 @@ static void begin(void) {
     cinema_set = 0;
     zr_frame_set_anchor(current, applied_anchor);
     /* PORT: the screen-space reflections follow the reflection strips of Episode III's places and
-     * models (video.reflections); Episode I does not ask for them. */
+     * models (video.reflections). */
     zr_frame_reflections(current);
     if (clear_color || clear_depth)
         zr_clear(current, clear_color, clear_depth, clear_rgba);
