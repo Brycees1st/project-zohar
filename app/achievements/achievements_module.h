@@ -21,7 +21,8 @@
     X(zach_token_load)                                                                                                 \
     X(zach_token_erase)                                                                                                \
     X(zach_download)                                                                                                   \
-    X(zach_fetch_list)                                                                                                 \
+    X(zach_fetch_list)                                                        \
+    X(zach_award)                                                                                                 \
     X(rc_client_begin_login_with_password)                                                                             \
     X(rc_client_begin_login_with_token)                                                                                \
     X(rc_client_get_user_info)                                                                                         \

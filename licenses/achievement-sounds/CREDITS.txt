@@ -5,5 +5,4 @@ achievement_unlock.wav
     https://freesound.org/s/320655/
     Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0)
     https://creativecommons.org/licenses/by/4.0/
-    Used unchanged, renamed. Taken as the file PCSX2 ships it
-    (bin/resources/sounds/achievements/unlock.wav), whose README names this source.
+    Used unchanged, renamed. Taken from the freesound page above.

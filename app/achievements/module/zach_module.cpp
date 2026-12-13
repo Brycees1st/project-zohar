@@ -642,6 +642,45 @@ ZACH_API void zach_fetch_list(rc_client_t *client, const char *user, const char 
     rc_api_destroy_request(&request);
 }
 
+/* One award being sent (zach_award): done is called with its result, from zach_pump. */
+struct AwardJob {
+    ZachAwardDone done = nullptr;
+    void *done_user = nullptr;
+};
+
+void RC_CCONV award_answered(const rc_api_server_response_t *server, void *data) {
+    std::unique_ptr<AwardJob> job(static_cast<AwardJob *>(data));
+    rc_api_award_achievement_response_t response;
+    const int result = rc_api_process_award_achievement_server_response(&response, server);
+    rc_api_destroy_award_achievement_response(&response);
+    if (job->done)
+        job->done(result == RC_OK ? 0 : -1, job->done_user);
+}
+
+ZACH_API void zach_award(rc_client_t *client, const char *user, const char *token, uint32_t achievement,
+                         ZachAwardDone done, void *done_user) {
+    Module *m = g_module;
+    if (!m || client != m->client || !user || !token) {
+        if (done)
+            done(-1, done_user);
+        return;
+    }
+    rc_api_award_achievement_request_t params = {};
+    params.username = user;
+    params.api_token = token;
+    params.achievement_id = achievement;
+    params.hardcore = 0;
+    rc_api_request_t request;
+    if (rc_api_init_award_achievement_request(&request, &params) != RC_OK) {
+        if (done)
+            done(-1, done_user);
+        return;
+    }
+    auto *job = new AwardJob{done, done_user};
+    server_call(&request, &award_answered, job, client);
+    rc_api_destroy_request(&request);
+}
+
 #ifdef _WIN32
 
 static const wchar_t kVaultTarget[] = L"ProjectZohar/RetroAchievements";

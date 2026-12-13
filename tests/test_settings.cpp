@@ -101,10 +101,10 @@ int main(int argc, char **argv) {
     ui_register_option_strings(r);
 
     /* ---- The category and section of each option ---- */
-    const char *const order[] = {"display", "graphics", "audio", "input", "game", "ui", "mods", "advanced"};
-    for (int i = 0; i < 8; i++)
+    const char *const order[] = {"display", "graphics", "audio", "input", "game", "ui", "mods", "advanced", "achievements"};
+    for (int i = 0; i < 9; i++)
         ZTEST_CHECK_STR(zsettings_group_id(i), order[i]);
-    ZTEST_CHECK(zsettings_group_id(8) == nullptr);
+    ZTEST_CHECK(zsettings_group_id(9) == nullptr);
     /* The texture levels and the anisotropy: choices beside the other graphics options, both off by default. */
     ZTEST_CHECK_STR(place(display.mipmaps).c_str(), "graphics/quality");
     ZTEST_CHECK_STR(place(display.anisotropy).c_str(), "graphics/quality");
@@ -304,6 +304,13 @@ int main(int argc, char **argv) {
     zi_set_actions(nullptr, 0); /* the console pad's controls, which the game module's equal */
     ui_register_option_strings(r);
     /* The test's own options are not the program's: their keys are the only ones allowed to lack. */
+    /* The English texts of the program, as the app loads them (app/strings/english.cpp): without them
+     * every key of the program would be unknown here, and only the test's own would be known. */
+    int english_problems = 0;
+    std::string english = read_file(source + "/app/lang/en.toml");
+    ZTEST_CHECK(!english.empty());
+    zstr_add_text(english.data(), english.size(), count_problem, &english_problems);
+    ZTEST_CHECK_EQ(english_problems, 0);
     int problems = 0;
     zstr_check_file((source + "/app/lang/es.toml").c_str(), count_problem, &problems);
     int test_keys = 0;

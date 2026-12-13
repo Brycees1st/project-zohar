@@ -7,6 +7,10 @@
 #include "zohar/zp.h"
 
 #include <SDL3/SDL.h>
+
+#include <fstream>
+#include <memory>
+#include <sstream>
 #include <rc_error.h>
 
 #include <string>
@@ -23,6 +27,8 @@ struct AchievementsRun {
     std::vector<AchievementPopup> popups;
     std::vector<std::pair<uint32_t, std::string>> challenges; /* the running ones: id and icon file */
     AchievementIndicators progress;                           /* only its progress fields */
+    std::string user, token;                                  /* who is signed in, for an unlock sent again */
+    std::string game_id;                                      /* the game, for the same */
 };
 
 namespace {
@@ -69,6 +75,59 @@ std::string badge_file(const std::string &name, bool unlocked, const char *url) 
     return file;
 }
 
+/* The unlocks the server may not have yet, one line each: "user, game, achievement" between tabs, in
+ * the folder of the lists. An unlock is written when it is earned and taken out once the server has it.
+ * The next game that loads online sends the ones left again. */
+struct Pending {
+    std::string user, game;
+    uint32_t achievement = 0;
+};
+
+std::string pending_file(void) {
+    return g_run->list_path.substr(0, g_run->list_path.find_last_of("/\\") + 1) + "pending.txt";
+}
+
+void pending_add(uint32_t achievement) {
+    std::ofstream out(pending_file(), std::ios::app);
+    out << g_run->user << '\t' << g_run->game_id << '\t' << achievement << '\n';
+}
+
+std::vector<Pending> pending_read(const std::string &file) {
+    std::vector<Pending> all;
+    std::ifstream in(file);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream row(line);
+        Pending p;
+        if (std::getline(row, p.user, '\t') && std::getline(row, p.game, '\t') && (row >> p.achievement))
+            all.push_back(p);
+    }
+    return all;
+}
+
+void pending_write(const std::string &file, const std::vector<Pending> &all) {
+    std::ofstream out(file, std::ios::trunc);
+    for (const Pending &p : all)
+        out << p.user << '\t' << p.game << '\t' << p.achievement << '\n';
+}
+
+/* The answer to an unlock sent again: a sent one is taken out of the file, an unsent one stays. */
+struct PendingSent {
+    std::string file;
+    Pending p;
+};
+
+void pending_sent(int result, void *data) {
+    std::unique_ptr<PendingSent> sent(static_cast<PendingSent *>(data));
+    if (result != 0)
+        return;
+    std::vector<Pending> keep;
+    for (const Pending &p : pending_read(sent->file))
+        if (p.user != sent->p.user || p.game != sent->p.game || p.achievement != sent->p.achievement)
+            keep.push_back(p);
+    pending_write(sent->file, keep);
+}
+
 /* The list of the launcher's and the menu's Achievements screen, which shows without the network, in
  * the launcher's format (zach.h). The unlocked ones carry when they were, which only a run knows. */
 void write_list(void) {
@@ -110,6 +169,8 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
     case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
         if (e->achievement && e->achievement->id == kUnknownProgramNote)
             break;
+        if (e->achievement)
+            pending_add(e->achievement->id);
         if (on(o.popups) && e->achievement)
             show(ui_format("achievements.unlocked", {e->achievement->title, std::to_string(e->achievement->points)}),
                  e->achievement->description ? e->achievement->description : "", ACHIEVEMENT_SOUND_UNLOCK,
@@ -171,6 +232,14 @@ void RC_CCONV game_loaded(int result, const char *, rc_client_t *client, void *)
                summary.num_unlocked_achievements, summary.num_core_achievements, summary.num_unsupported_achievements);
     tell(ui_format("achievements.loaded", {std::to_string(summary.num_unlocked_achievements),
                                            std::to_string(summary.num_core_achievements)}));
+    /* The unlocks the server did not have yet go to it again, now that it has answered. */
+    const std::string file = pending_file();
+    for (const Pending &p : pending_read(file)) {
+        if (p.user != g_run->user || p.game != g_run->game_id)
+            continue;
+        g_run->m->zach_award(client, g_run->user.c_str(), g_run->token.c_str(), p.achievement, &pending_sent,
+                             new PendingSent{file, p});
+    }
 }
 
 void RC_CCONV signed_in(int result, const char *, rc_client_t *client, void *) {
@@ -201,6 +270,7 @@ AchievementsRun *achievements_start(const AchievementsStart &start) {
         a->data_folder = data;
     /* The list of the achievements for the launcher is written from the run (write_list). The set as
      * the server sent it is written only when a developer asks for it (--achievements-dump). */
+    a->game_id = start.game->id;
     if (!a->data_folder.empty())
         a->list_path = a->data_folder + "achievements/" + start.game->id + ".list";
     g_run = a;
@@ -234,6 +304,8 @@ AchievementsRun *achievements_start(const AchievementsStart &start) {
         tell(ui_text("achievements.offline"));
         return a;
     }
+    a->user = user;
+    a->token = token;
     a->m->rc_client_set_event_handler(a->client, &event);
     a->m->rc_client_begin_login_with_token(a->client, user, token, &signed_in, nullptr);
     return a;
