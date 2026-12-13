@@ -8,6 +8,7 @@
 #include "x3_files.h"
 #include "x3_frame.h"
 #include "x3_options.h"
+#include "x3_minimap.h"
 #include "x3_overlay.h"
 #include "x3_port.h"
 #include "x3_release.h"
@@ -118,6 +119,7 @@ static int run(const ZGameRunArgs *args) {
     x3_saves_set_program(args->program);
     x3_files_set_disc_service(args->look_for_discs, args->wait_for_disc, args->service_user);
     x3_files_set_system(args->files);
+    x3_minimap_init(args->files);
     /* The game text, before the overlays keep the initial values of their data. */
     x3_text_mount(args->files, X3_TEXT_LANGUAGE);
     x3_overlay_init();
