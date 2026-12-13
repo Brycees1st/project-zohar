@@ -82,12 +82,12 @@ fn face_skip(R: u32, item: u32, mode: u32, v: u32, i: u32) -> bool {
     return select(front, !front, front_pass);
 }
 
-// stage_ground_guard for the triangle that ends at vertex v: true when a beyond triangle
-// should be dropped. Kept when (a) flat in the world (unless it has a vertex with w <= 0 and
-// lies wholly above the camera's world Y), or (b) all 3 vertices lie strictly on one side and
-// either all 3 are only horizontally outside the clip volume or its camera-space geometric
-// normal faces sideways.
-fn ground_skip(item: u32, v: u32, all_flags: u32, any_flags: u32) -> bool {
+// stage_ground_guard for the triangle that ends at vertex v (the i-th of its run): true when a
+// beyond triangle should be dropped. Kept when (a) flat in the world (unless it has a vertex with
+// w <= 0 and either faces downward in the world or lies wholly above the camera's world Y), or
+// (b) all 3 vertices lie strictly on one side and either all 3 are only horizontally outside the
+// clip volume or its camera-space geometric normal faces sideways.
+fn ground_skip(item: u32, v: u32, i: u32, all_flags: u32, any_flags: u32) -> bool {
     if ((all_flags & 16u) != 0u && (all_flags & (32u | 64u)) != 0u) {
         return false;
     }
@@ -111,7 +111,10 @@ fn ground_skip(item: u32, v: u32, all_flags: u32, any_flags: u32) -> bool {
         let wy0 = x_add(x_add(x_add(x_mul(p0.x, P[WM + 1u]), x_mul(p0.y, P[WM + 4u])), x_mul(p0.z, P[WM + 7u])), P[WM + 10u]);
         let wy1 = x_add(x_add(x_add(x_mul(p1.x, P[WM + 1u]), x_mul(p1.y, P[WM + 4u])), x_mul(p1.z, P[WM + 7u])), P[WM + 10u]);
         let wy2 = x_add(x_add(x_add(x_mul(p2.x, P[WM + 1u]), x_mul(p2.y, P[WM + 4u])), x_mul(p2.z, P[WM + 7u])), P[WM + 10u]);
-        if (!(x_gt(wy0, cam_y) && x_gt(wy1, cam_y) && x_gt(wy2, cam_y))) {
+        let above = x_gt(wy0, cam_y) && x_gt(wy1, cam_y) && x_gt(wy2, cam_y);
+        let downward = select(x_lt(world.y, ZERO), x_gt(world.y, ZERO), (i & 1u) != 0u);
+        let below_ceiling = downward && x_le(wy0, cam_y) && x_le(wy1, cam_y) && x_le(wy2, cam_y);
+        if (!above && !below_ceiling) {
             return false;
         }
     }
@@ -161,7 +164,8 @@ fn triangle_pass(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wor
             decision = 2u;
         } else if (mode != 0u && face_skip(R, item, mode, v, v - P[R + R_FIRST])) {
             decision = 2u;
-        } else if ((P[R + R_MODES] & 16u) == 0u && ((f | f1 | f0) & 8u) != 0u && ground_skip(item, v, f & f1 & f0, f | f1 | f0)) {
+        } else if ((P[R + R_MODES] & 16u) == 0u && ((f | f1 | f0) & 8u) != 0u &&
+                   ground_skip(item, v, v - P[R + R_FIRST], f & f1 & f0, f | f1 | f0)) {
             decision = 2u;
         }
     }

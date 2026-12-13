@@ -397,6 +397,7 @@ struct ZrContext {
     bool first_frame = true;
     std::atomic<bool> hold{false};
     std::atomic<uint64_t> present_min_interval{0};       /* zr_context_set_present_min_interval */
+    uint64_t ff_last_draw_ns = 0;                        /* render side: last drawn+presented frame time during FFW */
     std::atomic<bool> window_shown{true};                /* zr_context_set_window_shown */
     std::atomic<int> line_blend{255};                    /* zr_frame_line_blend: lines << 8 | weight */
     int shown_blend_lines = 0, shown_blend_weight = 255; /* of the frame on screen */
@@ -1933,7 +1934,42 @@ void ZrContext::finish_frame(ZrFrame *frame, std::vector<ZrImage *> &to_destroy)
 }
 
 void ZrContext::execute(ZrFrame *frame) {
-    if (frames.load(std::memory_order_relaxed) < skip_draw_until.load(std::memory_order_relaxed)) {
+    bool skip_draw = frames.load(std::memory_order_relaxed) < skip_draw_until.load(std::memory_order_relaxed);
+    if (!skip_draw && has_window && shown_once && window_shown.load(std::memory_order_relaxed) && !frame->hold &&
+        frame->external_outputs == 0 && zr_views::level(views) == zr_views::kNone &&
+        (!frame->vstage || !frame->vstage->compare) && frame->width == target_width &&
+        frame->height == target_height && frame->space_width == space_width) {
+        if (const uint64_t min_interval = present_min_interval.load(std::memory_order_relaxed)) {
+            uint64_t last = 0;
+            {
+                std::lock_guard<std::mutex> lock(present_mutex);
+                last = last_present_ns;
+            }
+            /* While fast-forward is active, skip GPU drawing for intermediate frames that will
+             * not be presented anyway. On heavy GPU scenes (e.g. 4K + SSAA + DOF) where one
+             * presented frame takes longer than min_interval, extend the skip window up to
+             * min(ff_last_draw_ns, 33.3 ms) so the game thread can reach full fast-forward speed
+             * while still updating the display at >= ~20-30 Hz. */
+            const uint64_t effective_interval =
+                std::max(min_interval, std::min<uint64_t>(ff_last_draw_ns, 33333333ull));
+            const uint64_t now = zp_time_ns();
+            if (last != 0 && now >= last && now - last < effective_interval) {
+                bool uninitialized_capture = false;
+                for (const Cmd &c : frame->commands) {
+                    if (c.type == CmdType::Capture && c.slot >= 0 && c.slot < ZR_CAPTURE_SLOTS &&
+                        !captures[c.slot] && deferred_capture_slot != c.slot) {
+                        uninitialized_capture = true;
+                        break;
+                    }
+                }
+                if (!uninitialized_capture)
+                    skip_draw = true;
+            }
+        } else {
+            ff_last_draw_ns = 0;
+        }
+    }
+    if (skip_draw) {
         std::vector<ZrImage *> to_destroy;
         apply_image_ops(frame, to_destroy);
         const bool vstage_wrote = zr_vstage::apply_uploads(vstage, frame->vstage);
@@ -1943,6 +1979,7 @@ void ZrContext::execute(ZrFrame *frame) {
         finish_frame(frame, to_destroy);
         return;
     }
+    const uint64_t exec_start_ns = zp_time_ns();
     /* Snapshot paper white under options_mutex and flush pending present/HDR updates before
      * rendering so run_tonemap() sees the current HDR state without a 1-frame lag or data race. */
     float frame_hdr_paper_white = 200.0f;
@@ -3203,6 +3240,12 @@ void ZrContext::execute(ZrFrame *frame) {
 
     if (has_window) {
         present_picture(true);
+        if (present_min_interval.load(std::memory_order_relaxed) != 0) {
+            const uint64_t exec_end_ns = zp_time_ns();
+            ff_last_draw_ns = exec_end_ns >= exec_start_ns ? exec_end_ns - exec_start_ns : 0;
+        } else {
+            ff_last_draw_ns = 0;
+        }
     } else {
         zr_gpu_flush(gpu);
     }

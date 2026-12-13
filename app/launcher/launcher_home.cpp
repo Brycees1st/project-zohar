@@ -7,6 +7,7 @@
 #include "ui_art.h"
 #include "ui_plate.h"
 #include "ui_strings.h"
+#include "zohar/zcfg.h"
 #include "zohar/zi.h"
 #include "zohar/zlog.h"
 #include "zohar/zui.h"
@@ -179,6 +180,7 @@ struct LauncherHome {
     Rml::Element *pressed = nullptr;
     uint64_t pressed_until = 0;
     int pad_family = -1; /* the last gamepad used, -1 the keyboard */
+    ZcfgOption *launcher_swap_confirm = nullptr; /* input.launcher_swap_confirm: swap south/east in launcher & settings */
 
     int sizes = 0; /* of the window since the letters of other sizes were freed */
     uint64_t resized_ns = 0;
@@ -630,7 +632,7 @@ Move key_move(const Codes &c, int code) {
 
 /* The left face button is the game data on the main screen, the default in the settings and Remove among
  * the mods. */
-Move pad_move(const Codes &c, int code, Screen screen) {
+Move pad_move(const Codes &c, int code, Screen screen, bool swap_confirm) {
     if (code == c.pad_up)
         return MOVE_UP;
     if (code == c.pad_down)
@@ -640,9 +642,9 @@ Move pad_move(const Codes &c, int code, Screen screen) {
     if (code == c.pad_right)
         return MOVE_RIGHT;
     if (code == c.pad_south)
-        return MOVE_SELECT;
+        return swap_confirm ? MOVE_BACK : MOVE_SELECT;
     if (code == c.pad_east)
-        return MOVE_BACK;
+        return swap_confirm ? MOVE_SELECT : MOVE_BACK;
     if (code == c.pad_west)
         return screen == SCREEN_MAIN ? MOVE_DATA : MOVE_RESET;
     if (code == c.pad_prev)
@@ -654,25 +656,40 @@ Move pad_move(const Codes &c, int code, Screen screen) {
     return MOVE_NONE;
 }
 
-/* The name of the choosing button in the bar, for the device used last. PlayStation face buttons use
- * a non-breaking space as a line-height placeholder and draw their shapes via ui_plate.cpp decorators. */
-KeyLabel select_key(int family) {
+bool launcher_swap_confirm(const LauncherHome *h) {
+    return h->launcher_swap_confirm && zcfg_get_bool(h->launcher_swap_confirm);
+}
+
+/* Face buttons by position: south (bottom) and east (right). PlayStation face buttons use a
+ * non-breaking space as a line-height placeholder and draw their shapes via ui_plate.cpp decorators. */
+KeyLabel south_key(int family) {
     switch (family) {
-    case -1: return {"Enter"};
     case ZP_GAMEPAD_SHAPES: return {"\xC2\xA0", "key-cross"};
     case ZP_GAMEPAD_NINTENDO: return {"B"};
     default: return {"A"};
     }
 }
 
-/* And of the others of the settings screen. */
-KeyLabel back_key(int family) {
+KeyLabel east_key(int family) {
     switch (family) {
-    case -1: return {"Esc"};
     case ZP_GAMEPAD_SHAPES: return {"\xC2\xA0", "key-circle"};
     case ZP_GAMEPAD_NINTENDO: return {"A"};
     default: return {"B"};
     }
+}
+
+/* The name of the choosing button in the bar, for the device used last. */
+KeyLabel select_key(int family, bool swap_confirm) {
+    if (family == -1)
+        return {"Enter"};
+    return swap_confirm ? east_key(family) : south_key(family);
+}
+
+/* And of the others of the settings screen. */
+KeyLabel back_key(int family, bool swap_confirm) {
+    if (family == -1)
+        return {"Esc"};
+    return swap_confirm ? south_key(family) : east_key(family);
 }
 
 KeyLabel reset_key(int family) {
@@ -864,6 +881,7 @@ void home_destroy(LauncherHome *h) {
 }
 
 void home_set_settings(LauncherHome *h, const SettingsRows &rows) {
+    h->launcher_swap_confirm = rows.registry ? zcfg_find(rows.registry, "input.launcher_swap_confirm") : nullptr;
     if (!h->settings)
         h->settings = launcher_settings_create(h->document, rows);
 }
@@ -1021,7 +1039,7 @@ bool home_event(LauncherHome *h, const ZpEvent *event) {
         return false;
     }
     case ZP_EVENT_GAMEPAD_BUTTON: {
-        const Move move = pad_move(c, event->b, h->screen);
+        const Move move = pad_move(c, event->b, h->screen, launcher_swap_confirm(h));
         if (move == MOVE_NONE || (move == MOVE_MENU && !h->in_game))
             return false;
         h->pad_family = zp_gamepad_family(event->a);
@@ -1132,18 +1150,19 @@ void home_update(LauncherHome *h, const std::vector<HomeEpisode> &episodes, cons
     set_text(h->document, "settings-text", ui_text("launcher.settings"));
     set_text(h->document, "mods-text", ui_text("launcher.mods"));
     set_text(h->document, "quit-text", ui_text("launcher.quit"));
+    const bool swap_confirm = launcher_swap_confirm(h);
     set_text(h->document, "prompt-episode", ui_text("launcher.home.change_episode"));
     set_text(h->document, "prompt-select", ui_text("launcher.home.select"));
-    set_key(h->document, "select-key", select_key(h->pad_family));
+    set_key(h->document, "select-key", select_key(h->pad_family, swap_confirm));
     set_text(h->document, "prompt-data", ui_text("launcher.home.data"));
     set_key(h->document, "data-key", data_key(h->pad_family));
     h->has_data = has_data;
     h->document->GetElementById("prompt-data-box")->SetClass("is-shown", has_data);
     set_text(h->document, "status", status);
     if (h->screen == SCREEN_SETTINGS) {
-        set_key(h->document, "select-key-2", select_key(h->pad_family));
+        set_key(h->document, "select-key-2", select_key(h->pad_family, swap_confirm));
         set_key(h->document, "reset-key", reset_key(h->pad_family));
-        set_key(h->document, "back-key", back_key(h->pad_family));
+        set_key(h->document, "back-key", back_key(h->pad_family, swap_confirm));
         set_text(h->document, "prev-key", category_key(h->pad_family, false));
         set_text(h->document, "next-key", category_key(h->pad_family, true));
         const std::string reset = launcher_settings_reset_text(h->settings);
@@ -1163,15 +1182,15 @@ void home_update(LauncherHome *h, const std::vector<HomeEpisode> &episodes, cons
                 launcher_mark_arrows(h->document->GetElementById("live-value")->GetParentNode(),
                                      launcher_settings_can_step(h->settings, -1),
                                      launcher_settings_can_step(h->settings, 1));
-                set_key(h->document, "live-key", back_key(h->pad_family));
+                set_key(h->document, "live-key", back_key(h->pad_family, swap_confirm));
                 set_text(h->document, "live-done", ui_text("launcher.game.done"));
             }
             set_text(h->document, "quit-row-text", ui_text("launcher.game.quit"));
         }
     } else if (h->screen == SCREEN_MODS) {
-        set_key(h->document, "move-key", select_key(h->pad_family));
+        set_key(h->document, "move-key", select_key(h->pad_family, swap_confirm));
         set_key(h->document, "remove-key", reset_key(h->pad_family));
-        set_key(h->document, "back-key-2", back_key(h->pad_family));
+        set_key(h->document, "back-key-2", back_key(h->pad_family, swap_confirm));
         set_text(h->document, "mods-prev-key", category_key(h->pad_family, false));
         set_text(h->document, "mods-next-key", category_key(h->pad_family, true));
         set_text(h->document, "prompt-move", ui_text("launcher.mods.move"));

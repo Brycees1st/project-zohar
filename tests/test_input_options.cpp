@@ -95,7 +95,8 @@ int main(int argc, char **argv) {
                             "input.profiles.default.gamepad.sensitivity", "input.profiles.default.gamepad.swap_sticks",
                             "input.profiles.default.name", "input.profiles.default.turbo_frames", "input.active_profile",
                             "input.game.x1.profile", "input.program.overlay", "input.keyboard.pad", "input.pad1.gamepad",
-                            "input.button_symbols"}) {
+                            "input.button_symbols", "input.swap_confirm", "input.launcher_swap_confirm",
+                            "input.background_gamepad"}) {
         ZcfgOption *option = zcfg_find(r, key);
         ZTEST_CHECK(option && zcfg_description(option) && zcfg_description_key(option));
     }
@@ -314,6 +315,51 @@ int main(int argc, char **argv) {
     ZTEST_CHECK_EQ(zi_button_symbols(), ZI_SYMBOLS_ORIGINAL);
     ZTEST_CHECK(contains(zcfg_get_string(o2.schemes[0]->profiles[0]->bindings), "circle=key:Q"));
 
+    /* ---- Confirm/Cancel swap (in-game & launcher) and background gamepad ---- */
+    ZTEST_CHECK(!input_swap_confirm(rt));
+    ZTEST_CHECK(!zi_swap_confirm());
+    ZTEST_CHECK(!input_launcher_swap_confirm(rt));
+    ZTEST_CHECK(!input_background_gamepad(rt));
+    ZTEST_CHECK_EQ(input_set_launcher_swap_confirm(rt, true), Z_OK);
+    ZTEST_CHECK(input_launcher_swap_confirm(rt));
+    ZTEST_CHECK_EQ(input_set_launcher_swap_confirm(rt, false), Z_OK);
+    ZTEST_CHECK(!input_launcher_swap_confirm(rt));
+    ZTEST_CHECK_EQ(input_set_background_gamepad(rt, true), Z_OK);
+    ZTEST_CHECK(input_background_gamepad(rt));
+    ZTEST_CHECK_EQ(input_set_background_gamepad(rt, false), Z_OK);
+    ZTEST_CHECK(!input_background_gamepad(rt));
+    /* In-game swap: swaps Cross and Circle for keyboard, gamepad, and model profiles without altering saved bindings. */
+    const std::string kb_before_swap = zcfg_get_string(o2.schemes[0]->profiles[0]->bindings);
+    ZTEST_CHECK_EQ(input_set_swap_confirm(rt, true), Z_OK);
+    ZTEST_CHECK(input_swap_confirm(rt));
+    ZTEST_CHECK(zi_swap_confirm());
+    CHECK_TEXT(std::string(zcfg_get_string(o2.schemes[0]->profiles[0]->bindings)), kb_before_swap);
+    /* Model profile (device 1, kModel) has cross=pad:north: with swap_confirm on, north presses circle. */
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 3, 1);
+    ZTEST_CHECK_EQ(latch(0).buttons, ZI_CIRCLE);
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 3, 0);
+    /* Keyboard has key:Space on cross and key:Q on circle: with swap_confirm on, Q presses cross. */
+    event(ZP_EVENT_KEY_DOWN, KEY_Q);
+    ZTEST_CHECK(latch(0).buttons & ZI_CROSS);
+    event(ZP_EVENT_KEY_UP, KEY_Q);
+    /* Command-line override restores cleanly too. */
+    ZTEST_CHECK_EQ(input_set_swap_confirm(rt, false), Z_OK);
+    ZTEST_CHECK(!input_swap_confirm(rt));
+    ZTEST_CHECK(!zi_swap_confirm());
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 3, 1);
+    ZTEST_CHECK_EQ(latch(0).buttons, ZI_CROSS);
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 3, 0);
+    ZTEST_CHECK_EQ(display_apply_overrides(r, {"input.swap_confirm=true"}, &overridden, log), 0);
+    ZTEST_CHECK(zi_swap_confirm());
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 3, 1);
+    ZTEST_CHECK_EQ(latch(0).buttons, ZI_CIRCLE);
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 3, 0);
+    display_restore_overrides(&overridden);
+    ZTEST_CHECK(!zi_swap_confirm());
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 3, 1);
+    ZTEST_CHECK_EQ(latch(0).buttons, ZI_CROSS);
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 3, 0);
+
     /* ---- Reset: the built-in profiles, a model back to the gamepad profile ---- */
     ZTEST_CHECK_EQ(input_reset_profile(rt, ZI_PROFILE_KEYBOARD), Z_OK);
     ZTEST_CHECK(zcfg_is_default(o2.schemes[0]->profiles[0]->bindings));
@@ -323,8 +369,24 @@ int main(int argc, char **argv) {
     ZTEST_CHECK_EQ(zi_profile_get(kModel, nullptr, 0, nullptr), Z_ERROR_NOT_FOUND);
     event(ZP_EVENT_GAMEPAD_BUTTON, 1, 3, 1);
     ZTEST_CHECK_EQ(latch(0).buttons, ZI_TRIANGLE);
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 3, 0);
     input_reset_profile(rt, ZI_PROFILE_GAMEPAD);
     ZTEST_CHECK_EQ(input_tuning(rt, ZI_PROFILE_GAMEPAD).threshold, 50);
+    /* With default keyboard and generic gamepad profiles, swap_confirm swaps south/east and Z/X. */
+    ZTEST_CHECK_EQ(input_set_swap_confirm(rt, true), Z_OK);
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 0, 1); /* south -> circle */
+    ZTEST_CHECK_EQ(latch(0).buttons, ZI_CIRCLE);
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 0, 0);
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 1, 1); /* east -> cross */
+    ZTEST_CHECK_EQ(latch(0).buttons, ZI_CROSS);
+    event(ZP_EVENT_GAMEPAD_BUTTON, 1, 1, 0);
+    event(ZP_EVENT_KEY_DOWN, KEY_Z); /* Z -> circle */
+    ZTEST_CHECK_EQ(latch(0).buttons, ZI_CIRCLE);
+    event(ZP_EVENT_KEY_UP, KEY_Z);
+    event(ZP_EVENT_KEY_DOWN, KEY_X); /* X -> cross */
+    ZTEST_CHECK_EQ(latch(0).buttons, ZI_CROSS);
+    event(ZP_EVENT_KEY_UP, KEY_X);
+    ZTEST_CHECK_EQ(input_set_swap_confirm(rt, false), Z_OK);
     CHECK_TEXT(input_source_label(source(ZI_SOURCE_KEY, KEY_SPACE)), std::string("Key Space"));
     CHECK_TEXT(input_source_label(source(ZI_SOURCE_PAD_AXIS_MINUS, 1)), std::string("Pad left stick up"));
     CHECK_TEXT(input_source_label(source(ZI_SOURCE_MOUSE_WHEEL, ZI_WHEEL_DOWN)), std::string("Mouse wheel down"));
@@ -335,7 +397,10 @@ int main(int argc, char **argv) {
         const std::string dir = argc > 1 ? argv[1] : ".";
         std::string file2 = dir + "/test_input_profiles.toml";
         std::remove(file2.c_str());
+        zi_set_swap_confirm(true);
+        ZTEST_CHECK(zi_swap_confirm());
         zi_init();
+        ZTEST_CHECK(!zi_swap_confirm());
         ZcfgRegistry *r3 = zcfg_registry_create();
         InputOptions p;
         input_register_options(r3, file2.c_str(), &p, {{"x1", "Game one"}, {"x2", "Game two"}});

@@ -38,7 +38,10 @@ struct State {
     uint64_t sync_wall_prev = 0;
     uint64_t sync_logic_prev = 0;
     uint64_t sync_audio_prev = 0;
+    uint64_t sync_logic_seen = 0;
+    uint64_t sync_logic_wall = 0;
     double ema_logic_rate = 1.0;
+    int sync_last_speed = ZRT_SPEED_NORMAL;
     ZrtClockMode sync_audio_clock_mode = ZRT_CLOCK_TIMER;
     int last_mode = SPEED_MODE_HOLD;
     SpeedSource source = SPEED_SOURCE_NONE;
@@ -96,10 +99,12 @@ void update_audio_speed(int current) {
     if (audio_now == 0) {
         g.sync_active = false;
         g.sync_converging = false;
+        g.sync_last_speed = current;
         audio_speed = (scale_audio && current != ZRT_SPEED_NORMAL) ? clamped_target : 1.0;
     } else if (!scale_audio) {
         g.sync_active = false;
         g.sync_converging = false;
+        g.sync_last_speed = current;
         audio_speed = 1.0;
     } else if (audio_clock) {
         /* FMV (audio clock mode): audio is master. Normally run at target speed, throttling down
@@ -107,6 +112,7 @@ void update_audio_speed(int current) {
         g.sync_converging = false;
         if (current == ZRT_SPEED_NORMAL) {
             g.sync_active = false;
+            g.sync_last_speed = current;
             audio_speed = 1.0;
         } else {
             const uint64_t logic_now = zrt_clock_logic_ns();
@@ -126,96 +132,160 @@ void update_audio_speed(int current) {
                 g.sync_wall_prev = wall_now;
                 g.sync_logic_prev = logic_now;
                 g.sync_audio_prev = audio_now;
+                g.sync_logic_seen = logic_now;
+                g.sync_logic_wall = wall_now;
                 g.ema_logic_rate = clamped_target;
+                g.sync_last_speed = current;
                 g.sync_audio_clock_mode = clock_mode;
                 audio_speed = clamped_target;
             } else {
                 const uint64_t wall_dt = wall_now > g.sync_wall_prev ? wall_now - g.sync_wall_prev : 0;
-                if (wall_dt >= 16000000ull) {
+                if (wall_dt >= 50000000ull) {
                     const double inst_rate =
                         static_cast<double>(logic_now - g.sync_logic_prev) / static_cast<double>(wall_dt);
                     const double clamped_rate = std::clamp(inst_rate, 0.25, std::max(clamped_target, 1.0) * 1.2);
-                    g.ema_logic_rate = 0.25 * clamped_rate + 0.75 * g.ema_logic_rate;
+                    g.ema_logic_rate = 0.30 * clamped_rate + 0.70 * g.ema_logic_rate;
                     g.sync_wall_prev = wall_now;
                     g.sync_logic_prev = logic_now;
                     g.sync_audio_prev = audio_now;
                 }
+                g.sync_last_speed = current;
                 const double dev_rate = za_dev_rate();
                 const double expected_audio_ns = static_cast<double>(logic_now - g.sync_logic_start) * dev_rate;
                 const double actual_audio_ns = static_cast<double>(audio_now - g.sync_audio_start);
                 const double drift_s = (expected_audio_ns - actual_audio_ns) / 1e9;
+                const double min_rate = current > ZRT_SPEED_NORMAL ? 0.5 : 0.25;
                 audio_speed = drift_s < -0.05
-                                  ? std::clamp(clamped_target + 2.5 * (drift_s + 0.05), 0.25, clamped_target)
+                                  ? std::clamp(clamped_target + 2.5 * (drift_s + 0.05), min_rate, clamped_target)
                                   : clamped_target;
             }
         }
     } else {
-        /* In-game cutscene (timer/display clock): logic is master. Steer audio playback speed
-         * using the observed logic rate plus proportional drift correction. */
+        /* In-game cutscene (timer/display clock): logic is master. Maintain a single continuous
+         * cutscene anchor across fast-forward toggles so residual drift never accumulates, and
+         * evaluate drift/rate at logic tick boundaries to avoid 60/120+ FPS sub-frame jitter. */
         const uint64_t logic_now = zrt_clock_logic_ns();
         const uint64_t wall_now = zp_time_ns();
+        const bool speed_changed = current != g.sync_last_speed;
+        const bool clock_reset =
+            !g.sync_active || g.sync_audio_clock_mode != clock_mode || audio_now < g.sync_audio_start ||
+            logic_now < g.sync_logic_start || audio_now < g.sync_audio_prev;
         const bool audio_paused_gap = g.sync_active && wall_now > g.sync_wall_prev &&
                                       wall_now - g.sync_wall_prev > 250000000ull &&
                                       audio_now >= g.sync_audio_prev &&
                                       audio_now - g.sync_audio_prev < 50000000ull;
-        if (current != ZRT_SPEED_NORMAL) {
-            g.sync_converging = false;
-            const bool not_started =
-                g.sync_active && audio_now == g.sync_audio_start && logic_now == g.sync_logic_start;
-            const bool reset_anchor = !g.sync_active || g.sync_audio_clock_mode != clock_mode || audio_paused_gap ||
-                                      not_started || audio_now < g.sync_audio_start || logic_now < g.sync_logic_start;
-            if (reset_anchor) {
+        if (clock_reset) {
+            if (current != ZRT_SPEED_NORMAL) {
                 g.sync_active = true;
+                g.sync_converging = false;
                 g.sync_logic_start = logic_now;
                 g.sync_audio_start = audio_now;
                 g.sync_wall_prev = wall_now;
                 g.sync_logic_prev = logic_now;
                 g.sync_audio_prev = audio_now;
+                g.sync_logic_seen = logic_now;
+                g.sync_logic_wall = wall_now;
                 g.ema_logic_rate = clamped_target;
+                g.sync_last_speed = current;
                 g.sync_audio_clock_mode = clock_mode;
                 audio_speed = clamped_target;
             } else {
+                g.sync_active = false;
+                g.sync_converging = false;
+                g.sync_last_speed = current;
+                audio_speed = 1.0;
+            }
+        } else {
+            const bool logic_advanced = logic_now != g.sync_logic_seen;
+            const bool logic_freeze = !logic_advanced && wall_now > g.sync_logic_wall &&
+                                      wall_now - g.sync_logic_wall > 500000000ull;
+            if (audio_paused_gap) {
+                /* Both audio and logic pause together on focus loss; keep the cutscene anchor
+                 * unless logic kept running while audio was frozen, and reset the EMA window. */
+                if (logic_now > g.sync_logic_prev && logic_now - g.sync_logic_prev > 100000000ull) {
+                    g.sync_logic_start = logic_now;
+                    g.sync_audio_start = audio_now;
+                }
+                g.sync_wall_prev = wall_now;
+                g.sync_logic_prev = logic_now;
+                g.sync_audio_prev = audio_now;
+                g.sync_logic_seen = logic_now;
+                g.sync_logic_wall = wall_now;
+                g.ema_logic_rate = clamped_target;
+            } else if (logic_freeze) {
+                /* Logic was frozen >500 ms while audio kept advancing (e.g. scene load): re-anchor
+                 * cleanly so the next sequence starts synced without a spurious slowdown. */
+                g.sync_logic_start = logic_now;
+                g.sync_audio_start = audio_now;
+                g.sync_wall_prev = wall_now;
+                g.sync_logic_prev = logic_now;
+                g.sync_audio_prev = audio_now;
+                g.sync_logic_seen = logic_now;
+                g.sync_logic_wall = wall_now;
+                g.sync_converging = false;
+                g.ema_logic_rate = clamped_target;
+            }
+
+            if (logic_advanced) {
+                g.sync_logic_seen = logic_now;
+                g.sync_logic_wall = wall_now;
+            }
+            const bool logic_stalled = !logic_advanced && wall_now > g.sync_logic_wall &&
+                                       wall_now - g.sync_logic_wall > 80000000ull;
+
+            if (speed_changed) {
+                /* Reset the rate-measurement window on speed transitions so the previous speed's
+                 * rate does not contaminate the first EMA sample at the new speed. */
+                g.sync_wall_prev = wall_now;
+                g.sync_logic_prev = logic_now;
+                g.sync_audio_prev = audio_now;
+                g.ema_logic_rate = clamped_target;
+                g.sync_last_speed = current;
+            } else if (logic_advanced || logic_stalled) {
                 const uint64_t wall_dt = wall_now > g.sync_wall_prev ? wall_now - g.sync_wall_prev : 0;
-                if (wall_dt >= 16000000ull) {
+                if (wall_dt >= 50000000ull) {
                     const double inst_rate =
                         static_cast<double>(logic_now - g.sync_logic_prev) / static_cast<double>(wall_dt);
-                    const double clamped_rate = std::clamp(inst_rate, 0.25, std::max(clamped_target, 1.0) * 1.2);
-                    g.ema_logic_rate = 0.25 * clamped_rate + 0.75 * g.ema_logic_rate;
+                    const double min_ema = current > ZRT_SPEED_NORMAL ? 0.5 : 0.25;
+                    const double clamped_rate = std::clamp(inst_rate, min_ema, std::max(clamped_target, 1.0) * 1.2);
+                    g.ema_logic_rate = 0.30 * clamped_rate + 0.70 * g.ema_logic_rate;
                     g.sync_wall_prev = wall_now;
                     g.sync_logic_prev = logic_now;
                     g.sync_audio_prev = audio_now;
                 }
+            }
+
+            if (!speed_changed && !logic_advanced && !logic_stalled) {
+                audio_speed = g.audio_speed;
+            } else if (current != ZRT_SPEED_NORMAL) {
+                g.sync_converging = false;
                 const double dev_rate = za_dev_rate();
                 const double expected_audio_ns = static_cast<double>(logic_now - g.sync_logic_start) * dev_rate;
                 const double actual_audio_ns = static_cast<double>(audio_now - g.sync_audio_start);
                 const double drift_s = (expected_audio_ns - actual_audio_ns) / 1e9;
                 const double base_rate = std::min(g.ema_logic_rate, clamped_target);
+                const double min_rate = current > ZRT_SPEED_NORMAL ? 0.5 : 0.25;
                 const double max_rate = std::min(4.0, std::max(clamped_target * 1.15, 1.25));
-                audio_speed = std::clamp(base_rate + 3.0 * drift_s, 0.25, max_rate);
-            }
-        } else if (g.sync_active && g.sync_audio_clock_mode == clock_mode && !audio_paused_gap &&
-                   audio_now >= g.sync_audio_start && logic_now >= g.sync_logic_start) {
-            /* Returning to normal speed mid-cutscene: gently converge residual drift > 20 ms
-             * down to <= 15 ms, then snap back to 1.0. */
-            const double dev_rate = za_dev_rate();
-            const double expected_audio_ns = static_cast<double>(logic_now - g.sync_logic_start) * dev_rate;
-            const double actual_audio_ns = static_cast<double>(audio_now - g.sync_audio_start);
-            const double drift_s = (expected_audio_ns - actual_audio_ns) / 1e9;
-            const double threshold = g.sync_converging ? 0.015 : 0.020;
-            if (std::fabs(drift_s) > threshold) {
-                g.sync_converging = true;
-                g.sync_wall_prev = wall_now;
-                g.sync_audio_prev = audio_now;
-                audio_speed = std::clamp(1.0 + 2.5 * drift_s, 0.5, 1.5);
+                audio_speed = std::clamp(base_rate + 2.5 * drift_s, min_rate, max_rate);
             } else {
-                g.sync_active = false;
-                g.sync_converging = false;
-                audio_speed = 1.0;
+                /* Returning to normal speed mid-cutscene: gently converge residual drift > 15 ms
+                 * down to <= 8 ms, then hold 1.0 while keeping the cutscene anchor intact so
+                 * subsequent fast-forward toggles never accumulate drift. */
+                const double dev_rate = za_dev_rate();
+                const double expected_audio_ns = static_cast<double>(logic_now - g.sync_logic_start) * dev_rate;
+                const double actual_audio_ns = static_cast<double>(audio_now - g.sync_audio_start);
+                const double drift_s = (expected_audio_ns - actual_audio_ns) / 1e9;
+                const double threshold = g.sync_converging ? 0.008 : 0.015;
+                if (std::fabs(drift_s) > threshold) {
+                    g.sync_converging = true;
+                    const double step = std::max(3.0 * std::fabs(drift_s), 0.08);
+                    const double signed_step = drift_s >= 0.0 ? step : -step;
+                    audio_speed = std::clamp(1.0 + signed_step, 0.70, 1.35);
+                } else {
+                    g.sync_converging = false;
+                    audio_speed = 1.0;
+                }
             }
-        } else {
-            g.sync_active = false;
-            g.sync_converging = false;
-            audio_speed = 1.0;
         }
     }
 

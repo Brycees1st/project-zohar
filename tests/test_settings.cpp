@@ -330,8 +330,15 @@ int main(int argc, char **argv) {
     ZTEST_CHECK_STR(ui_option_description(game_bool).c_str(), "A fix of the test game.");
     ZTEST_CHECK_STR(ui_text("settings.group.display"), "Pantalla");
     ZTEST_CHECK_STR(ui_text("settings.group.graphics"), "Gráficos");
+    ZTEST_CHECK_STR(ui_option_label(input.swap_confirm).c_str(), "Intercambiar Aceptar y Cancelar en el juego");
+    ZTEST_CHECK_STR(ui_option_label(input.launcher_swap_confirm).c_str(),
+                    "Intercambiar Aceptar y Cancelar en el lanzador");
+    ZTEST_CHECK_STR(ui_option_label(input.background_gamepad).c_str(), "Mando en segundo plano");
     zcfg_set_string(language, "en");
     ZTEST_CHECK_STR(ui_text("launcher.play"), "Play");
+    ZTEST_CHECK_STR(ui_option_label(input.swap_confirm).c_str(), "Swap Confirm and Cancel in-game");
+    ZTEST_CHECK_STR(ui_option_label(input.launcher_swap_confirm).c_str(), "Swap Confirm and Cancel in launcher");
+    ZTEST_CHECK_STR(ui_option_label(input.background_gamepad).c_str(), "Gamepad in the background");
     /* A language file of the user's with a damaged line: English stays. */
     {
         std::ofstream out(lang_folder + "xx.toml");

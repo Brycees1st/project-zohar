@@ -66,7 +66,7 @@ enum {
     ZP_EVENT_MOUSE_MOVE,      /* x, y in drawable pixels, dx, dy the motion since the last one */
     ZP_EVENT_MOUSE_BUTTON,    /* a = button (1 left, 2 middle, 3 right), b = down flag */
     ZP_EVENT_MOUSE_WHEEL,     /* x, y = amounts */
-    ZP_EVENT_GAMEPAD_ADDED,   /* a = device id, text = model (zp_gamepad_model) */
+    ZP_EVENT_GAMEPAD_ADDED,   /* a = device id, b = player index + 1 (0 when unknown), text = model (zp_gamepad_model) */
     ZP_EVENT_GAMEPAD_REMOVED, /* a = device id */
     ZP_EVENT_GAMEPAD_BUTTON,  /* a = device id, b = button, c = down flag */
     ZP_EVENT_GAMEPAD_AXIS     /* a = device id, b = axis, c = value -32768..32767 */
@@ -171,6 +171,9 @@ int zp_gamepad_model(int device, char *out, size_t size);
  * buttons are called (the bottom face button is A on one, Cross on another). */
 enum { ZP_GAMEPAD_GENERIC = 0, ZP_GAMEPAD_XBOX = 1, ZP_GAMEPAD_SHAPES = 2, ZP_GAMEPAD_NINTENDO = 3 };
 int zp_gamepad_family(int device);
+/* The platform's player index for a gamepad (0 for player 1, 1 for player 2, ...), or -1 when
+ * unknown. Follows XInput user indices and Steam Input virtual gamepad slots when available. */
+int zp_gamepad_player_index(int device);
 /* Whether gamepad button and axis events are delivered while no window of the program has the
  * focus. Off by default. */
 void zp_gamepad_set_background_events(bool allow);

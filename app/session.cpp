@@ -120,6 +120,7 @@ struct Session {
     /* video.pause_unfocused, followed in a session with a window that a person uses: never in
      * a hidden or a deterministic run, whose windows have no focus to lose. */
     ZcfgOption *pause_unfocused = nullptr;
+    ZcfgOption *background_gamepad_option = nullptr; /* input.background_gamepad */
     bool unfocused = false;          /* the window lost the focus and has not had it back */
     bool background_gamepad = false; /* gamepad events allowed while the window has lost the focus */
     uint64_t shot_frame = 0; /* the logic frame at which a camera shot asked for in a pause is saved, 0 for none */
@@ -584,6 +585,8 @@ bool handle_event(Session *s, ZpEvent &event) {
         s->unfocused = true;
     if (event.type == ZP_EVENT_FOCUS_GAINED)
         s->unfocused = false;
+    if (s->unfocused && !s->background_gamepad && event.type == ZP_EVENT_GAMEPAD_BUTTON && event.c)
+        return true;
     const bool press = event.type == ZP_EVENT_KEY_DOWN || event.type == ZP_EVENT_TEXT ||
                        event.type == ZP_EVENT_MOUSE_WHEEL || (event.type == ZP_EVENT_MOUSE_BUTTON && event.b) ||
                        (event.type == ZP_EVENT_GAMEPAD_BUTTON && event.c);
@@ -646,7 +649,6 @@ bool handle_event(Session *s, ZpEvent &event) {
         char name[128] = "";
         zp_gamepad_name(event.a, name, sizeof(name));
         s->pad_names[event.a] = name;
-        zlog_write(s->log, ZLOG_INFO, "gamepad connected: %s (device %d)", name, event.a);
     }
     if (event.type == ZP_EVENT_GAMEPAD_REMOVED) {
         zlog_write(s->log, ZLOG_INFO, "gamepad disconnected (device %d)", event.a);
@@ -660,14 +662,11 @@ bool handle_event(Session *s, ZpEvent &event) {
         zi_handle_event(&event);
     /* A line over the picture says which gamepad came or went, and for a new one which pad it drives. */
     if (event.type == ZP_EVENT_GAMEPAD_ADDED) {
-        ZiDeviceInfo pads[16];
-        int count = std::min(zi_gamepad_list(pads, 16), 16);
-        int port = -1;
-        for (int i = 0; i < count; i++) {
-            if (pads[i].device == event.a)
-                port = pads[i].port;
-        }
+        const int port = zi_gamepad_port(event.a);
+        const int player = zp_gamepad_player_index(event.a);
         const std::string &name = s->pad_names[event.a];
+        zlog_write(s->log, ZLOG_INFO, "gamepad connected: %s (device %d, model %s, player %d, pad %d)", name.c_str(),
+                   event.a, event.text[0] ? event.text : "unknown", player, port >= 0 ? port + 1 : 0);
         show_notice(s, port >= 0 ? ui_format("session.gamepad.connected", {name, std::to_string(port + 1)})
                                  : ui_format("session.gamepad.connected_free", {name}));
     } else if (event.type == ZP_EVENT_GAMEPAD_REMOVED) {
@@ -677,11 +676,12 @@ bool handle_event(Session *s, ZpEvent &event) {
     return event.type != ZP_EVENT_QUIT;
 }
 
-/* While the game keeps running in the background (video.pause_unfocused is off), keep delivering
- * controller inputs so a player who clicks onto another monitor can still play with a gamepad.
- * Keyboard and mouse still follow window focus. */
+/* While the game keeps running in the background (video.pause_unfocused is off) and the player has
+ * opted in (input.background_gamepad), keep delivering controller inputs so a player who clicks
+ * onto another monitor can still play with a gamepad. Keyboard and mouse still follow window focus. */
 void update_background_gamepad(Session *s) {
-    const bool allow = s->pause_unfocused && !s->no_input && !s->replay && !zcfg_get_bool(s->pause_unfocused);
+    const bool allow = s->pause_unfocused && s->background_gamepad_option && !s->no_input && !s->replay &&
+                       !zcfg_get_bool(s->pause_unfocused) && zcfg_get_bool(s->background_gamepad_option);
     if (allow == s->background_gamepad)
         return;
     s->background_gamepad = allow;
@@ -1589,6 +1589,7 @@ int app_run_session(const AppArgs &args) {
                               game->fields_per_frame, args.step, s.log);
     if (!args.hidden && !args.step)
         s.pause_unfocused = display_options.pause_unfocused;
+    s.background_gamepad_option = input_options.background_gamepad;
     update_background_gamepad(&s);
     /* The sound options, after the choice of a silent or a stepped output above. */
     s.audio = audio_start(audio_options, s.log);

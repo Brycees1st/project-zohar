@@ -2505,8 +2505,10 @@ void material_keep_beyond(ZrTextureSet *set, const uint8_t set_key[16]) {
 }
 
 /* stage_ground_guard / ground_skip: a flat horizontal triangle with a vertex beyond the original's
- * clip volume is kept when below the camera (ground) and dropped when wholly above the camera's
- * world Y (overhead ceiling/prop), identically on the processor and the card. */
+ * clip volume is kept when upward-facing below the camera (ground) or when all vertices have w > 0,
+ * and dropped when it has w <= 0 and either lies wholly above the camera's world Y (overhead prop)
+ * or faces downward in the world (ceiling viewed from above, even when below the camera's Y, across
+ * both even and odd strip parity), identically on the processor and the card. */
 void ground_guard_overhead(ZrTextureSet *set, const uint8_t set_key[16]) {
     const int stage_before = zr_scene_vertex_stage(ctx);
     const float n = 0.5f, far_plane = 100.0f, t = 0.4f, aspect = 512.0f / 448.0f, guard = 8.0f, range = 16000000.0f;
@@ -2537,7 +2539,7 @@ void ground_guard_overhead(ZrTextureSet *set, const uint8_t set_key[16]) {
     persp.camera.far_z = far_plane;
 
     std::vector<TestMaterial> materials(1);
-    std::vector<TestBlock> blocks(3);
+    std::vector<TestBlock> blocks(7);
     blocks[0] = {"overhead_w_neg",
                  false,
                  false,
@@ -2559,6 +2561,34 @@ void ground_guard_overhead(ZrTextureSet *set, const uint8_t set_key[16]) {
                  ZR_VARIANT_VERTEX_COLOR,
                  {{0, {vertex(0.0f, -0.1f, -2.0f, 60, 180, 120), vertex(-5.0f, -0.1f, 0.2f, 60, 180, 120),
                        vertex(5.0f, -0.1f, 0.2f, 60, 180, 120)}}}};
+    blocks[3] = {"ceiling_below_w_neg_even",
+                 false,
+                 false,
+                 ZR_FAMILY_PLAIN,
+                 ZR_VARIANT_VERTEX_COLOR,
+                 {{0, {vertex(0.0f, -0.1f, -2.0f, 180, 120, 60), vertex(5.0f, -0.1f, 0.2f, 180, 120, 60),
+                       vertex(-5.0f, -0.1f, 0.2f, 180, 120, 60)}}}};
+    blocks[4] = {"ceiling_below_w_neg_odd",
+                 false,
+                 false,
+                 ZR_FAMILY_PLAIN,
+                 ZR_VARIANT_VERTEX_COLOR,
+                 {{0, {vertex(0.0f, -0.1f, -2.0f, 180, 120, 60), vertex(0.0f, -0.1f, -2.0f, 180, 120, 60),
+                       vertex(-5.0f, -0.1f, 0.2f, 180, 120, 60), vertex(5.0f, -0.1f, 0.2f, 180, 120, 60)}}}};
+    blocks[5] = {"ground_w_neg_odd",
+                 false,
+                 false,
+                 ZR_FAMILY_PLAIN,
+                 ZR_VARIANT_VERTEX_COLOR,
+                 {{0, {vertex(0.0f, -0.1f, -2.0f, 60, 180, 120), vertex(0.0f, -0.1f, -2.0f, 60, 180, 120),
+                       vertex(5.0f, -0.1f, 0.2f, 60, 180, 120), vertex(-5.0f, -0.1f, 0.2f, 60, 180, 120)}}}};
+    blocks[6] = {"ceiling_below_w_pos",
+                 false,
+                 false,
+                 ZR_FAMILY_PLAIN,
+                 ZR_VARIANT_VERTEX_COLOR,
+                 {{0, {vertex(0.0f, -0.1f, -2.0f, 180, 120, 60), vertex(10.0f, -0.1f, -0.55f, 180, 120, 60),
+                       vertex(-10.0f, -0.1f, -0.55f, 180, 120, 60)}}}};
     uint8_t key[16];
     for (int i = 0; i < 16; i++)
         key[i] = static_cast<uint8_t>(0xD2 + i);
@@ -2574,7 +2604,7 @@ void ground_guard_overhead(ZrTextureSet *set, const uint8_t set_key[16]) {
         ZrVertexStageCompare before = {}, after = {};
         if (stage == ZR_VERTEX_STAGE_COMPARE)
             zr_scene_vertex_stage_compare(&before);
-        for (uint32_t b = 0; b < 3; b++) {
+        for (uint32_t b = 0; b < 7; b++) {
             ZrDrawItem it;
             zr_draw_item_default(&it, model, set, b);
             it.key = 0x9900u + b;
@@ -2589,8 +2619,12 @@ void ground_guard_overhead(ZrTextureSet *set, const uint8_t set_key[16]) {
                 ZTEST_CHECK(background(256, 168));
             } else if (b == 1) {
                 ZTEST_CHECK(near(256, 168, 120, 60, 180));
-            } else {
+            } else if (b == 2 || b == 5) {
                 ZTEST_CHECK(near(256, 280, 60, 180, 120));
+            } else if (b == 3 || b == 4) {
+                ZTEST_CHECK(background(256, 280));
+            } else {
+                ZTEST_CHECK(near(256, 280, 180, 120, 60));
             }
         }
         if (stage == ZR_VERTEX_STAGE_COMPARE) {

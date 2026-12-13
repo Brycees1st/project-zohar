@@ -354,7 +354,9 @@ static void show_picture(FileTwin *entry, uint32_t index, const unsigned char *r
         twin.index = (int)index;
         twin.window = window;
         if (entry->buttons_shown) {
-            snprintf(path, sizeof(path), "%s#xbox", own && own[0] ? own : entry->path);
+            static const char *const kSuffixes[4] = {"", "#xbox", "#swap", "#xbox-swap"};
+            snprintf(path, sizeof(path), "%s%s", own && own[0] ? own : entry->path,
+                     kSuffixes[entry->buttons_shown & 3]);
             twin.path = path;
             zr_image_update_twin(image, entry->buttons_rgba[i], &twin);
         } else {
@@ -378,10 +380,20 @@ static void buttons_sync(void) {
 
         if (entry->kind != TWIN_SET)
             continue;
-        if (!entry->buttons_checked) {
-            if (!xbox)
-                continue;
-            entry->buttons_checked = 1;
+        if (xbox && entry->buttons_checked != xbox) {
+            int k;
+            if (entry->buttons_count > 0 && entry->buttons_shown) {
+                entry->buttons_shown = 0;
+                twin_pictures(entry, show_picture);
+            }
+            for (k = 0; k < entry->buttons_count; k++)
+                free(entry->buttons_rgba[k]);
+            free(entry->buttons_rgba);
+            free(entry->buttons_index);
+            entry->buttons_rgba = 0;
+            entry->buttons_index = 0;
+            entry->buttons_count = 0;
+            entry->buttons_checked = xbox;
             twin_pictures(entry, paint_picture);
         }
         if (entry->buttons_count > 0 && entry->buttons_shown != xbox) {

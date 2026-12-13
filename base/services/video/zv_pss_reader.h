@@ -46,6 +46,7 @@ class PackReader {
 
   private:
     int ensure(int needed);
+    bool valid_resync_candidate();
     void warn_skipped(int64_t offset);
     void warn_truncated(int64_t offset, uint8_t code, int expected, int got);
 
@@ -56,6 +57,7 @@ class PackReader {
     int buf_bytes_ = 0;
     int cursor_ = 0;
     bool ended_ = false;
+    bool resyncing_ = false;
     uint8_t unbounded_video_id_ = 0;
     bool warned_skipped_ = false;
     bool warned_truncated_ = false;
@@ -87,12 +89,24 @@ class AudioReader {
     int64_t first_pts() const { return first_pts_; }
 
   private:
+    int64_t compute_gap_bytes(const uint8_t *body, int size, int64_t pts, int64_t skipped_delta);
+
     PackReader packs_;
     SoundHeader header_;
     bool has_header_ = false;
     bool started_ = false;
     int64_t position_ = 0;
     int64_t first_pts_ = -1;
+    int64_t last_pts_ = -1;
+    int last_raw_bytes_ = 0;
+    int64_t last_skipped_bytes_ = 0;
+    bool verify_phase_ = false;
+    bool warned_gap_ = false;
+    int64_t gap_remaining_ = 0;
+    std::vector<uint8_t> gap_buf_;
+    const uint8_t *pending_data_ = nullptr;
+    int pending_size_ = 0;
+    int64_t pending_pts_ = -1;
 };
 
 } // namespace zv_pss

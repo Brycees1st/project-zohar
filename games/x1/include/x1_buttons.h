@@ -32,7 +32,9 @@
 extern "C" {
 #endif
 
-/* True while the Xbox set is shown. One atomic read: ask it each time something is drawn. */
+/* Non-zero while button symbols differ from the unswapped console set (Xbox symbols, confirm/cancel
+ * swap, or both). Encodes (xbox ? 1 : 0) | (swap ? 2 : 0) so callers can detect any change.
+ * Atomic reads: ask it each time something is drawn. */
 int x1_buttons_xbox(void);
 
 /* The two-byte codes x1_buttons_text writes for the Xbox face buttons, in the row of the font's

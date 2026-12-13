@@ -4,13 +4,67 @@
 #include "zohar/zlog.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace zv_pss {
 
 namespace {
 
-constexpr uint8_t kCodePackStart = 0xBA, kCodeProgramEnd = 0xB9;
+constexpr uint8_t kCodeProgramEnd = 0xB9, kCodePackStart = 0xBA, kCodeSystemHeader = 0xBB, kCodePadding = 0xBE;
+constexpr uint32_t kAudioFormatAdpcm = 0x10;
+constexpr int kAdpcmBlockBytes = 16;
+constexpr int kGapChunkBytes = 16384;
+constexpr double kMaxGapBytes = 2.0 * 1024.0 * 1024.0;
+
+bool is_system_start_code(const uint8_t *p) {
+    return p[0] == 0 && p[1] == 0 && p[2] == 1 && p[3] >= kCodeProgramEnd;
+}
+
+/* Detects the byte offset (0..15) of the first complete 16-byte PS2 ADPCM block inside data.
+ * Valid blocks carry filter 0..4 (high nibble of byte 0), shift 0..12 (low nibble of byte 0),
+ * and flags 0..7 (byte 1). Returns true when one phase wins decisively over all others. */
+bool detect_adpcm_phase(const uint8_t *data, int size, int *out_phase, int *out_margin) {
+    if (size < 4 * kAdpcmBlockBytes)
+        return false;
+    int best_o = -1, best_score = -1, second_score = -1, best_total = 0;
+    for (int o = 0; o < kAdpcmBlockBytes; o++) {
+        int valid = 0, total = 0;
+        for (int i = o; i + 1 < size; i += kAdpcmBlockBytes) {
+            uint8_t coding = data[i];
+            uint8_t flags = data[i + 1];
+            total++;
+            if ((coding >> 4) <= 4 && (coding & 0x0F) <= 12 && flags <= 7)
+                valid++;
+        }
+        if (valid > best_score) {
+            second_score = best_score;
+            best_score = valid;
+            best_o = o;
+            best_total = total;
+        } else if (valid > second_score) {
+            second_score = valid;
+        }
+    }
+    int margin = best_score - second_score;
+    if (best_total >= 4 && best_score >= best_total - 2 && margin >= 4) {
+        *out_phase = best_o;
+        *out_margin = margin;
+        return true;
+    }
+    return false;
+}
+
+/* Synthesizes silent PS2 ADPCM bytes for stream range [pos, pos + len). Complete 16-byte blocks
+ * and any block whose header starts inside the gap receive coding byte 0x0C (filter 0, shift 12)
+ * and flag byte 0x00, attenuating any partial tail nibbles at the start of the resumed packet. */
+void fill_adpcm_silence(uint8_t *dst, int64_t pos, int len) {
+    std::memset(dst, 0, static_cast<size_t>(len));
+    int64_t rem = pos & (kAdpcmBlockBytes - 1);
+    int64_t first_block = rem == 0 ? pos : (pos + kAdpcmBlockBytes - rem);
+    for (int64_t b = first_block; b < pos + len; b += kAdpcmBlockBytes)
+        dst[b - pos] = 0x0C;
+}
 
 int log_channel() {
     static const int channel = zlog_channel("video");
@@ -38,6 +92,7 @@ void PackReader::rewind() {
     buf_bytes_ = 0;
     cursor_ = 0;
     ended_ = false;
+    resyncing_ = false;
     unbounded_video_id_ = 0;
 }
 
@@ -87,6 +142,78 @@ int PackReader::ensure(int needed) {
         buf_bytes_ += bytes;
     }
     return buf_bytes_ >= needed ? 1 : 0;
+}
+
+/* Validates a system start code candidate while resynchronizing after unexpected or damaged bytes,
+ * preventing false locks on stray 00 00 01 xx sequences inside payload or garbage (including a
+ * stray 00 00 01 B9 program end code mid-file or a bogus length jumping over valid packets). */
+bool PackReader::valid_resync_candidate() {
+    const uint8_t *p = buf_.data() + cursor_;
+    uint8_t code = p[3];
+    if (code == kCodeProgramEnd)
+        return buf_offset_ + cursor_ + 4 >= file_size_;
+    if (code == kCodePackStart) {
+        int have = ensure(14);
+        if (have < 0)
+            return true;
+        p = buf_.data() + cursor_;
+        int left = buf_bytes_ - cursor_;
+        int length = 0;
+        if (left >= 14 && (p[4] & 0xC4) == 0x44 && (p[6] & 0x04) == 0x04 && (p[8] & 0x04) == 0x04 &&
+            (p[9] & 0x01) == 0x01 && (p[12] & 0x03) == 0x03) {
+            length = 14 + (p[13] & 7);
+        } else if (left >= 12 && (p[4] & 0xF1) == 0x21 && (p[6] & 0x01) == 0x01 && (p[8] & 0x01) == 0x01 &&
+                   (p[9] & 0x80) == 0x80 && (p[11] & 0x01) == 0x01) {
+            length = 12;
+        } else {
+            return false;
+        }
+        have = ensure(length + 4);
+        if (have < 0)
+            return true;
+        p = buf_.data() + cursor_;
+        left = buf_bytes_ - cursor_;
+        if (buf_offset_ + cursor_ + length > file_size_)
+            return false;
+        if (buf_offset_ + cursor_ + length == file_size_)
+            return left == length;
+        return left >= length + 4 && is_system_start_code(p + length);
+    }
+    bool pes = (code == kStreamPrivate1) || (code >= kStreamVideoFirst && code <= kStreamVideoLast);
+    if (!pes && code != kCodeSystemHeader && code != kCodePadding)
+        return false;
+    int have = ensure(6);
+    if (have < 0)
+        return true;
+    p = buf_.data() + cursor_;
+    int left = buf_bytes_ - cursor_;
+    if (left < 6)
+        return false;
+    int length = p[4] << 8 | p[5];
+    if (length == 0)
+        return false;
+    if (pes) {
+        if (length < 3)
+            return false;
+        have = ensure(9);
+        if (have < 0)
+            return true;
+        p = buf_.data() + cursor_;
+        left = buf_bytes_ - cursor_;
+        if (left < 9 || (p[6] & 0xC0) != 0x80 || 3 + p[8] > length)
+            return false;
+    }
+    int end = 6 + length;
+    have = ensure(end + 4);
+    if (have < 0)
+        return true;
+    p = buf_.data() + cursor_;
+    left = buf_bytes_ - cursor_;
+    if (buf_offset_ + cursor_ + end > file_size_)
+        return false;
+    if (buf_offset_ + cursor_ + end == file_size_)
+        return left == end;
+    return left >= end + 4 && is_system_start_code(p + end);
 }
 
 int PackReader::next(Packet *out, unsigned wanted) {
@@ -172,12 +299,23 @@ int PackReader::next(Packet *out, unsigned wanted) {
         }
         const uint8_t *p = buf_.data() + cursor_;
         int left = buf_bytes_ - cursor_;
-        if (p[0] != 0 || p[1] != 0 || p[2] != 1 || p[3] < kCodeProgramEnd) {
-            /* Not at a system start code: stuffing or damage. Look for the next one. */
+        if (!is_system_start_code(p)) {
+            /* Not at a system start code: stuffing or damage. Look for the next valid one. */
             warn_skipped(buf_offset_ + cursor_);
+            resyncing_ = true;
             cursor_++;
             skipped_++;
             continue;
+        }
+        if (resyncing_) {
+            if (!valid_resync_candidate()) {
+                cursor_++;
+                skipped_++;
+                continue;
+            }
+            resyncing_ = false;
+            p = buf_.data() + cursor_;
+            left = buf_bytes_ - cursor_;
         }
         uint8_t code = p[3];
         if (code == kCodeProgramEnd) {
@@ -365,10 +503,132 @@ void AudioReader::rewind() {
     packs_.rewind();
     started_ = false;
     position_ = 0;
+    last_pts_ = -1;
+    last_raw_bytes_ = 0;
+    last_skipped_bytes_ = packs_.skipped_bytes();
+    verify_phase_ = false;
+    gap_remaining_ = 0;
+    pending_data_ = nullptr;
+    pending_size_ = 0;
+    pending_pts_ = -1;
+}
+
+/* Computes how many silent ADPCM bytes must be inserted before body to preserve 16-byte ADPCM
+ * block alignment, stereo interleave phase, and A/V sync after dropped or damaged audio packets. */
+int64_t AudioReader::compute_gap_bytes(const uint8_t *body, int size, int64_t pts, int64_t skipped_delta) {
+    if (header_.format != kAudioFormatAdpcm || header_.sample_rate == 0 || header_.channels == 0)
+        return 0;
+
+    int64_t dpts = -1;
+    if (last_pts_ >= 0 && pts >= 0) {
+        dpts = pts - last_pts_;
+        if (dpts < -(1LL << 32))
+            dpts += (1LL << 33); /* 33-bit PTS wraparound */
+    }
+
+    double est_missing = 0.0;
+    bool pts_gap = false;
+    bool pts_overrun = false;
+    if (dpts > 0) {
+        double bytes_per_tick =
+            (static_cast<double>(header_.channels) * kAdpcmBlockBytes * static_cast<double>(header_.sample_rate)) /
+            (90000.0 * 28.0);
+        est_missing = static_cast<double>(dpts) * bytes_per_tick - static_cast<double>(last_raw_bytes_);
+        /* Clean streams stay within < 1 byte of the PTS prediction. Require at least one full
+         * ADPCM block (16 bytes) and cap to reject corrupted PTS bit-flips. */
+        if (est_missing >= static_cast<double>(kAdpcmBlockBytes) && est_missing <= kMaxGapBytes)
+            pts_gap = true;
+        else if (skipped_delta > 0 && est_missing <= -static_cast<double>(kAdpcmBlockBytes) &&
+                 est_missing >= -kMaxGapBytes)
+            pts_overrun = true;
+    }
+
+    if (!pts_gap && !pts_overrun && skipped_delta == 0 && !verify_phase_)
+        return 0;
+
+    int phase = -1, margin = 0;
+    bool confident = detect_adpcm_phase(body, size, &phase, &margin);
+
+    if (pts_gap) {
+        int64_t gap = 0;
+        if (confident) {
+            int rem = (kAdpcmBlockBytes - static_cast<int>((position_ + phase) & (kAdpcmBlockBytes - 1))) &
+                      (kAdpcmBlockBytes - 1);
+            int64_t k = static_cast<int64_t>(std::llround((est_missing - static_cast<double>(rem)) / kAdpcmBlockBytes));
+            gap = k * kAdpcmBlockBytes + rem;
+            if (gap < 0)
+                gap = rem;
+            verify_phase_ = false;
+        } else {
+            gap = static_cast<int64_t>(std::llround(est_missing));
+            if (gap < 0)
+                gap = 0;
+            verify_phase_ = true;
+        }
+        return gap;
+    }
+
+    if (pts_overrun) {
+        int64_t frame_bytes = (header_.interleave > 0 && (header_.interleave & (kAdpcmBlockBytes - 1)) == 0)
+                                  ? static_cast<int64_t>(header_.channels) * static_cast<int64_t>(header_.interleave)
+                                  : kAdpcmBlockBytes;
+        double wrapped = std::fmod(est_missing, static_cast<double>(frame_bytes));
+        if (wrapped < 0.0)
+            wrapped += static_cast<double>(frame_bytes);
+        int64_t gap = 0;
+        if (confident) {
+            int rem = (kAdpcmBlockBytes - static_cast<int>((position_ + phase) & (kAdpcmBlockBytes - 1))) &
+                      (kAdpcmBlockBytes - 1);
+            int64_t k = static_cast<int64_t>(std::llround((wrapped - static_cast<double>(rem)) / kAdpcmBlockBytes));
+            gap = k * kAdpcmBlockBytes + rem;
+            if (gap < 0)
+                gap = rem;
+            verify_phase_ = false;
+        } else {
+            gap = static_cast<int64_t>(std::llround(wrapped));
+            if (gap < 0)
+                gap = 0;
+            verify_phase_ = true;
+        }
+        return gap;
+    }
+
+    if (confident) {
+        int misalign = static_cast<int>((position_ + phase) & (kAdpcmBlockBytes - 1));
+        verify_phase_ = false;
+        return misalign != 0 ? (kAdpcmBlockBytes - misalign) : 0;
+    }
+    if (skipped_delta > 0)
+        verify_phase_ = true;
+    return 0;
 }
 
 int AudioReader::next(const uint8_t **data, int *bytes, int64_t *position, int64_t *pts) {
     for (;;) {
+        if (gap_remaining_ > 0) {
+            int chunk = static_cast<int>(std::min<int64_t>(gap_remaining_, kGapChunkBytes));
+            if (static_cast<int>(gap_buf_.size()) < chunk)
+                gap_buf_.resize(static_cast<size_t>(chunk));
+            fill_adpcm_silence(gap_buf_.data(), position_, chunk);
+            *data = gap_buf_.data();
+            *bytes = chunk;
+            *position = position_;
+            *pts = -1;
+            position_ += chunk;
+            gap_remaining_ -= chunk;
+            return 1;
+        }
+        if (pending_size_ > 0) {
+            *data = pending_data_;
+            *bytes = pending_size_;
+            *position = position_;
+            *pts = pending_pts_;
+            position_ += pending_size_;
+            pending_data_ = nullptr;
+            pending_size_ = 0;
+            pending_pts_ = -1;
+            return 1;
+        }
         Packet packet;
         int result = packs_.next(&packet, kWantPrivate1);
         if (result <= 0)
@@ -377,7 +637,8 @@ int AudioReader::next(const uint8_t **data, int *bytes, int64_t *position, int64
         if (packet.size < 4 || std::memcmp(packet.data, kAudioTag, 4) != 0)
             continue;
         const uint8_t *body = packet.data + 4;
-        int size = packet.size - 4;
+        int raw_size = packet.size - 4;
+        int size = raw_size;
         if (!started_) {
             SoundHeader header;
             int skip = parse_sound_header(body, size, &header);
@@ -387,11 +648,36 @@ int AudioReader::next(const uint8_t **data, int *bytes, int64_t *position, int64
             has_header_ = true;
             started_ = true;
             first_pts_ = packet.pts;
+            last_pts_ = packet.pts;
+            last_raw_bytes_ = raw_size;
+            last_skipped_bytes_ = packs_.skipped_bytes();
             body += skip;
             size -= skip;
+            if (size == 0)
+                continue;
+        } else {
+            if (size == 0)
+                continue;
+            int64_t skipped_delta = packs_.skipped_bytes() - last_skipped_bytes_;
+            int64_t gap_bytes = compute_gap_bytes(body, size, packet.pts, skipped_delta);
+            last_pts_ = packet.pts;
+            last_raw_bytes_ = raw_size;
+            last_skipped_bytes_ = packs_.skipped_bytes();
+            if (gap_bytes > 0) {
+                if (!warned_gap_) {
+                    warned_gap_ = true;
+                    zlog_write(log_channel(), ZLOG_WARN,
+                               "PSS audio: inserting %lld silent bytes at sound offset %lld to preserve ADPCM "
+                               "alignment after stream gap",
+                               static_cast<long long>(gap_bytes), static_cast<long long>(position_));
+                }
+                gap_remaining_ = gap_bytes;
+                pending_data_ = body;
+                pending_size_ = size;
+                pending_pts_ = packet.pts;
+                continue;
+            }
         }
-        if (size == 0)
-            continue;
         *data = body;
         *bytes = size;
         *position = position_;

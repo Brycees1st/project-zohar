@@ -149,6 +149,7 @@ struct Profile {
 struct Gamepad {
     int device = -1;
     int family = ZI_FAMILY_GENERIC;
+    int player_index = -1; /* platform player slot (0 = player 1), -1 when unknown */
     std::string model;
     int port = -1;
     std::set<uint16_t> buttons;
@@ -211,6 +212,8 @@ State g;
 /* The answer of zi_button_symbols, worked out under the mutex whenever something it depends on
  * changes, so that reading it takes no lock. */
 std::atomic<int> g_symbols{ZI_SYMBOLS_ORIGINAL};
+/* Whether Cross and Circle (or Xbox A and B) are swapped in-game (zi_swap_confirm). */
+std::atomic<bool> g_swap_confirm{false};
 
 ZiPadState rest_state(bool connected) {
     ZiPadState s = {};
@@ -396,32 +399,60 @@ void apply_rumble(int index) {
     }
 }
 
-/* Gives a gamepad without a pad the first pad whose rule names its model, else the first "auto" pad, that has no
- * gamepad. */
-void place(Gamepad &pad) {
-    auto free_port = [&](int index) {
-        for (const Gamepad &other : g.pads) {
-            if (other.port == index)
-                return false;
-        }
+Gamepad *pad_on_port(int index) {
+    for (Gamepad &other : g.pads) {
+        if (other.port == index)
+            return &other;
+    }
+    return nullptr;
+}
+
+/* Whether candidate should take port from current based on platform player indices (e.g. Steam
+ * Input virtual gamepad slots or XInput user indices). Exact match for port wins first, then a
+ * strictly lower known player index. Never displaces an exact match or breaks ties. */
+bool better_for_port(const Gamepad &candidate, const Gamepad &current, int port) {
+    if (current.player_index == port)
+        return false;
+    if (candidate.player_index == port)
         return true;
-    };
-    for (int pass = 0; pass < 2 && pad.port < 0; pass++) {
-        for (int i = 0; i < ZI_PORTS; i++) {
-            const std::string &rule = g.ports[i].rule;
-            bool takes = pass == 0 ? (!pad.model.empty() && rule == pad.model) : rule == "auto";
-            if (takes && free_port(i)) {
-                pad.port = i;
-                break;
+    return candidate.player_index >= 0 && current.player_index >= 0 && candidate.player_index < current.player_index;
+}
+
+/* Gives a gamepad without a pad the best matching pad: first a pad whose rule names its model,
+ * else an "auto" pad. When a pad is held by a gamepad with a worse platform player index, the
+ * better match takes it and the displaced gamepad is placed again. */
+void place(Gamepad *pad) {
+    for (int step = 0; pad && pad->port < 0 && step <= ZI_PORTS * 2; step++) {
+        Gamepad *displaced = nullptr;
+        for (int pass = 0; pass < 2 && pad->port < 0; pass++) {
+            for (int i = 0; i < ZI_PORTS; i++) {
+                const std::string &rule = g.ports[i].rule;
+                const bool takes = pass == 0 ? (!pad->model.empty() && rule == pad->model) : rule == "auto";
+                if (!takes)
+                    continue;
+                Gamepad *current = pad_on_port(i);
+                if (!current) {
+                    pad->port = i;
+                    break;
+                }
+                if (better_for_port(*pad, *current, i)) {
+                    if (g.ports[i].motors[0] || g.ports[i].motors[1])
+                        zp_gamepad_rumble(current->device, 0, 0, 0);
+                    current->port = -1;
+                    pad->port = i;
+                    displaced = current;
+                    break;
+                }
             }
         }
+        pad = displaced;
     }
 }
 
 void place_unassigned() {
     for (Gamepad &pad : g.pads) {
         if (pad.port < 0)
-            place(pad);
+            place(&pad);
     }
 }
 
@@ -929,6 +960,7 @@ void zi_shutdown(void) {
     g.symbols_choice = ZI_SYMBOLS_AUTO;
     g.symbols_follow = true;
     symbols_update();
+    g_swap_confirm.store(false, std::memory_order_relaxed);
 }
 
 void zi_handle_event(const ZpEvent *event) {
@@ -978,8 +1010,9 @@ void zi_handle_event(const ZpEvent *event) {
             pad.family = zi_model_family(pad.model.c_str());
             if (pad.family == ZI_FAMILY_GENERIC)
                 pad.family = zp_gamepad_family(pad.device); /* the platform's own knowledge, when the vendor is unknown */
+            pad.player_index = event->b > 0 ? event->b - 1 : zp_gamepad_player_index(pad.device);
             g.pads.push_back(pad);
-            place(g.pads.back());
+            place(&g.pads.back());
         }
         break;
     case ZP_EVENT_GAMEPAD_REMOVED:
@@ -993,6 +1026,13 @@ void zi_handle_event(const ZpEvent *event) {
             if (event->c) {
                 if (capture_takes(pad))
                     capture_found(ZI_SOURCE_PAD_BUTTON, event->b, pad->device);
+                else if (g.capture.state != ZI_CAPTURE_WAITING && pad->port != 0 && g.ports[0].rule == "auto" &&
+                         !pad_on_port(0)) {
+                    /* If pad 1 is auto and currently has no gamepad (e.g. after undocking or turning off the
+                     * primary controller), let a button press on another connected gamepad claim pad 1. */
+                    pad->port = 0;
+                    place_unassigned();
+                }
                 pad->buttons.insert(static_cast<uint16_t>(event->b));
             } else {
                 pad->buttons.erase(static_cast<uint16_t>(event->b));
@@ -1280,6 +1320,14 @@ void zi_set_symbols_follow_devices(bool follow) {
     symbols_update();
 }
 
+bool zi_swap_confirm(void) {
+    return g_swap_confirm.load(std::memory_order_relaxed);
+}
+
+void zi_set_swap_confirm(bool swap) {
+    g_swap_confirm.store(swap, std::memory_order_relaxed);
+}
+
 int zi_gamepad_list(ZiDeviceInfo *out, int max) {
     std::lock_guard<std::mutex> lock(g.mutex);
     for (int i = 0; out && i < max && i < static_cast<int>(g.pads.size()); i++) {
@@ -1288,8 +1336,15 @@ int zi_gamepad_list(ZiDeviceInfo *out, int max) {
         out[i].port = pad.port;
         std::snprintf(out[i].model, sizeof(out[i].model), "%s", pad.model.c_str());
         out[i].family = pad.family;
+        out[i].player_index = pad.player_index;
     }
     return static_cast<int>(g.pads.size());
+}
+
+int zi_gamepad_port(int device) {
+    std::lock_guard<std::mutex> lock(g.mutex);
+    const Gamepad *pad = find_pad(device);
+    return pad ? pad->port : -1;
 }
 
 void zi_keyboard_set_port(int port) {

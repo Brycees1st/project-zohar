@@ -44,6 +44,7 @@ typedef struct BxxSet {
     unsigned char key[TWIN_KEY_BYTES];
     char path[ZGS_LOADED_PATH_BYTES];
     int path_asked;
+    int buttons_mode;
     ZrImage **buttons;
     unsigned char *buttons_none;
 } BxxSet;
@@ -208,6 +209,7 @@ static int set_open(BxxSet *set, uint64_t hash, const void *xtx) {
  * the window's index, which a mod replaces apart from the picture. */
 static ZrImage *buttons_image(BxxSet *set, unsigned int i, const void *xtx, ZrImage *drawn) {
     const ZGameRunArgs *session = x1_frame_session();
+    const int mode = x1_buttons_xbox();
     const Window *window = &set->windows[i];
     const void *twin = 0;
     const unsigned char *record;
@@ -215,8 +217,19 @@ static ZrImage *buttons_image(BxxSet *set, unsigned int i, const void *xtx, ZrIm
     size_t twin_size = 0, offset, bytes;
     int painted;
 
-    if (!session || session->render != set->context)
+    if (!session || session->render != set->context || !mode)
         return drawn;
+    if (set->buttons && set->buttons_mode != mode) {
+        unsigned int k;
+        for (k = 0; k < set->count; k++) {
+            if (set->buttons[k]) {
+                zr_image_destroy(set->buttons[k]);
+                set->buttons[k] = 0;
+            }
+            set->buttons_none[k] = 0;
+        }
+        set->buttons_mode = mode;
+    }
     if (!set->buttons) {
         set->buttons = calloc(set->count ? set->count : 1, sizeof(set->buttons[0]));
         set->buttons_none = calloc(set->count ? set->count : 1, 1);
@@ -227,6 +240,7 @@ static ZrImage *buttons_image(BxxSet *set, unsigned int i, const void *xtx, ZrIm
             set->buttons_none = 0;
             return drawn;
         }
+        set->buttons_mode = mode;
     }
     if (set->buttons[i])
         return set->buttons[i];
@@ -261,11 +275,12 @@ static ZrImage *buttons_image(BxxSet *set, unsigned int i, const void *xtx, ZrIm
     if (painted > 0)
         set->buttons[i] = zr_image_create(session->render, (int)window->width, (int)window->height);
     if (set->buttons[i]) {
-        char name[ZGS_LOADED_PATH_BYTES + 8];
+        static const char *const kSuffixes[4] = {"", "#xbox", "#swap", "#xbox-swap"};
+        char name[ZGS_LOADED_PATH_BYTES + 16];
         char description[96];
         ZrTwinImage image;
 
-        snprintf(name, sizeof(name), "%s#xbox", set->path);
+        snprintf(name, sizeof(name), "%s%s", set->path, kSuffixes[mode & 3]);
         snprintf(description, sizeof(description), "width %u format 0x%02X x %u y %u palette 0x%X",
                  window->buffer_width, window->pixel_format, window->x, window->y, window->palette_block);
         image.path = name;

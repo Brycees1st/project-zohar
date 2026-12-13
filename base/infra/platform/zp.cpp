@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -64,6 +65,7 @@ struct State {
     bool redrawing = false;
     SDL_Cursor *cursors[3] = {};
     int cursor = ZP_CURSOR_DEFAULT;
+    std::map<SDL_JoystickID, int> pad_player_index;
 };
 
 State g;
@@ -181,6 +183,96 @@ int copy_path(const std::string &path, char *out, size_t size) {
     return Z_OK;
 }
 
+/* Parses a trailing Steam virtual gamepad slot number (e.g. "Microsoft X-Box 360 pad 0" -> 0),
+ * or -1 when the name does not end in a space followed by a slot 0..15. */
+int parse_trailing_slot(const char *name) {
+    if (!name || !name[0])
+        return -1;
+    size_t len = std::strlen(name);
+    while (len > 0 && (name[len - 1] == ' ' || name[len - 1] == '\n' || name[len - 1] == '\r'))
+        len--;
+    const size_t end = len;
+    while (len > 0 && name[len - 1] >= '0' && name[len - 1] <= '9')
+        len--;
+    if (len == end || len == 0 || name[len - 1] != ' ')
+        return -1;
+    int slot = 0;
+    for (size_t i = len; i < end; i++) {
+        slot = slot * 10 + (name[i] - '0');
+        if (slot > 15)
+            return -1;
+    }
+    return slot;
+}
+
+#if defined(__linux__)
+/* On Linux/SteamOS, Steam Input creates uinput virtual gamepads (VID 28de, PID 11ff) named
+ * "Microsoft X-Box 360 pad <slot>". Read the slot from sysfs even if SDL renamed the device via
+ * SteamVirtualGamepadInfo or opened higher evdev numbers first. */
+int linux_steam_virtual_slot(SDL_JoystickID id) {
+    const char *path = SDL_GetGamepadPathForID(id);
+    if (!path)
+        path = SDL_GetJoystickPathForID(id);
+    static const char kPrefix[] = "/dev/input/event";
+    if (!path || std::strncmp(path, kPrefix, sizeof(kPrefix) - 1) != 0)
+        return -1;
+    const char *node = path + sizeof("/dev/input/") - 1;
+    const char *digits = path + sizeof(kPrefix) - 1;
+    if (!*digits)
+        return -1;
+    for (const char *p = digits; *p; p++) {
+        if (*p < '0' || *p > '9')
+            return -1;
+    }
+    auto read_line = [](const std::string &file, std::string &out) {
+        std::FILE *f = std::fopen(file.c_str(), "r");
+        if (!f)
+            return false;
+        char buf[256] = {};
+        const bool ok = std::fgets(buf, sizeof(buf), f) != nullptr;
+        std::fclose(f);
+        if (!ok)
+            return false;
+        out = buf;
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' '))
+            out.pop_back();
+        return true;
+    };
+    const std::string base = std::string("/sys/class/input/") + node + "/device/";
+    std::string vendor, product, name;
+    if (!read_line(base + "id/vendor", vendor) || !read_line(base + "id/product", product))
+        return -1;
+    if (SDL_strcasecmp(vendor.c_str(), "28de") != 0 || SDL_strcasecmp(product.c_str(), "11ff") != 0)
+        return -1;
+    if (!read_line(base + "name", name))
+        return -1;
+    return parse_trailing_slot(name.c_str());
+}
+#endif
+
+/* Determines a gamepad's platform player index before SDL_OpenGamepad can assign an arbitrary
+ * open-order index. Prefers the Steam Input virtual pad slot when present, then SDL's driver
+ * player index. Returns -1 when unknown. */
+int detect_gamepad_player_index(SDL_JoystickID id) {
+    if (!g.started)
+        return -1;
+    if (SDL_GetGamepadVendorForID(id) == 0x28de && SDL_GetGamepadProductForID(id) == 0x11ff) {
+        const char *name = SDL_GetGamepadNameForID(id);
+        if (!name)
+            name = SDL_GetJoystickNameForID(id);
+        const int slot = parse_trailing_slot(name);
+        if (slot >= 0)
+            return slot;
+    }
+#if defined(__linux__)
+    const int linux_slot = linux_steam_virtual_slot(id);
+    if (linux_slot >= 0)
+        return linux_slot;
+#endif
+    const int sdl_index = SDL_GetGamepadPlayerIndexForID(id);
+    return sdl_index >= 0 ? sdl_index : -1;
+}
+
 } // namespace
 
 int zp_init(const char *app_name) {
@@ -221,6 +313,7 @@ void zp_shutdown(void) {
         }
     }
     g.cursor = ZP_CURSOR_DEFAULT;
+    g.pad_player_index.clear();
     SDL_Quit();
     g.started = false;
 }
@@ -712,16 +805,21 @@ int zp_poll_event(ZpEvent *out) {
             out->x = e.wheel.x;
             out->y = e.wheel.y;
             return 1;
-        case SDL_EVENT_GAMEPAD_ADDED:
+        case SDL_EVENT_GAMEPAD_ADDED: {
+            const int player_index = detect_gamepad_player_index(e.gdevice.which);
+            g.pad_player_index[e.gdevice.which] = player_index;
             /* A gamepad sends button and axis events only while it is open. */
             if (!SDL_OpenGamepad(e.gdevice.which))
                 zlog_write(log_channel(), ZLOG_WARN, "gamepad %d could not be opened: %s",
                            static_cast<int>(e.gdevice.which), SDL_GetError());
             out->type = ZP_EVENT_GAMEPAD_ADDED;
             out->a = static_cast<int>(e.gdevice.which);
+            out->b = player_index >= 0 ? player_index + 1 : 0;
             zp_gamepad_model(out->a, out->text, sizeof(out->text));
             return 1;
+        }
         case SDL_EVENT_GAMEPAD_REMOVED:
+            g.pad_player_index.erase(e.gdevice.which);
             if (SDL_Gamepad *pad = SDL_GetGamepadFromID(e.gdevice.which))
                 SDL_CloseGamepad(pad);
             out->type = ZP_EVENT_GAMEPAD_REMOVED;
@@ -797,6 +895,14 @@ int zp_gamepad_family(int device) {
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return ZP_GAMEPAD_NINTENDO;
     default: return ZP_GAMEPAD_GENERIC;
     }
+}
+
+int zp_gamepad_player_index(int device) {
+    const SDL_JoystickID id = static_cast<SDL_JoystickID>(device);
+    auto it = g.pad_player_index.find(id);
+    if (it != g.pad_player_index.end())
+        return it->second;
+    return detect_gamepad_player_index(id);
 }
 
 void zp_gamepad_set_background_events(bool allow) {

@@ -140,6 +140,8 @@ The game sees the console's pad. A gamepad drives it by the position of its butt
 
 Every binding can be changed in the launcher's settings or on the settings page in a game. A layout is a named control profile, which can be chosen for all games or for one game, and each gamepad model can have settings of its own inside it. [Running the program](running.md#input-and-remapping) explains the profiles.
 
+When more than one gamepad is connected (such as a docked Steam Deck with an external controller), the program follows the system or Steam controller order to assign Pad 1 and Pad 2 automatically; if Pad 1's gamepad disconnects, pressing a button on another connected gamepad claims Pad 1. You can also pin a specific gamepad model to a pad in Settings.
+
 A few keys belong to the program, not to the game. They can be changed under Program controls in the same places:
 
 | Key | What it does |

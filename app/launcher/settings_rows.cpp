@@ -318,6 +318,9 @@ void add_controls(SettingsRows *s, std::vector<SettingsRow> *rows) {
         rows->push_back(option_row(symbols));
         rows->back().name = "input.button_symbols"; /* the option has no label of its own */
     }
+    for (const char *key : {"input.swap_confirm", "input.launcher_swap_confirm", "input.background_gamepad"})
+        if (ZcfgOption *option = zcfg_find(s->registry, key))
+            rows->push_back(option_row(option));
     rows->push_back(named_row(SETTINGS_ROW_LINK, "launcher.options.more_controls"));
     rows->back().page = SETTINGS_PAGE_CONTROLS;
 }

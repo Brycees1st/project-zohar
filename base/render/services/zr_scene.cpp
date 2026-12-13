@@ -2387,9 +2387,11 @@ void stage_facing_drop(const StageInput &in, uint32_t count, uint8_t *skip) {
 /* Marks in skip the triangles with a vertex that stage_positions kept beyond the original's clip
  * volume (beyond bit 0) unless:
  *   (a) the triangle lies flat in the world (world normal within 45 degrees of vertical), except
- *       when it has a vertex behind the camera (w <= 0, beyond bit 4) and lies wholly above the
- *       camera's world Y (so overhead prop/ceiling faces crossing w = 0 are dropped while ground
- *       below the camera and positive-w overhead panels stay kept), OR
+ *       when it has a vertex behind the camera (w <= 0, beyond bit 4) and either faces downward
+ *       in the world (strip-parity outward world Y < 0, e.g. a ceiling viewed from above as in
+ *       Episode I's ev1071 MC_VOK02 ten002) or lies wholly above the camera's world Y (so
+ *       overhead/ceiling faces crossing w = 0 are dropped while upward-facing ground below the
+ *       camera and positive-w panels stay kept), OR
  *   (b) all 3 vertices lie strictly on one side (all clip.x < 0 or all clip.x > 0, beyond bits 2/3)
  *       and either all 3 vertices are only horizontally outside the clip volume (beyond bit 1) or
  *       its camera-space geometric normal faces sideways (n_cam.x^2 > n_cam.z^2). */
@@ -2422,7 +2424,10 @@ void stage_ground_guard(const StageInput &in, uint32_t count, const uint16_t *be
             const float wy1 = ((p1[0] * w[1] + p1[1] * w[4]) + p1[2] * w[7]) + w[10];
             const float wy2 = ((p2[0] * w[1] + p2[1] * w[4]) + p2[2] * w[7]) + w[10];
             const float cam_y = in.view->camera.position[1];
-            if (!(wy0 > cam_y && wy1 > cam_y && wy2 > cam_y))
+            const bool above = wy0 > cam_y && wy1 > cam_y && wy2 > cam_y;
+            const bool downward = (i & 1u) ? (world[1] > 0.0f) : (world[1] < 0.0f);
+            const bool below_ceiling = downward && wy0 <= cam_y && wy1 <= cam_y && wy2 <= cam_y;
+            if (!above && !below_ceiling)
                 continue;
         }
         if (all & (4u | 8u)) {

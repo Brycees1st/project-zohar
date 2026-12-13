@@ -40,7 +40,8 @@ void za_dev_set_speed_scale(double scale);
 double za_dev_speed_scale(void);
 /* Effective playback rate applied to system outputs (rate * speed_scale, clamped). */
 double za_dev_effective_rate(void);
-/* Nanoseconds of sound rendered into the first active real-time output so far, or 0 when none is
+/* Nanoseconds of sound rendered into the first active real-time output so far (smoothly
+ * interpolated between output callbacks by the effective playback rate), or 0 when none is
  * open (for example in stepped mode or unit tests). */
 uint64_t za_dev_rendered_ns(void);
 /* Pauses every system output, and those opened later, or lets them play again. A paused output

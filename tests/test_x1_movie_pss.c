@@ -979,6 +979,256 @@ static void synthetic_pss_cross_boundary_check(const char *work_dir) {
     printf("synthetic cross-16KiB PSS check: %d pictures, %d audio bytes verified\n", pic_count, audio_total);
 }
 
+static void put_pts(unsigned char *p, int64_t pts) {
+    p[0] = (unsigned char)(0x21 | (((pts >> 30) & 7) << 1));
+    p[1] = (unsigned char)((pts >> 22) & 0xff);
+    p[2] = (unsigned char)(0x01 | (((pts >> 15) & 0x7f) << 1));
+    p[3] = (unsigned char)((pts >> 7) & 0xff);
+    p[4] = (unsigned char)(0x01 | ((pts & 0x7f) << 1));
+}
+
+/* Builds a synthetic PSS movie with realistic 4059/4073-byte non-16-byte-aligned ADPCM audio PES
+ * packets, corrupts one audio packet with zeros and decoy start codes (0xB9 program end, giant
+ * 0xE0/0xBD packets), and verifies that PackReader resyncs cleanly and AudioReader restores exact
+ * 16-byte ADPCM block alignment and 2048-byte stereo interleave phase (with PTS) or 16-byte ADPCM
+ * block alignment (without PTS). */
+static void synthetic_pss_damaged_sector_recovery_check(const char *work_dir) {
+    static const unsigned char m2v_one_frame[60] = {
+        0x00, 0x00, 0x01, 0xb3, 0x01, 0x00, 0x10, 0x14, 0xff, 0xff, 0xe0, 0x18, 0x00, 0x00, 0x01, 0xb5,
+        0x14, 0x8a, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0xb8, 0x00, 0x08, 0x00, 0x40, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x0f, 0xff, 0xf8, 0x00, 0x00, 0x01, 0xb5, 0x8f, 0xff, 0xf3, 0x41, 0x80, 0x00,
+        0x00, 0x01, 0x01, 0x13, 0xf9, 0x45, 0x29, 0x4b, 0xf7, 0x0b, 0xcd, 0x80,
+    };
+    static const unsigned char pack_header[14] = {
+        0x00, 0x00, 0x01, 0xba, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01, 0x01, 0x89, 0xc3, 0xf8,
+    };
+    static const unsigned char audio_tag[4] = {0xff, 0xa1, 0x00, 0x00};
+    static const int body_sizes[7] = {4033, 4073, 4059, 4073, 4073, 4059, 206};
+    const int audio_total = 24576;
+    const int damaged_index = 2;
+    const int damaged_start = 4033 + 4073; /* 8106 (mod 16 == 10) */
+    const int damaged_bytes = 4059;        /* mod 16 == 11, mod 2048 == 2011 */
+    const int after_damaged = damaged_start + damaged_bytes; /* 12165 (mod 16 == 5) */
+    const int64_t first_pts = 7148;
+    unsigned char *expected_audio;
+    unsigned char *got_audio;
+    unsigned char *pss;
+    int scenario;
+
+    expected_audio = malloc((size_t)audio_total);
+    got_audio = malloc((size_t)audio_total);
+    pss = malloc(65536);
+    CHECK(expected_audio != 0 && got_audio != 0 && pss != 0);
+    if (!expected_audio || !got_audio || !pss) {
+        free(expected_audio);
+        free(got_audio);
+        free(pss);
+        return;
+    }
+
+    /* Synthesize valid stereo interleaved PS2 ADPCM (1024-byte L/R chunks, 16-byte blocks with
+     * filter 0..4, shift 0..12, flags 0, non-zero high-entropy nibbles so every wrong phase fails). */
+    {
+        int blk;
+
+        for (blk = 0; blk < audio_total / 16; blk++) {
+            unsigned char *dst = expected_audio + blk * 16;
+            int side = (blk / 64) & 1;
+            int filter = (blk + side) % 5;
+            int shift = 2 + ((blk * 3 + side * 5) % 9);
+            int j;
+
+            dst[0] = (unsigned char)((filter << 4) | shift);
+            dst[1] = 0x00;
+            for (j = 2; j < 16; j++)
+                dst[j] = (unsigned char)(0x88 ^ ((blk * 29 + j * 53 + side * 17) & 0xff));
+        }
+    }
+
+    for (scenario = 0; scenario < 2; scenario++) {
+        int with_pts = (scenario == 0);
+        size_t pos = 0;
+        size_t damaged_file_start = 0, damaged_file_end = 0;
+        int audio_off = 0;
+        int raw_accum = 0;
+        int pkt;
+        char path[1024];
+        const char *key = with_pts ? "synthetic_damaged_pts.pss" : "synthetic_damaged_nopts.pss";
+        const char *path_ptr = path;
+        FILE *out;
+        ZfsSystem *tmp_fs;
+        ZfsFile *file;
+        ZvOpenParams params = {ZV_KIND_PSS, 0};
+        ZvPss *movie;
+        ZvPicture picture;
+        int pic_count = 0;
+        int64_t total_got = 0;
+        int64_t read_pos = -1;
+        int b;
+
+        for (pkt = 0; pkt < 7; pkt++) {
+            int body_len = body_sizes[pkt];
+            int has_header = (pkt == 0);
+            int raw_len = body_len + (has_header ? 40 : 0);
+            int emit_pts = has_header || with_pts;
+            int opt_len = emit_pts ? 5 : 0;
+            size_t pkt_start;
+
+            /* Start each packet group with a pack header and a video frame. */
+            memcpy(pss + pos, pack_header, sizeof(pack_header));
+            pos += sizeof(pack_header);
+
+            pss[pos + 0] = 0x00;
+            pss[pos + 1] = 0x00;
+            pss[pos + 2] = 0x01;
+            pss[pos + 3] = 0xe0;
+            put_be16(pss + pos + 4, (unsigned int)(3 + sizeof(m2v_one_frame)));
+            pss[pos + 6] = 0x80;
+            pss[pos + 7] = 0x00;
+            pss[pos + 8] = 0x00;
+            pos += 9;
+            memcpy(pss + pos, m2v_one_frame, sizeof(m2v_one_frame));
+            pos += sizeof(m2v_one_frame);
+
+            /* Audio PES packet (0xBD). */
+            pkt_start = pos;
+            pss[pos + 0] = 0x00;
+            pss[pos + 1] = 0x00;
+            pss[pos + 2] = 0x01;
+            pss[pos + 3] = 0xbd;
+            put_be16(pss + pos + 4, (unsigned int)(3 + opt_len + 4 + raw_len));
+            pss[pos + 6] = 0x83;
+            pss[pos + 7] = emit_pts ? 0x80 : 0x00;
+            pss[pos + 8] = (unsigned char)opt_len;
+            pos += 9;
+            if (emit_pts) {
+                int64_t pts = first_pts + (int64_t)((double)raw_accum * 90000.0 * 28.0 / (32.0 * 48000.0) + 0.5);
+                put_pts(pss + pos, pts);
+                pos += 5;
+            }
+            memcpy(pss + pos, audio_tag, 4);
+            pos += 4;
+            if (has_header) {
+                memcpy(pss + pos, "SShd", 4);
+                put_le32(pss + pos + 4, 24);
+                put_le32(pss + pos + 8, ZV_PSS_AUDIO_FORMAT_ADPCM);
+                put_le32(pss + pos + 12, 48000);
+                put_le32(pss + pos + 16, 2);
+                put_le32(pss + pos + 20, X1_MOVIE_SOUND_INTERLEAVE);
+                put_le32(pss + pos + 24, 0xffffffffu);
+                put_le32(pss + pos + 28, 0xffffffffu);
+                memcpy(pss + pos + 32, "SSbd", 4);
+                put_le32(pss + pos + 36, (uint32_t)audio_total);
+                pos += 40;
+            }
+            memcpy(pss + pos, expected_audio + audio_off, (size_t)body_len);
+            pos += (size_t)body_len;
+            if (pkt == damaged_index) {
+                damaged_file_start = pkt_start;
+                damaged_file_end = pos;
+            }
+            audio_off += body_len;
+            raw_accum += raw_len;
+        }
+        CHECK(audio_off == audio_total);
+
+        /* Program end code (0xB9). */
+        pss[pos + 0] = 0x00;
+        pss[pos + 1] = 0x00;
+        pss[pos + 2] = 0x01;
+        pss[pos + 3] = 0xb9;
+        pos += 4;
+
+        /* Corrupt audio packet #2 (4059 bytes) with zeros plus decoy start codes that would trap
+         * an unvalidated resync (fake 0xB9 program end and fake giant 0xE0/0xBD packets). */
+        memset(pss + damaged_file_start, 0, damaged_file_end - damaged_file_start);
+        pss[damaged_file_start + 100] = 0x00;
+        pss[damaged_file_start + 101] = 0x00;
+        pss[damaged_file_start + 102] = 0x01;
+        pss[damaged_file_start + 103] = 0xb9;
+        pss[damaged_file_start + 200] = 0x00;
+        pss[damaged_file_start + 201] = 0x00;
+        pss[damaged_file_start + 202] = 0x01;
+        pss[damaged_file_start + 203] = 0xe0;
+        pss[damaged_file_start + 204] = 0x7f;
+        pss[damaged_file_start + 205] = 0xff;
+        pss[damaged_file_start + 206] = 0x80;
+        pss[damaged_file_start + 300] = 0x00;
+        pss[damaged_file_start + 301] = 0x00;
+        pss[damaged_file_start + 302] = 0x01;
+        pss[damaged_file_start + 303] = 0xbd;
+        pss[damaged_file_start + 304] = 0x40;
+        pss[damaged_file_start + 305] = 0x00;
+        pss[damaged_file_start + 306] = 0x80;
+
+        snprintf(path, sizeof(path), "%s/%s", work_dir, key);
+        out = fopen(path, "wb");
+        CHECK(out != 0);
+        if (out) {
+            CHECK(fwrite(pss, 1, pos, out) == pos);
+            fclose(out);
+        }
+
+        tmp_fs = zfs_create(1);
+        CHECK(tmp_fs != 0);
+        if (tmp_fs && zfs_mount_files(tmp_fs, &key, &path_ptr, 1, 0) == Z_OK) {
+            file = zfs_open(tmp_fs, key);
+            CHECK(file != 0);
+            if (file) {
+                movie = zv_pss_open(file, &params);
+                CHECK(movie != 0);
+                if (movie) {
+                    total_got = zv_pss_audio_total(movie);
+                    memset(got_audio, 0xaa, (size_t)audio_total);
+                    if (with_pts) {
+                        CHECK(total_got == audio_total);
+                        CHECK(zv_pss_read_audio(movie, got_audio, audio_total, &read_pos) == audio_total);
+                        CHECK(read_pos == 0);
+                        /* Pre-gap bytes match bit-for-bit. */
+                        CHECK(memcmp(got_audio, expected_audio, (size_t)damaged_start) == 0);
+                        /* Gap carries clean silent ADPCM headers on every 16-byte block boundary. */
+                        for (b = (damaged_start + 15) & ~15; b < after_damaged; b += 16)
+                            CHECK(got_audio[b] == 0x0c && (b + 1 >= after_damaged || got_audio[b + 1] == 0x00));
+                        /* Post-gap bytes match bit-for-bit at their exact original byte offsets. */
+                        CHECK(memcmp(got_audio + after_damaged, expected_audio + after_damaged,
+                                     (size_t)(audio_total - after_damaged)) == 0);
+                    } else {
+                        /* Without PTS, phase detection restores 16-byte ADPCM alignment by padding
+                         * 11 silent bytes after 8106 (so packet #3's first full block at +11 lands
+                         * at 8128, an exact multiple of 16). */
+                        const int expected_pad = 11;
+                        const int expected_total = audio_total - damaged_bytes + expected_pad;
+                        const int first_full_in_pkt3 = (16 - (after_damaged & 15)) & 15; /* 11 */
+                        const int got_aligned = damaged_start + expected_pad + first_full_in_pkt3;
+                        const int exp_aligned = after_damaged + first_full_in_pkt3;
+
+                        CHECK(total_got == expected_total);
+                        CHECK(zv_pss_read_audio(movie, got_audio, expected_total, &read_pos) == expected_total);
+                        CHECK(read_pos == 0);
+                        CHECK((got_aligned & 15) == 0 && (exp_aligned & 15) == 0);
+                        CHECK(memcmp(got_audio, expected_audio, (size_t)damaged_start) == 0);
+                        CHECK(memcmp(got_audio + got_aligned, expected_audio + exp_aligned,
+                                     (size_t)(audio_total - exp_aligned)) == 0);
+                    }
+                    while (zv_pss_next_picture(movie, &picture) == 1)
+                        pic_count++;
+                    CHECK(pic_count == 7);
+                    zv_pss_close(movie);
+                }
+            }
+        }
+        if (tmp_fs)
+            zfs_destroy(tmp_fs);
+        remove(path);
+        printf("synthetic damaged-sector PSS check (%s): %d pictures, %lld audio bytes recovered\n",
+               with_pts ? "with PTS" : "without PTS", pic_count, (long long)total_got);
+    }
+
+    free(expected_audio);
+    free(got_audio);
+    free(pss);
+}
+
 /* ---- SSD VAG stream ADPCM flag sanitization and stale fade-ramp check ---- */
 
 /* Verifies that stray ADPCM block flag bytes (0x01 END / 0x04 LOOP_START) in interior blocks
@@ -1107,6 +1357,7 @@ int main(int argc, char **argv) {
         return 77;
     }
     synthetic_pss_cross_boundary_check(work_dir);
+    synthetic_pss_damaged_sector_recovery_check(work_dir);
     if (failures != 0)
         return 1;
     if (!file_exists(MAIN_PACK) || !file_exists(RENDER_PACK)) {

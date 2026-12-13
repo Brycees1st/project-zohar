@@ -377,7 +377,7 @@ void test_closed_loop_audio_sync() {
 
     /* Case 2: Releasing fast-forward mid-cutscene restores normal speed and converges cleanly. */
     speed_fast_forward_command(0);
-    for (int i = 0; i < 15; i++) {
+    for (int i = 0; i < 30; i++) {
         zrt_clock_wait_frame(2, nullptr);
         speed_control_turn();
     }
@@ -386,6 +386,43 @@ void test_closed_loop_audio_sync() {
                                   1e6;
     std::printf("after releasing fast-forward: drift=%.1f ms, scale=%.2f\n", final_drift_ms, za_dev_speed_scale());
     ZTEST_CHECK(std::fabs(final_drift_ms) < 80.0);
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+
+    /* Case 3: Repeated normal <-> FFW toggling mid-cutscene (60 FPS half-frame cadence) keeps
+     * a single continuous anchor and avoids cumulative A/V desync or severe rate warping. */
+    zcfg_set_from_text(o.factor, "3");
+    g_cutscene = false;
+    speed_control_turn();
+    g_cutscene = true;
+    speed_control_turn();
+    zrt_clock_wait_frame(2, nullptr);
+    const uint64_t toggle_logic_start = zrt_clock_logic_ns();
+    const uint64_t toggle_audio_start = za_dev_rendered_ns();
+    for (int cycle = 0; cycle < 4; cycle++) {
+        speed_fast_forward_command(1);
+        speed_control_turn();
+        for (int f = 0; f < 12; f++) {
+            zrt_clock_wait_span(2, 1, 2, (f & 1) == 0, nullptr);
+            speed_control_turn();
+            ZTEST_CHECK(za_dev_speed_scale() >= 0.5);
+        }
+        speed_fast_forward_command(0);
+        speed_control_turn();
+        for (int f = 0; f < 10; f++) {
+            zrt_clock_wait_span(2, 1, 2, (f & 1) == 0, nullptr);
+            speed_control_turn();
+        }
+    }
+    /* Settle briefly at 1x so residual convergence completes. */
+    for (int f = 0; f < 30; f++) {
+        zrt_clock_wait_span(2, 1, 2, (f & 1) == 0, nullptr);
+        speed_control_turn();
+    }
+    const double toggle_drift_ms = (static_cast<double>(zrt_clock_logic_ns() - toggle_logic_start) -
+                                    static_cast<double>(za_dev_rendered_ns() - toggle_audio_start)) /
+                                   1e6;
+    std::printf("after 4x 60fps FFW toggles: drift=%.1f ms, scale=%.2f\n", toggle_drift_ms, za_dev_speed_scale());
+    ZTEST_CHECK(std::fabs(toggle_drift_ms) < 55.0);
     ZTEST_CHECK(za_dev_speed_scale() == 1.0);
 
     speed_stop();

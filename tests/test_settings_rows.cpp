@@ -109,9 +109,10 @@ int main(int argc, char **argv) {
         const std::string key = zcfg_key(zcfg_at(r, i));
         /* The controls have rows of their own, the lists of mods are the Mods page's,
          * and the data folders are chosen in each game's setup dialog. */
+        const bool input_shown = key == "input.button_symbols" || key == "input.swap_confirm" ||
+                                 key == "input.launcher_swap_confirm" || key == "input.background_gamepad";
         const bool elsewhere =
-            (starts(key, "input.") && key != "input.button_symbols") || starts(key, "files.mods.") ||
-            starts(key, "files.data.");
+            (starts(key, "input.") && !input_shown) || starts(key, "files.mods.") || starts(key, "files.data.");
         if (elsewhere || !zsettings_listed(zcfg_at(r, i)))
             continue;
         if (seen[key] != 1) {
@@ -328,6 +329,15 @@ int main(int argc, char **argv) {
     ZTEST_CHECK_EQ(input_turbo_frames(s.input), 3);
     row_of(&s, "input.button_symbols");
     ZTEST_CHECK_EQ(input_turbo_frames(s.input), 2);
+    for (const char *key : {"input.swap_confirm", "input.launcher_swap_confirm", "input.background_gamepad"}) {
+        const SettingsRow opt = row_of(&s, key);
+        ZTEST_CHECK(settings_row_enabled(&s, opt));
+        ZTEST_CHECK_STR(settings_row_value(&s, opt).c_str(), "Off");
+        settings_row_step(&s, opt, 1);
+        ZTEST_CHECK_STR(settings_row_value(&s, opt).c_str(), "On");
+        settings_row_reset(&s, opt);
+        ZTEST_CHECK_STR(settings_row_value(&s, opt).c_str(), "Off");
+    }
     /* The keys of a control: how each acts, and one of them taken away. */
     int actions = 0;
     sources.control = zi_actions(&actions)[0].control;

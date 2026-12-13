@@ -81,9 +81,14 @@ static void close_set(SetSlot *slot) {
 }
 
 static ZrTextureSet *select_set(SetSlot *slot, ZrContext *context, ZfsSystem *files) {
-    if (slot->textures && x3_symbols_xbox()) {
-        if (!slot->xbox_checked) {
-            slot->xbox_checked = 1;
+    const int mode = x3_symbols_xbox();
+    if (slot->textures && mode) {
+        if (slot->xbox_checked != mode) {
+            if (slot->xbox_textures) {
+                zr_texture_set_close(slot->xbox_textures);
+                slot->xbox_textures = 0;
+            }
+            slot->xbox_checked = mode;
             slot->xbox_textures = x3_symbols_model_set(context, files, slot->key);
         }
         if (slot->xbox_textures)
