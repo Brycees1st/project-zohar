@@ -1416,6 +1416,17 @@ if(TARGET zohar_x1_main AND ZOHAR_GAME_LINK_TESTS)
     add_test(NAME test_x1_detectors COMMAND test_x1_detectors)
 endif()
 
+# The field's movers between two logic frames (main/field_step.c): placements and what a script
+# carries on every logic frame, at several picture rates. The file is compiled into the test, which
+# stands in for the tables it reads, so the test needs neither the other game libraries nor the
+# options of the GNU linkers, and no game data: it is built wherever the game code is.
+if(TARGET zohar_x1_flags)
+    add_executable(test_x1_field_step test_x1_field_step.c ${PROJECT_SOURCE_DIR}/games/x1/src/main/field_step.c)
+    target_link_libraries(test_x1_field_step PRIVATE zohar_x1_flags zohar_base)
+    target_include_directories(test_x1_field_step PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME test_x1_field_step COMMAND test_x1_field_step)
+endif()
+
 # The render services on each graphics path of the machine.
 add_executable(test_zr test_zr.cpp)
 target_link_libraries(test_zr PRIVATE zohar_base zohar_warnings)
