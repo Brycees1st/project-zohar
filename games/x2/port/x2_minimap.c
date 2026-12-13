@@ -57,6 +57,8 @@ static void emit_minimap(ZgsMinimap *map, const void *user) {
 static void draw_minimap(void *user) {
     const UwamonoRecord *leader = user;
     const XenoActor *actor = leader->body.actor;
+    if (!actor)
+        return;
     const MapFixupEntry *floor = actor->collision.block;
     const int anchor = x2_frame_anchor();
 

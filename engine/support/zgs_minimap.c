@@ -107,7 +107,7 @@ void zgs_minimap_floor(ZgsMinimap *map, const Vector4 *a, const Vector4 *b, cons
 
 void zgs_minimap_draw(ZrFrame *frame, const Vector4 *leader, float heading, float world_scale, ZgsMinimapEmit emit,
                       const void *user) {
-    if (!frame)
+    if (!frame || !leader || !emit || !(world_scale > 0.0f) || !isfinite(world_scale))
         return;
     const uint32_t border = MAP_RGBA(115, 156, 169, 104);
     ZgsMinimap map = {
