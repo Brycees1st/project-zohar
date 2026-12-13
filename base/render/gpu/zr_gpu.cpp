@@ -7278,7 +7278,8 @@ ZrGpuShadowMap *shadow_map_make(ZrGpuDevice *d, int size, int layers, bool wide_
         map->tiles_array_views[k] = wgpuTextureCreateView(map->tiles[k], &view);
         map->spread_array_views[k] = wgpuTextureCreateView(map->spread[k], &view);
     }
-    /* The touched tiles, a layer at a multiple of every backend's storage offset alignment. */
+    /* The touched tiles, a layer at a multiple of every backend's storage offset alignment. The
+     * tiles' pass (cs_tiles of shadow_tiles.wgsl) finds the layers at the same stride. */
     const uint64_t touched_bytes = static_cast<uint64_t>(map->tile_side) * map->tile_side * 4;
     map->touched_stride = (touched_bytes + 255) / 256 * 256;
     map->touched = make_buffer(d, map->touched_stride * static_cast<uint64_t>(layers),
