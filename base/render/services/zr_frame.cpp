@@ -3431,9 +3431,10 @@ ZrContext *zr_context_create(const ZrContextDesc *desc) {
     /* On Direct3D 12 the programs of the reflections are built ahead of the first reflective surface
      * (execute): their build took the same time in one session after another there. On the other
      * backends they are built when that surface comes, as before: a Vulkan driver that kept what
-     * it compiled built them in a hundredth of a second. ZOHAR_REFLECT_WARM=1 builds them ahead on
-     * every backend and =0 on none. */
-    c->reflect_ahead = std::strcmp(info.backend, "dx12") == 0;
+     * it compiled built them in a hundredth of a second. ZOHAR_GPU_WARM controls both the draw and
+     * reflection warm-ups by default; ZOHAR_REFLECT_WARM=1 builds the reflection programs ahead on
+     * every backend and =0 on none, overriding ZOHAR_GPU_WARM when set. */
+    c->reflect_ahead = zr_gpu_warm_up_pays(gpu);
     if (const char *warm = std::getenv("ZOHAR_REFLECT_WARM")) {
         if (std::strcmp(warm, "0") == 0 || std::strcmp(warm, "1") == 0)
             c->reflect_ahead = warm[0] == '1';
@@ -5542,6 +5543,8 @@ int zr_context_warm_draw_programs(ZrContext *c, bool reflections, bool glow, boo
     if (!base_color_read)
         wanted &= ~(1 << ZR_GPU_OUTPUT_BASE_COLOR);
     ZrGpuWarmDesc warm = {};
+    ZrGpuTexture *target = c->targets[c->current_target] ? c->targets[c->current_target] : c->targets[0];
+    warm.color_format = (!target || zr_gpu_texture_format(target) == ZR_GPU_FORMAT_RGBA16F) ? 1 : 0;
     /* Lit draws: those lit per pixel, and with the dynamic shadows the receivers of the shadows,
      * which are shaded per pixel under either lighting. */
     warm.lighting = c->lighting.load(std::memory_order_relaxed) == ZR_LIGHTING_PIXEL ||

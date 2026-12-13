@@ -336,6 +336,26 @@ static void context_warm_up_check(int preference) {
     ZTEST_CHECK(plain > 0);
     ZTEST_CHECK_EQ(zr_gpu_program_count(d) - before, plain);
     ZTEST_CHECK_EQ(zr_context_warm_draw_programs(c, true, true, nullptr, nullptr), 0);
+    /* The context warms colour pipelines in the game target's RGBA16F format, so matching RGBA16F
+     * states reuse those pipelines directly without building new ones. */
+    const int pipelines_after_plain = zr_gpu_pipeline_count(d);
+    ZrGpuPipelineDesc match = {};
+    match.color_format = 1;
+    match.color_mask = ZR_COLOR_MASK_RGB | ZR_COLOR_MASK_ALPHA;
+    match.has_depth = 1;
+    match.depth_test = ZR_DEPTH_GEQUAL;
+    match.depth_write = 1;
+    ZTEST_CHECK(zr_gpu_pipeline_get(d, &match) != nullptr);
+    ZrGpuPipelineDesc soft = match;
+    soft.depth_write = 0;
+    soft.blend_enable = 1;
+    soft.blend_a = ZR_SEL_CS;
+    soft.blend_b = ZR_SEL_CD;
+    soft.blend_c = ZR_SEL_AS;
+    soft.blend_d = ZR_SEL_CD;
+    soft.soft_particle = 1;
+    ZTEST_CHECK(zr_gpu_pipeline_get(d, &soft) != nullptr);
+    ZTEST_CHECK_EQ(zr_gpu_pipeline_count(d), pipelines_after_plain);
     /* The context builds the programs in the float mode of game code, which only the pictures of
      * a stepped run show. Checked here: the callback runs, and the call ends, under the rounding
      * mode of the caller. */

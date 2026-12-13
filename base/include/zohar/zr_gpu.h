@@ -722,9 +722,11 @@ int zr_gpu_pipeline_count(ZrGpuDevice *d);
 int zr_gpu_program_count(ZrGpuDevice *d);
 
 /* The draws a session can give, for zr_gpu_warm_draw_programs: whether some are lit per pixel,
- * have a second layer, are dithered, read the ambient occlusion or are soft particles, and the
- * sets of extra outputs (bit k: kind k) of the passes that draw the scene: a frame's pass has one
- * of them, which the frame's content chooses. A set the device cannot draw is left out. */
+ * have a second layer, are dithered, read the ambient occlusion or are soft particles, the colour
+ * format of the colour pipelines (0 for ZR_GPU_FORMAT_RGBA8, 1 for ZR_GPU_FORMAT_RGBA16F, matching
+ * ZrGpuPipelineDesc.color_format), and the sets of extra outputs (bit k: kind k) of the passes
+ * that draw the scene: a frame's pass has one of them, which the frame's content chooses. A set
+ * the device cannot draw is left out. */
 #define ZR_GPU_WARM_OUTPUT_SETS 4
 typedef struct ZrGpuWarmDesc {
     uint8_t lighting;
@@ -732,6 +734,7 @@ typedef struct ZrGpuWarmDesc {
     uint8_t dither;
     uint8_t occlude;
     uint8_t soft_particle;
+    uint8_t color_format;
     uint8_t output_set_count;
     uint8_t output_sets[ZR_GPU_WARM_OUTPUT_SETS];
 } ZrGpuWarmDesc;

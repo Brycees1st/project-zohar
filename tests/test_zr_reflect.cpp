@@ -689,7 +689,7 @@ int scene_frame_builds(ZrContext *c, bool reflective) {
     return zr_gpu_image_program_count(zr_context_gpu(c)) - before;
 }
 
-/* A context that builds the programs of the reflections ahead (Direct3D 12, or
+/* A context that builds the programs of the reflections ahead (Direct3D 12, ZOHAR_GPU_WARM=1, or
  * ZOHAR_REFLECT_WARM=1) builds them in the first frame that asks for the reflections, before any
  * reflective surface is drawn, and nothing in the frames after it; with the option off, or in a
  * frame that does not ask, it builds nothing. It builds the form of the last pass for the occlusion
@@ -697,25 +697,36 @@ int scene_frame_builds(ZrContext *c, bool reflective) {
  * first frame that draws a reflective surface then builds nothing: what was built ahead is what
  * its passes ask for. When the occlusion or the shadows change after that, the next frame builds
  * what is missing for them and only that, and a change back builds nothing. A context that does
- * not build ahead (the other backends, or ZOHAR_REFLECT_WARM=0) builds nothing until a surface
+ * not build ahead (the other backends, ZOHAR_GPU_WARM=0, or ZOHAR_REFLECT_WARM=0, with
+ * ZOHAR_REFLECT_WARM taking precedence over ZOHAR_GPU_WARM) builds nothing until a surface
  * reflects, and builds the programs in that frame. */
 void test_frame_builds_ahead() {
-    const char *set = std::getenv("ZOHAR_REFLECT_WARM");
-    const bool was_set = set != nullptr;
-    const std::string was = set ? set : "";
-    /* The variable unset (the backend decides), 1 (ahead on every backend) and 0 (on none), and
-     * for 1 also a session that starts with the occlusion on and one that starts with dynamic
+    const char *set_reflect = std::getenv("ZOHAR_REFLECT_WARM");
+    const bool reflect_was_set = set_reflect != nullptr;
+    const std::string reflect_was = set_reflect ? set_reflect : "";
+    const char *set_gpu = std::getenv("ZOHAR_GPU_WARM");
+    const bool gpu_was_set = set_gpu != nullptr;
+    const std::string gpu_was = set_gpu ? set_gpu : "";
+    /* Both unset (the backend decides), ZOHAR_GPU_WARM=1/0, ZOHAR_REFLECT_WARM overriding
+     * ZOHAR_GPU_WARM in both directions, and reflection warm-up with occlusion on and with dynamic
      * shadows. */
     const struct {
-        const char *warm;
+        const char *gpu_warm;
+        const char *reflect_warm;
         int occlusion, shadows;
-    } cases[5] = {{nullptr, 0, 0}, {"1", 0, 0}, {"1", 1, 0}, {"1", 0, 1}, {"0", 0, 0}};
+    } cases[7] = {{nullptr, nullptr, 0, 0}, {"1", nullptr, 0, 0}, {"0", nullptr, 0, 0},
+                  {"0", "1", 0, 0},         {"1", "0", 0, 0},     {nullptr, "1", 1, 0},
+                  {nullptr, "1", 0, 1}};
     /* What a context that builds ahead built without the copy, once one did: a context that does
      * not must build as many in its first reflective frame. */
     int without_copy = 0;
     for (const auto &k : cases) {
-        if (k.warm)
-            ztest_setenv("ZOHAR_REFLECT_WARM", k.warm);
+        if (k.gpu_warm)
+            ztest_setenv("ZOHAR_GPU_WARM", k.gpu_warm);
+        else
+            ztest_unsetenv("ZOHAR_GPU_WARM");
+        if (k.reflect_warm)
+            ztest_setenv("ZOHAR_REFLECT_WARM", k.reflect_warm);
         else
             ztest_unsetenv("ZOHAR_REFLECT_WARM");
         ZrContextDesc desc = {};
@@ -726,7 +737,9 @@ void test_frame_builds_ahead() {
         ZrGpuDevice *gpu = zr_context_gpu(c);
         ZrGpuInfo info = {};
         zr_gpu_get_info(gpu, &info);
-        const bool ahead = k.warm ? k.warm[0] == '1' : std::strcmp(info.backend, "dx12") == 0;
+        const bool ahead = k.reflect_warm ? k.reflect_warm[0] == '1'
+                                          : k.gpu_warm ? k.gpu_warm[0] == '1'
+                                                       : std::strcmp(info.backend, "dx12") == 0;
         const uint64_t errors_before = zr_gpu_error_count(gpu);
         const bool occlusion_possible = (zr_context_outputs_ask(c, 0) & (1 << ZR_GPU_OUTPUT_BASE_COLOR)) != 0;
         ZrPictureOptions options = {};
@@ -757,9 +770,10 @@ void test_frame_builds_ahead() {
          * last pass: without dynamic shadows one program, with them two. */
         const int first = frame_builds(c);
         const int last = missing();
-        std::printf("reflect: on %s with ZOHAR_REFLECT_WARM %s and %s shadows the first asking frame built %d "
-                    "programs\n",
-                    info.backend, k.warm ? k.warm : "unset", dynamic ? "dynamic" : "the original's", first);
+        std::printf("reflect: on %s with ZOHAR_GPU_WARM %s, ZOHAR_REFLECT_WARM %s and %s shadows the first asking "
+                    "frame built %d programs\n",
+                    info.backend, k.gpu_warm ? k.gpu_warm : "unset", k.reflect_warm ? k.reflect_warm : "unset",
+                    dynamic ? "dynamic" : "the original's", first);
         if (ahead)
             ZTEST_CHECK(first == 2 + last || first == 3 + last);
         else
@@ -810,10 +824,14 @@ void test_frame_builds_ahead() {
         ZTEST_CHECK_EQ(zr_gpu_error_count(gpu), errors_before);
         zr_context_destroy(c);
     }
-    if (was_set)
-        ztest_setenv("ZOHAR_REFLECT_WARM", was.c_str());
+    if (reflect_was_set)
+        ztest_setenv("ZOHAR_REFLECT_WARM", reflect_was.c_str());
     else
         ztest_unsetenv("ZOHAR_REFLECT_WARM");
+    if (gpu_was_set)
+        ztest_setenv("ZOHAR_GPU_WARM", gpu_was.c_str());
+    else
+        ztest_unsetenv("ZOHAR_GPU_WARM");
 }
 
 } // namespace

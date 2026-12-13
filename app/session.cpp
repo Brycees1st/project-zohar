@@ -47,6 +47,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <cstring>
 #include <map>
@@ -1599,12 +1600,18 @@ int app_run_session(const AppArgs &args) {
     s.display = display_start(display_options, s.window, s.render, game->discs[0].field_rate_millihertz,
                               game->fields_per_frame, args.step, s.log);
     /* The draw programs those settings can need, compiled now, beside the vertex stage's, instead of
-     * in the frame that first draws with one. Between two of them the window takes its events, so
-     * that it answers the system during the seconds this can take, and its close button ends the
-     * warm-up (the session's first turn then sees the request to quit). */
-    zr_context_warm_draw_programs(
-        s.render, (game->picture_additions & ZGAME_PICTURE_REFLECTIONS) != 0,
-        (game->picture_additions & ZGAME_PICTURE_GLOW) != 0, [](void *) { return !zp_quit_waiting(); }, nullptr);
+     * in the frame that first draws with one. Automated hidden or stepped runs skip the warm-up so
+     * short tests do not pay seconds of compilation up front, unless ZOHAR_GPU_WARM=1 asks for it.
+     * Between two of them the window takes its events, so that it answers the system during the
+     * seconds this can take, and its close button ends the warm-up (the session's first turn then
+     * sees the request to quit). */
+    const char *warm_env = std::getenv("ZOHAR_GPU_WARM");
+    const bool warm_forced = warm_env && std::strcmp(warm_env, "1") == 0;
+    if ((!args.hidden && !args.step) || warm_forced) {
+        zr_context_warm_draw_programs(
+            s.render, (game->picture_additions & ZGAME_PICTURE_REFLECTIONS) != 0,
+            (game->picture_additions & ZGAME_PICTURE_GLOW) != 0, [](void *) { return !zp_quit_waiting(); }, nullptr);
+    }
     if (!args.hidden && !args.step)
         s.pause_unfocused = display_options.pause_unfocused;
     s.background_gamepad_option = input_options.background_gamepad;

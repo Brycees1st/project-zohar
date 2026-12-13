@@ -4936,6 +4936,7 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
         }
     };
     ZrGpuPipelineDesc opaque = {};
+    opaque.color_format = desc->color_format ? 1 : 0;
     opaque.color_mask = ZR_COLOR_MASK_RGB | ZR_COLOR_MASK_ALPHA;
     opaque.has_depth = 1;
     opaque.depth_test = ZR_DEPTH_GEQUAL;
