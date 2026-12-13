@@ -1,5 +1,6 @@
 #include "zohar/za_dev.h"
 
+#include "za_stretch.h"
 #include "zohar/zlog.h"
 
 #include <SDL3/SDL.h>
@@ -23,6 +24,7 @@ struct ZaDevice {
     std::atomic<uint64_t> frames_given{0};
     std::atomic<uint64_t> prev_frames_given{0}; /* frames_given right before the latest feed() batch */
     std::atomic<uint64_t> last_feed_ns{0};      /* SDL_GetTicksNS() when feed() last updated frames_given */
+    std::atomic<double> batch_scale{1.0};       /* speed_scale used to time-stretch the latest feed() batch */
     /* Host-timer interpolation for za_dev_rendered_ns(), guarded by g_rate.mutex. */
     uint64_t interp_frames = 0;
     uint64_t interp_wall_ns = 0;
@@ -30,6 +32,9 @@ struct ZaDevice {
     uint64_t interp_last_ns = 0;
     std::atomic<float> volume{1.0f};
     std::vector<int16_t> buffer;
+    /* Pitch-preserving time-stretcher for speed_scale != 1.0, owned by the audio thread. */
+    ZaStretch stretcher;
+    double source_frac = 0.0;
     /* Stepped devices only. */
     uint64_t opened_at_ns = 0;  /* the program time when the device opened */
     uint64_t frames_due = 0;    /* the frames that the program time has called for so far */
@@ -55,6 +60,7 @@ struct Rate {
     std::mutex mutex;
     double ratio = 1.0;
     double speed_scale = 1.0;
+    std::atomic<double> speed_scale_atomic{1.0};
     bool paused = false; /* za_dev_pause_outputs */
     std::vector<ZaDevice *> devices;
 } g_rate;
@@ -90,11 +96,12 @@ uint64_t interp_rendered_ns(ZaDevice *d, uint64_t now_ns) {
         d->interp_last_ns = given_ns > 0 ? given_ns : 1;
         return d->interp_last_ns;
     }
+    const double batch_rate = std::clamp(g_rate.ratio * d->batch_scale.load(std::memory_order_relaxed), 0.25, 4.5);
     if (given != d->interp_frames) {
         d->interp_frames = given;
         const uint64_t feed_t = d->last_feed_ns.load(std::memory_order_relaxed);
         if (playing && feed_t != 0 && now_ns > feed_t && now_ns - feed_t <= 100000000ull)
-            d->interp_carried_ns = std::min(static_cast<double>(now_ns - feed_t) * effective_rate(), batch_ns);
+            d->interp_carried_ns = std::min(static_cast<double>(now_ns - feed_t) * batch_rate, batch_ns);
         else
             d->interp_carried_ns = 0.0;
         d->interp_wall_ns = now_ns;
@@ -103,7 +110,7 @@ uint64_t interp_rendered_ns(ZaDevice *d, uint64_t now_ns) {
             const uint64_t step = now_ns - d->interp_wall_ns;
             if (step <= 100000000ull)
                 d->interp_carried_ns =
-                    std::min(d->interp_carried_ns + static_cast<double>(step) * effective_rate(), batch_ns);
+                    std::min(d->interp_carried_ns + static_cast<double>(step) * batch_rate, batch_ns);
         }
         d->interp_wall_ns = now_ns;
     }
@@ -176,7 +183,12 @@ void apply_volume(ZaDevice *d, int frames) {
     }
 }
 
-/* The system asks for more sound: render it from the bank on this thread. */
+void render_bank_source(void *user, int16_t *dst, int frames) {
+    za_bank_render(static_cast<ZaBank *>(user), dst, frames);
+}
+
+/* The system asks for more sound: render it from the bank on this thread, using pitch-preserving
+ * time-stretching whenever speed_scale differs from 1.0. */
 void SDLCALL feed(void *user, SDL_AudioStream *stream, int additional_amount, int) {
     ZaDevice *d = static_cast<ZaDevice *>(user);
     int frames = additional_amount / 4;
@@ -185,14 +197,19 @@ void SDLCALL feed(void *user, SDL_AudioStream *stream, int additional_amount, in
     const uint64_t start = SDL_GetTicksNS();
     if (d->buffer.size() < static_cast<size_t>(frames) * 2)
         d->buffer.resize(static_cast<size_t>(frames) * 2);
-    za_bank_render(d->bank, d->buffer.data(), frames);
+    const double scale = g_rate.speed_scale_atomic.load(std::memory_order_relaxed);
+    d->stretcher.render(d->buffer.data(), frames, scale, render_bank_source, d->bank);
     apply_volume(d, frames);
     SDL_PutAudioStreamData(stream, d->buffer.data(), frames * 4);
     const uint64_t end_ns = SDL_GetTicksNS();
+    d->source_frac += static_cast<double>(frames) * scale;
+    const uint64_t source_frames = static_cast<uint64_t>(d->source_frac);
+    d->source_frac -= static_cast<double>(source_frames);
     const uint64_t old_given = d->frames_given.load(std::memory_order_relaxed);
     d->prev_frames_given.store(old_given, std::memory_order_relaxed);
+    d->batch_scale.store(scale, std::memory_order_relaxed);
     d->last_feed_ns.store(end_ns, std::memory_order_relaxed);
-    d->frames_given.store(old_given + static_cast<uint64_t>(frames), std::memory_order_release);
+    d->frames_given.store(old_given + source_frames, std::memory_order_release);
     /* Mixing slower than the sound plays leaves the output without sound for the difference. */
     const uint64_t took = end_ns - start;
     const uint64_t lasts = static_cast<uint64_t>(frames) * 1000000000ull / ZA_DEV_SAMPLE_RATE;
@@ -258,9 +275,8 @@ SDL_AudioStream *open_stream(ZaDevice *d, SDL_AudioDeviceID id, int latency) {
     else
         SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
     SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(id, &spec, feed, d);
-    const double rate = effective_rate();
-    if (stream && rate != 1.0)
-        SDL_SetAudioStreamFrequencyRatio(stream, static_cast<float>(rate));
+    if (stream && g_rate.ratio != 1.0)
+        SDL_SetAudioStreamFrequencyRatio(stream, static_cast<float>(g_rate.ratio));
     return stream;
 }
 
@@ -289,8 +305,11 @@ bool reopen(ZaDevice *d, SDL_AudioDeviceID id, int latency) {
     }
     SDL_PauseAudioStreamDevice(old);
     SDL_DestroyAudioStream(old); /* waits for a callback that is running */
+    d->stretcher.reset();
+    d->source_frac = 0.0;
+    d->batch_scale.store(g_rate.speed_scale, std::memory_order_relaxed);
     if (queued_bytes > 0) {
-        const uint64_t dropped = static_cast<uint64_t>(queued_bytes) / 4;
+        const uint64_t dropped = static_cast<uint64_t>(static_cast<double>(queued_bytes / 4) * g_rate.speed_scale);
         uint64_t given = d->frames_given.load(std::memory_order_relaxed);
         uint64_t adjusted = given > dropped ? given - dropped : 0;
         d->prev_frames_given.store(adjusted, std::memory_order_relaxed);
@@ -392,10 +411,10 @@ void za_dev_set_rate(double ratio) {
     for (ZaDevice *d : g_rate.devices)
         interp_rendered_ns(d, now_ns);
     g_rate.ratio = ratio;
-    const float effective = static_cast<float>(effective_rate());
+    const float stream_ratio = static_cast<float>(g_rate.ratio);
     for (ZaDevice *d : g_rate.devices) {
         std::lock_guard<std::mutex> stream_lock(d->stream_lock);
-        SDL_SetAudioStreamFrequencyRatio(d->stream, effective);
+        SDL_SetAudioStreamFrequencyRatio(d->stream, stream_ratio);
     }
 }
 
@@ -413,11 +432,7 @@ void za_dev_set_speed_scale(double scale) {
     for (ZaDevice *d : g_rate.devices)
         interp_rendered_ns(d, now_ns);
     g_rate.speed_scale = scale;
-    const float effective = static_cast<float>(effective_rate());
-    for (ZaDevice *d : g_rate.devices) {
-        std::lock_guard<std::mutex> stream_lock(d->stream_lock);
-        SDL_SetAudioStreamFrequencyRatio(d->stream, effective);
-    }
+    g_rate.speed_scale_atomic.store(scale, std::memory_order_release);
 }
 
 double za_dev_speed_scale(void) {
@@ -487,7 +502,9 @@ uint64_t za_dev_played_ns(ZaDevice *d) {
         std::lock_guard<std::mutex> lock(d->stream_lock);
         queued_bytes = SDL_GetAudioStreamQueued(d->stream);
     }
-    uint64_t queued = queued_bytes > 0 ? static_cast<uint64_t>(queued_bytes) / 4 : 0;
+    const double scale = g_rate.speed_scale_atomic.load(std::memory_order_relaxed);
+    uint64_t queued =
+        queued_bytes > 0 ? static_cast<uint64_t>(static_cast<double>(queued_bytes / 4) * scale) : 0;
     uint64_t played = given > queued ? given - queued : 0;
     return played * 1000000000ull / ZA_DEV_SAMPLE_RATE;
 }

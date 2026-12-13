@@ -59,6 +59,7 @@ add_library(zohar_base STATIC
     runtime/zmem.cpp
     audio/za_voice_bank.cpp
     audio/za_reverb.cpp
+    audio/za_stretch.cpp
     audio/za_dev.cpp
     runtime/zrt.cpp
     runtime/zrt_float_trap.cpp
