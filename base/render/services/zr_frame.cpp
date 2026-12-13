@@ -16,6 +16,7 @@
 #include "zohar/zp.h"
 #include "zohar/zp_pace.h"
 #include "zohar/zr_scene.h"
+#include "zohar/zrt.h"
 
 #include <algorithm>
 #include <array>
@@ -5468,6 +5469,90 @@ void zr_context_set_picture_options(ZrContext *c, const ZrPictureOptions *option
         zr_context_outputs_ask_internal(c, wanted);
         zr_context_outputs_release_internal(c, before);
     }
+}
+
+namespace {
+
+/* The callback of zr_context_warm_draw_programs and the float environment of its caller, in which
+ * the callback runs. */
+struct WarmBetween {
+    bool (*between)(void *user) = nullptr;
+    void *user = nullptr;
+    std::fenv_t caller = {};
+};
+
+bool warm_between(void *user) {
+    WarmBetween *call = static_cast<WarmBetween *>(user);
+    std::fenv_t mode;
+    std::fegetenv(&mode);
+    std::fesetenv(&call->caller);
+    const bool go_on = call->between(call->user);
+    std::fesetenv(&mode);
+    return go_on;
+}
+
+} // namespace
+
+int zr_context_warm_draw_programs(ZrContext *c, bool reflections, bool glow, bool (*between)(void *user), void *user) {
+    if (!c || !zr_gpu_warm_up_pays(c->gpu))
+        return 0;
+    zr_context_finish(c);
+    ZrPictureOptions picture;
+    {
+        std::lock_guard<std::mutex> lock(c->picture_mutex);
+        picture = c->picture;
+    }
+    const int supported = std::max(c->output_supported, 0);
+    int wanted = 0;
+    for (int k = 0; k < ZR_GPU_OUTPUT_KINDS; k++)
+        if (c->output_requests[k].load(std::memory_order_relaxed) > 0)
+            wanted |= 1 << k;
+    /* The glow asks for the base color, and a pass draws it for the glow only in a frame that has
+     * a glowing part (zr_frame_glow), which the frames of a game that does not ask for the glow
+     * never have: without another reader of that output, theirs is the set without it. */
+    const bool base_color_read =
+        picture.occlusion || picture.bounce || picture.dof != ZR_DOF_OFF || (picture.glow && glow) ||
+        c->output_requests[ZR_GPU_OUTPUT_BASE_COLOR].load(std::memory_order_relaxed) >
+            c->internal_output_requests[ZR_GPU_OUTPUT_BASE_COLOR].load(std::memory_order_relaxed);
+    if (!base_color_read)
+        wanted &= ~(1 << ZR_GPU_OUTPUT_BASE_COLOR);
+    ZrGpuWarmDesc warm = {};
+    /* Lit draws: those lit per pixel, and with the dynamic shadows the receivers of the shadows,
+     * which are shaded per pixel under either lighting. */
+    warm.lighting = c->lighting.load(std::memory_order_relaxed) == ZR_LIGHTING_PIXEL ||
+                            c->shadows.load(std::memory_order_relaxed) == ZR_SHADOWS_DYNAMIC
+                        ? 1
+                        : 0;
+    warm.second = c->second_layers ? 1 : 0;
+    warm.dither = picture.dither ? 1 : 0;
+    /* The occlusion reads the base color output; the soft particles need no setting. */
+    warm.occlude = picture.occlusion && (supported & (1 << ZR_GPU_OUTPUT_BASE_COLOR)) ? 1 : 0;
+    warm.soft_particle = 1;
+    /* The outputs of the scene's passes (execute): those asked for, in a frame none of whose
+     * surfaces reflects, and, with the option on in a game whose frames ask for the reflections
+     * (zr_frame_reflections), the reflections' with them in a frame that has such a surface. Both
+     * kinds of frame come in one place of a game. A frame where another option finds nothing to
+     * do (no glowing part, no dynamic shadow, no main view) draws a smaller set, whose programs
+     * its draws build. */
+    const int reflecting = (1 << ZR_GPU_OUTPUT_REFLECT) | (1 << ZR_GPU_OUTPUT_NORMAL);
+    if ((wanted & supported) != 0)
+        warm.output_sets[warm.output_set_count++] = static_cast<uint8_t>(wanted & supported);
+    if (picture.reflections && reflections && (supported & reflecting) == reflecting &&
+        ((wanted | reflecting) & supported) != (wanted & supported))
+        warm.output_sets[warm.output_set_count++] = static_cast<uint8_t>((wanted | reflecting) & supported);
+    /* The programs are built in the float mode of game code, as the frames of a game build theirs:
+     * a frame is executed in the float environment of the thread that submitted it, a game
+     * thread's, and the rounding mode of the thread that asks for a pipeline changes what is
+     * compiled for it (in the library or in the driver; on Direct3D 12 and on Vulkan alike). The
+     * same program built under the ordinary rounding draws single pixels one level apart. */
+    WarmBetween call;
+    call.between = between;
+    call.user = user;
+    std::fegetenv(&call.caller);
+    zrt_float_mode_enter();
+    const int built = zr_gpu_warm_draw_programs(c->gpu, &warm, between ? warm_between : nullptr, &call);
+    std::fesetenv(&call.caller);
+    return built;
 }
 
 void zr_context_picture_options(ZrContext *c, ZrPictureOptions *out) {
