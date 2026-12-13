@@ -117,7 +117,10 @@ void x3_soundCueListenerUpdate() {
                 SoundCueRecord *cueRecord = &gSoundCue.cues.cueRecords[i];
                 if (cueRecord->kind == SOUND_CUE_LISTENER) {
                     if (cueRecord->u.listener.targetId >= 0) {
-                        listenerSource = &x3_RgDispModelFindByKey(cueRecord->u.listener.targetId)->position;
+                        RgDispModel *target = x3_RgDispModelFindByKey(cueRecord->u.listener.targetId);
+                        if (target) {
+                            listenerSource = &target->position;
+                        }
                     } else if (cueRecord->u.listener.targetId == -3) {
                         listenerSource = &cueRecord->u.listener.pos;
                     }
@@ -192,6 +195,9 @@ SoundCueRecord *x3_soundCueCommand(int cueOperation, int operationArg) {
             cueRecord++;
         } while (usedRecordCount < 64 && cueRecord->kind != SOUND_CUE_FREE);
     }
+    if (usedRecordCount >= 64) {
+        return 0;
+    }
     cueRecord->kind = cueOperation;
     cueRecord->voiceHandle = operationArg;
     cueRecord->recordId = usedRecordCount + 0x200;
@@ -208,13 +214,17 @@ void x3_soundCueAmbientFadeOut(void) {
             unsigned char stopWhenDone;
 
             fadeRecord = x3_soundCueCommand(SOUND_CUE_VOLUME_FADE, gSoundCue.cues.ambientHandle);
-            startVolume = x3_soundHandleChannelState(gSoundCue.cues.ambientHandle).bytes.volume;
-            stopWhenDone = 1;
-            fadeRecord->u.fade.durationTicks = 10;
-            fadeRecord->u.fade.startVolume = startVolume;
-            fadeRecord->u.fade.stopWhenDone = stopWhenDone;
-            fadeRecord->u.fade.fadeTick = 0;
-            fadeRecord->u.fade.endVolume = 0;
+            if (fadeRecord != 0) {
+                startVolume = x3_soundHandleChannelState(gSoundCue.cues.ambientHandle).bytes.volume;
+                stopWhenDone = 1;
+                fadeRecord->u.fade.durationTicks = 10;
+                fadeRecord->u.fade.startVolume = startVolume;
+                fadeRecord->u.fade.stopWhenDone = stopWhenDone;
+                fadeRecord->u.fade.fadeTick = 0;
+                fadeRecord->u.fade.endVolume = 0;
+            } else {
+                x3_soundIdVoicesReset(gSoundCue.cues.ambientHandle);
+            }
         } else {
             x3_soundIdVoicesReset(gSoundCue.cues.ambientHandle);
         }
@@ -495,11 +505,15 @@ void x3_soundCueUpdate() {
                 gSoundCue.cues.ambientSoundNumber = cueRecord->u.zone.soundNumber;
                 if (cueRecord->u.zone.zoneFlags & 1) {
                     fadeRecord = x3_soundCueCommand(SOUND_CUE_VOLUME_FADE, ambientVoiceHandle);
-                    fadeRecord->u.fade.startVolume = x3_soundHandleChannelState(ambientVoiceHandle).bytes.volume;
-                    fadeRecord->u.fade.endVolume = cueRecord->u.zone.voiceLevel;
-                    fadeRecord->u.fade.fadeTick = 0;
-                    fadeRecord->u.fade.durationTicks = 10;
-                    fadeRecord->u.fade.stopWhenDone = 0;
+                    if (fadeRecord != 0) {
+                        fadeRecord->u.fade.startVolume = x3_soundHandleChannelState(ambientVoiceHandle).bytes.volume;
+                        fadeRecord->u.fade.endVolume = cueRecord->u.zone.voiceLevel;
+                        fadeRecord->u.fade.fadeTick = 0;
+                        fadeRecord->u.fade.durationTicks = 10;
+                        fadeRecord->u.fade.stopWhenDone = 0;
+                    } else {
+                        x3_soundCueStart(ambientVoiceHandle, cueRecord->u.zone.voiceLevel, -1);
+                    }
                 }
             }
             cueRecord->u.zone.isActive = 0;
@@ -532,7 +546,7 @@ void x3_soundCueSnapshotSave(void) {
         gSoundCue.cues.savedVoices.halfAlignedVoices[i].soundNumber = 0;
     }
     cueList = &gSoundCue.cues;
-    for (i = 0; i < 64; i++) {
+    for (i = 0; i < 64 && savedCount < 32; i++) {
         switch (cueList->cueRecords[i].kind) {
         case SOUND_CUE_TRACK:
         case SOUND_CUE_POINT_SOURCE:
@@ -544,12 +558,16 @@ void x3_soundCueSnapshotSave(void) {
                 cueList->cueRecords[i].voiceHandle;
             savedCount++;
         } break;
-        case SOUND_CUE_SOUND_SLOT:
-            (cueList->savedVoices.halfAlignedVoices + savedCount)->soundNumber = cueList->cueRecords[i].voiceHandle + 1;
-            cueList->savedVoices.halfAlignedVoices[savedCount].voiceHandleByte = -1;
-            gSoundCue.cues.savedSlotStartArgs[cueList->cueRecords[i].voiceHandle] =
-                cueList->cueRecords[i].u.slotTrackPath;
-            break;
+        case SOUND_CUE_SOUND_SLOT: {
+            int voiceHandle = (s16)cueList->cueRecords[i].voiceHandle;
+            if (voiceHandle >= 0 && voiceHandle < 4) {
+                (cueList->savedVoices.halfAlignedVoices + savedCount)->soundNumber = voiceHandle + 1;
+                cueList->savedVoices.halfAlignedVoices[savedCount].voiceHandleByte = -1;
+                gSoundCue.cues.savedSlotStartArgs[voiceHandle] =
+                    cueList->cueRecords[i].u.slotTrackPath;
+                savedCount++;
+            }
+        } break;
         }
     }
     /* PORT: keep Cue 2 (cutscene/event/FMV skip chime) playing across fast PC ZPK scene loads. */
@@ -573,9 +591,11 @@ void x3_soundCueSnapshotRestore(void) {
             if (gSoundCue.cues.savedVoices.voices[i].voiceHandleByte == 0xFF) {
                 int restoredSlot = gSoundCue.cues.savedVoices.voices[i].soundNumber - 1;
 
-                x3_soundSlotSetVolume(restoredSlot, -1, 0);
-                x3_soundSlotStartNumbered(restoredSlot, gSoundCue.cues.savedSlotStartArgs[restoredSlot]);
-                x3_soundSlotClearLoopFlag(restoredSlot);
+                if (restoredSlot >= 0 && restoredSlot < 4) {
+                    x3_soundSlotSetVolume(restoredSlot, -1, 0);
+                    x3_soundSlotStartNumbered(restoredSlot, gSoundCue.cues.savedSlotStartArgs[restoredSlot]);
+                    x3_soundSlotClearLoopFlag(restoredSlot);
+                }
             } else {
                 x3_soundCueStart((((int)gSoundCue.cues.savedVoices.voices[i].voiceHandleByte + 256) << 16) +
                                      gSoundCue.cues.savedVoices.voices[i].soundNumber,

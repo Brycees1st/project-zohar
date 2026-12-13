@@ -278,8 +278,11 @@ void x1_EnemySound(struct Actor *x1_actor, short sound_index, signed char play, 
 }
 
 void x1_EnemySoundEnd(struct Actor *x1_actor, short sound_offset) {
-    x1_xglSoundEffectStopID(x1_RES_GetEnemySeBank(x1_actor->inUseId) + (sound_offset & 0xffff),
-                         x1_actor->number + 1);
+    int bank = x1_RES_GetEnemySeBank(x1_actor->inUseId);
+
+    if (bank >= 0) {
+        x1_xglSoundEffectStopID(bank + (sound_offset & 0xffff), x1_actor->number + 1);
+    }
 }
 
 /* Stops the enemy sounds of every enemy actor, then the three damage sound effects. */
@@ -304,10 +307,19 @@ void x1_EnemySound_Stop(struct Actor *x1_actor, signed char which) {
     int handle;
 
     bank = x1_RES_GetEnemySeBank(x1_actor->inUseId);
+    if (bank < 0) {
+        return;
+    }
     for (channel = 1; channel < 8; channel++) {
         if (which == 1) {
-            handle = x1_SoundWork.effect_banks[(bank + (channel & 0xffff)) >> 16].handle;
-            x1_SsdFadeoutEffect((handle << 16) + (channel & 0xffff), 300, x1_actor->number + 1);
+            int bank_index = (bank + (channel & 0xffff)) >> 16;
+            if (bank_index < 0 || bank_index >= SOUND_EFFECT_BANKS) {
+                continue;
+            }
+            handle = x1_SoundWork.effect_banks[bank_index].handle;
+            if (handle != SOUND_HANDLE_NONE) {
+                x1_SsdFadeoutEffect((handle << 16) + (channel & 0xffff), 300, x1_actor->number + 1);
+            }
         } else {
             x1_xglSoundEffectStopDirect(bank + (channel & 0xffff));
         }

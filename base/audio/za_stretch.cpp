@@ -34,10 +34,13 @@ void ZaStretch::reset() {
     has_tail_ = false;
     last_end_ = 0;
     nominal_pos_ = 0.0;
+    in_origin_ = 0;
+    src_cursor_ = 0;
     in_buf_.clear();
     in_head_ = 0;
     out_buf_.clear();
     out_head_ = 0;
+    out_spans_.clear();
 }
 
 void ZaStretch::pull_source(int min_frames, SourceFn source, void *user) {
@@ -75,21 +78,48 @@ void ZaStretch::drop_input(int frames) {
             in_head_ = 0;
         }
     }
+    in_origin_ += actual;
     last_end_ -= actual;
     nominal_pos_ -= static_cast<double>(actual);
+}
+
+int64_t ZaStretch::consume_out_spans(int frames) {
+    int64_t src_consumed = 0;
+    int left = frames;
+    while (left > 0 && !out_spans_.empty()) {
+        OutSpan &front = out_spans_.front();
+        if (left >= front.out_frames) {
+            src_consumed += front.src_frames;
+            left -= front.out_frames;
+            out_spans_.pop_front();
+        } else {
+            const int new_out = front.out_frames - left;
+            const int64_t new_src =
+                front.orig_out_frames > 0 ? (front.orig_src_frames * new_out) / front.orig_out_frames : 0;
+            const int64_t consumed = front.src_frames > new_src ? front.src_frames - new_src : 0;
+            front.out_frames = new_out;
+            front.src_frames = new_src;
+            src_consumed += consumed;
+            left = 0;
+        }
+    }
+    return src_consumed;
 }
 
 int ZaStretch::find_best_offset(int lo, int hi, int nominal) const {
     if (lo >= hi)
         return lo;
 
-    float ref_mono[kOverlap];
+    float ref_l[kOverlap];
+    float ref_r[kOverlap];
     float ref_energy_full = 0.0f;
     float ref_energy_coarse = 0.0f;
     for (int i = 0; i < kOverlap; i++) {
-        const float m = static_cast<float>(tail_[i * 2]) + static_cast<float>(tail_[i * 2 + 1]);
-        ref_mono[i] = m;
-        const float sq = m * m;
+        const float l = static_cast<float>(tail_[i * 2]);
+        const float r = static_cast<float>(tail_[i * 2 + 1]);
+        ref_l[i] = l;
+        ref_r[i] = r;
+        const float sq = l * l + r * r;
         ref_energy_full += sq;
         if ((i & 3) == 0)
             ref_energy_coarse += sq;
@@ -99,7 +129,7 @@ int ZaStretch::find_best_offset(int lo, int hi, int nominal) const {
     if (ref_energy_full < 1.0f)
         return clamped_nom;
 
-    /* Stage 1: coarse normalized correlation (stride 4 in both lag and sample). */
+    /* Stage 1: coarse normalized stereo correlation (stride 4 in both lag and sample). */
     int best_coarse = clamped_nom;
     float best_score = -2.0f;
     const float inv_seek = 1.0f / static_cast<float>(std::max(kSeekHalf, 1));
@@ -108,9 +138,10 @@ int ZaStretch::find_best_offset(int lo, int hi, int nominal) const {
         float dot = 0.0f;
         float energy = 0.0f;
         for (int i = 0; i < kOverlap; i += 4) {
-            const float s = static_cast<float>(p[i * 2]) + static_cast<float>(p[i * 2 + 1]);
-            dot += ref_mono[i] * s;
-            energy += s * s;
+            const float sl = static_cast<float>(p[i * 2]);
+            const float sr = static_cast<float>(p[i * 2 + 1]);
+            dot += ref_l[i] * sl + ref_r[i] * sr;
+            energy += sl * sl + sr * sr;
         }
         const float penalty = 1e-5f * static_cast<float>(std::abs(c - clamped_nom)) * inv_seek;
         const float score = (2.0f * dot) / (ref_energy_coarse + energy + 1.0f) - penalty;
@@ -130,9 +161,10 @@ int ZaStretch::find_best_offset(int lo, int hi, int nominal) const {
         float dot = 0.0f;
         float energy = 0.0f;
         for (int i = 0; i < kOverlap; i++) {
-            const float s = static_cast<float>(p[i * 2]) + static_cast<float>(p[i * 2 + 1]);
-            dot += ref_mono[i] * s;
-            energy += s * s;
+            const float sl = static_cast<float>(p[i * 2]);
+            const float sr = static_cast<float>(p[i * 2 + 1]);
+            dot += ref_l[i] * sl + ref_r[i] * sr;
+            energy += sl * sl + sr * sr;
         }
         const float penalty = 1e-5f * static_cast<float>(std::abs(c - clamped_nom)) * inv_seek;
         const float score = (2.0f * dot) / (ref_energy_full + energy + 1.0f) - penalty;
@@ -189,6 +221,19 @@ void ZaStretch::emit_grain(double speed_scale, SourceFn source, void *user, bool
         nominal_pos_ += static_cast<double>(kOutputStep) * speed_scale;
     }
 
+    /* Credit each stretching grain with the source advance committed by nominal_pos_ (so grain 0
+     * reflects speed_scale immediately rather than deferring the jump into the splice grain on
+     * exit to 1.0x). For the exit splice grain (drop_prefix == false), advance to last_end_ so
+     * src_cursor_ aligns exactly with the subsequent drop_input(last_end_). */
+    const int64_t grain_target =
+        in_origin_ + (drop_prefix ? static_cast<int64_t>(std::llround(nominal_pos_)) : static_cast<int64_t>(last_end_));
+    int64_t src_adv = 0;
+    if (grain_target > src_cursor_) {
+        src_adv = grain_target - src_cursor_;
+        src_cursor_ = grain_target;
+    }
+    out_spans_.push_back({kOutputStep, kOutputStep, src_adv, src_adv});
+
     if (drop_prefix) {
         const int drop = std::max(0, static_cast<int>(std::floor(nominal_pos_)) - kSeekHalf);
         if (drop > 0)
@@ -196,15 +241,15 @@ void ZaStretch::emit_grain(double speed_scale, SourceFn source, void *user, bool
     }
 }
 
-void ZaStretch::render(int16_t *out, int out_frames, double speed_scale, SourceFn source, void *user) {
+uint64_t ZaStretch::render(int16_t *out, int out_frames, double speed_scale, SourceFn source, void *user) {
     if (out_frames <= 0)
-        return;
+        return 0;
     speed_scale = std::clamp(speed_scale, 0.25, 4.0);
     const bool bypass = std::fabs(speed_scale - 1.0) < kBypassEps;
 
     if (bypass && !active_) {
         source(user, out, out_frames);
-        return;
+        return static_cast<uint64_t>(out_frames);
     }
 
     if (bypass) {
@@ -218,12 +263,14 @@ void ZaStretch::render(int16_t *out, int out_frames, double speed_scale, SourceF
             has_tail_ = false;
             nominal_pos_ = 0.0;
         }
+        uint64_t src_total = 0;
         int written = 0;
         const int from_out = std::min(out_frames - written, output_frames());
         if (from_out > 0) {
             std::memcpy(out, out_buf_.data() + static_cast<size_t>(out_head_) * 2, static_cast<size_t>(from_out) * 4);
             out_head_ += from_out;
             written += from_out;
+            src_total += static_cast<uint64_t>(consume_out_spans(from_out));
             if (output_frames() == 0) {
                 out_buf_.clear();
                 out_head_ = 0;
@@ -234,12 +281,23 @@ void ZaStretch::render(int16_t *out, int out_frames, double speed_scale, SourceF
             std::memcpy(out + static_cast<size_t>(written) * 2, in_ptr(0), static_cast<size_t>(from_in) * 4);
             drop_input(from_in);
             written += from_in;
+            if (in_origin_ > src_cursor_) {
+                src_total += static_cast<uint64_t>(in_origin_ - src_cursor_);
+                src_cursor_ = in_origin_;
+            }
         }
-        if (written < out_frames)
-            source(user, out + static_cast<size_t>(written) * 2, out_frames - written);
+        if (written < out_frames) {
+            const int direct = out_frames - written;
+            source(user, out + static_cast<size_t>(written) * 2, direct);
+            in_origin_ += direct;
+            if (in_origin_ > src_cursor_) {
+                src_total += static_cast<uint64_t>(in_origin_ - src_cursor_);
+                src_cursor_ = in_origin_;
+            }
+        }
         if (output_frames() == 0 && input_frames() == 0)
             reset();
-        return;
+        return src_total;
     }
 
     active_ = true;
@@ -248,8 +306,10 @@ void ZaStretch::render(int16_t *out, int out_frames, double speed_scale, SourceF
 
     std::memcpy(out, out_buf_.data() + static_cast<size_t>(out_head_) * 2, static_cast<size_t>(out_frames) * 4);
     out_head_ += out_frames;
+    const uint64_t src_total = static_cast<uint64_t>(consume_out_spans(out_frames));
     if (output_frames() == 0) {
         out_buf_.clear();
         out_head_ = 0;
     }
+    return src_total;
 }

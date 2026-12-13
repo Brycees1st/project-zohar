@@ -663,16 +663,21 @@ void clock_wait_fields(int fields_per_frame, int *late, bool count, uint32_t num
                 }
                 next_start = deadline + extra * field_ns;
                 /* After a long stall, or for a span wait that returns at once, start the next frame now.
-                 * In audio mode, keep next_start at deadline on minor late frames so video catches back up
-                 * to the exact audio timeline instead of falling permanently behind. */
-                if (extra > 30 || !whole || actual_millionths || speed > ZRT_SPEED_NORMAL)
+                 * In audio mode, keep next_start at deadline on minor late frames (including
+                 * fast-forward and span waits) so video catches back up to the exact audio timeline
+                 * instead of falling permanently behind. When catching up via next_start = deadline,
+                 * leave *actual_millionths at planned so callers do not double-count catch-up. */
+                if (audio) {
+                    next_start = extra > 30 ? now : deadline;
+                } else if (extra > 30 || !whole || actual_millionths || speed > ZRT_SPEED_NORMAL) {
                     next_start = now;
-                else if (audio)
-                    next_start = deadline;
+                }
                 if (actual_millionths) {
-                    const uint64_t frame_ns = static_cast<uint64_t>(fields_per_frame) * field_ns;
-                    const uint64_t elapsed = now > frame_start ? now - frame_start : 0;
-                    *actual_millionths = elapsed_millionths(elapsed, frame_ns, 0);
+                    if (next_start != deadline) {
+                        const uint64_t frame_ns = static_cast<uint64_t>(fields_per_frame) * field_ns;
+                        const uint64_t elapsed = now > frame_start ? now - frame_start : 0;
+                        *actual_millionths = elapsed_millionths(elapsed, frame_ns, 0);
+                    }
                 } else if (!audio) {
                     zp_sleep_until_ns(next_start);
                 }

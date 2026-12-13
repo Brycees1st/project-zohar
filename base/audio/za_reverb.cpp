@@ -120,10 +120,11 @@ int32_t gain(uint16_t word) {
 void Reverb::configure(int type, int delay, int feedback) {
     if (type < 0 || type >= ZA_REVERB_TYPE_COUNT)
         type = ZA_REVERB_OFF;
-    const bool echo_kind = type == ZA_REVERB_ECHO || type == ZA_REVERB_DELAY;
-    if (!echo_kind || delay < 1 || delay > 127)
+    const bool has_delay = type == ZA_REVERB_ECHO || type == ZA_REVERB_DELAY;
+    const bool has_feedback = type == ZA_REVERB_ECHO;
+    if (!has_delay || delay < 1 || delay > 127)
         delay = 0;
-    if (!echo_kind || feedback < 1 || feedback > 127)
+    if (!has_feedback || feedback < 1 || feedback > 127)
         feedback = 0;
     if (type == type_ && delay == delay_ && feedback == feedback_ && (type == ZA_REVERB_OFF || !buffer_.empty()))
         return;
@@ -279,11 +280,13 @@ int32_t Reverb::side_step(const Side &s, int32_t in) {
 
     /* Reflections: a one-pole low-pass of input plus wall feedback, same side and cross side. */
     const int32_t same_previous = read(s.same + size - 1);
-    const int32_t same_target = input + ((read(s.same_source) * wall_) >> 15);
-    write(s.same, (((same_target - same_previous) * iir_) >> 15) + same_previous);
+    const int32_t same_target = clamp16(input + ((read(s.same_source) * wall_) >> 15));
+    const int32_t same_delta = static_cast<int32_t>((static_cast<int64_t>(same_target - same_previous) * iir_) >> 15);
+    write(s.same, same_delta + same_previous);
     const int32_t diff_previous = read(s.diff + size - 1);
-    const int32_t diff_target = input + ((read(s.diff_source) * wall_) >> 15);
-    write(s.diff, (((diff_target - diff_previous) * iir_) >> 15) + diff_previous);
+    const int32_t diff_target = clamp16(input + ((read(s.diff_source) * wall_) >> 15));
+    const int32_t diff_delta = static_cast<int32_t>((static_cast<int64_t>(diff_target - diff_previous) * iir_) >> 15);
+    write(s.diff, diff_delta + diff_previous);
 
     /* Early echoes: four taps. */
     int32_t out = 0;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <vector>
 
 /*
@@ -27,12 +28,21 @@ class ZaStretch {
 
     /* Produces exactly out_frames stereo int16 frames at speed_scale (clamped to [0.25, 4.0]),
      * pulling raw source frames on demand from source(user, dst, n). At speed_scale == 1.0 and
-     * once any prior overlap tail has drained, pulls directly into out with zero latency. */
-    void render(int16_t *out, int out_frames, double speed_scale, SourceFn source, void *user);
+     * once any prior overlap tail has drained, pulls directly into out with zero latency.
+     * Returns the exact source-timeline frames represented by the emitted out_frames. */
+    uint64_t render(int16_t *out, int out_frames, double speed_scale, SourceFn source, void *user);
 
   private:
+    struct OutSpan {
+        int out_frames;
+        int orig_out_frames;
+        int64_t src_frames;
+        int64_t orig_src_frames;
+    };
+
     void pull_source(int min_frames, SourceFn source, void *user);
     void drop_input(int frames);
+    int64_t consume_out_spans(int frames);
     void emit_grain(double speed_scale, SourceFn source, void *user, bool drop_prefix = true);
     int find_best_offset(int lo, int hi, int nominal) const;
     int input_frames() const { return static_cast<int>(in_buf_.size() / 2) - in_head_; }
@@ -43,11 +53,14 @@ class ZaStretch {
     bool has_tail_ = false;
     int last_end_ = 0;      /* frame index in input FIFO right after the previous grain */
     double nominal_pos_ = 0.0;
+    int64_t in_origin_ = 0;  /* source-timeline index of in_ptr(0) */
+    int64_t src_cursor_ = 0; /* highest source-timeline index accounted into out_spans_ / output */
 
     std::vector<int16_t> in_buf_;
     int in_head_ = 0;
     std::vector<int16_t> out_buf_;
     int out_head_ = 0;
+    std::deque<OutSpan> out_spans_;
 
     int16_t tail_[kOverlap * 2] = {};
     float fade_in_[kOverlap] = {};

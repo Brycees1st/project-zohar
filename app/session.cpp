@@ -710,7 +710,8 @@ bool pause_while_unfocused(Session *s) {
         settings_autosave_flush(s->autosave);
     }
     s->pause_loop = false;
-    za_dev_pause_outputs(false);
+    if (!zrt_clock_paused())
+        za_dev_pause_outputs(false);
     detectors_pause(false, nullptr);
     zrt_clock_restart();
     zlog_write(s->log, ZLOG_INFO, "the game goes on");
@@ -733,7 +734,7 @@ void window_held(void *user, bool held) {
         detectors_pause(true, "paused while the window is moved or resized");
         return;
     }
-    if (!s->pause_loop)
+    if (!s->pause_loop && !zrt_clock_paused())
         za_dev_pause_outputs(false);
     detectors_pause(false, nullptr);
     zrt_clock_restart();
@@ -1306,8 +1307,17 @@ int app_run_session(const AppArgs &args) {
     ZcfgOption *texture_dump_setting = texture_dump_register_option(settings);
     if (!settings_path.empty())
         zcfg_load(settings, settings_path.c_str());
-    /* Settings from the command line hold for this run and do not reach the file. */
-    std::vector<std::string> overrides = args.settings;
+    /* Settings from the command line hold for this run and do not reach the file.
+     * In --step mode (deterministic runs / --audio-out), hold 100% volumes and unmuted state
+     * unless explicitly overridden on the command line so user settings.toml never alters output. */
+    std::vector<std::string> overrides;
+    if (args.step) {
+        overrides = {
+            "audio.volume.master=100", "audio.volume.music=100",  "audio.volume.effects=100",
+            "audio.volume.voices=100", "audio.volume.movies=100", "audio.mute_unfocused=false",
+        };
+    }
+    overrides.insert(overrides.end(), args.settings.begin(), args.settings.end());
     if (!args.backend.empty())
         overrides.push_back("video.backend=" + args.backend);
     DisplayOverrides overridden;

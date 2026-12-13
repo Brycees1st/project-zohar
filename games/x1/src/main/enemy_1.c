@@ -1310,16 +1310,18 @@ void x1_ACT_updateEnemy(Actor *self) {
         if (self->animation.slot.currentDataId == 1 || self->animation.slot.currentDataId == 3)
             x1_Sound_FootStep(self);
     } else {
-        if (work->action != ENEMY_ACT_ROUTE) {
-            x1_xglSoundEffectStopID(x1_RES_GetEnemySeBank(self->inUseId) + 2, self->number + 1);
-        } else if (x1_SCRIPT_getCfTime() >= 3) {
-            x1_xglSoundEffectPosID(x1_RES_GetEnemySeBank(self->inUseId) + ENEMY_SE_WALK, &self->position.x, 1,
-                                   self->number + 1);
-        }
-        if (work->action != ENEMY_ACT_CHASE) {
-            x1_xglSoundEffectStopID(x1_RES_GetEnemySeBank(self->inUseId) + 4, self->number + 1);
-        } else {
-            x1_xglSoundEffectPosID(x1_RES_GetEnemySeBank(self->inUseId) + 4, &self->position.x, 1, self->number + 1);
+        int bank = x1_RES_GetEnemySeBank(self->inUseId);
+        if (bank >= 0) {
+            if (work->action != ENEMY_ACT_ROUTE) {
+                x1_xglSoundEffectStopID(bank + 2, self->number + 1);
+            } else if (x1_SCRIPT_getCfTime() >= 3) {
+                x1_xglSoundEffectPosID(bank + ENEMY_SE_WALK, &self->position.x, 1, self->number + 1);
+            }
+            if (work->action != ENEMY_ACT_CHASE) {
+                x1_xglSoundEffectStopID(bank + 4, self->number + 1);
+            } else {
+                x1_xglSoundEffectPosID(bank + 4, &self->position.x, 1, self->number + 1);
+            }
         }
     }
     if (work->elec_timer > 0) {

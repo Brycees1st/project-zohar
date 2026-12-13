@@ -119,8 +119,8 @@ int x3_sndf_centre(int channel);
 /* 0 once the channel's cue has ended: its program is over and no voice of it sounds. A channel
  * whose start is still queued plays. */
 int x3_sndf_playing(int channel);
-/* The state the game gives every sound number at setup. Stored, without an effect that is known.
- * -10 for number 0. */
+/* Enables (1) or disables (2) reverb routing on a channel (0 leaves the bank's T0/T1/T4 mix
+ * unchanged), updating active voices on that channel immediately. -10 for number 0. */
 int x3_sndf_enable(int number, int state);
 /* A command word of the 0xA0 family: 0xA0000100 stops every voice, 0xA0001100 the voices of bank
  * slot target, 0xA0000500 and 0xA0000600 pause and resume the channels that play, 0xA0000800 and
@@ -128,7 +128,7 @@ int x3_sndf_enable(int number, int state);
 void x3_sndf_command(int target, uint32_t word, int argument);
 /* The block the game sends after the master bank. Accepted, without an effect that is known. */
 void x3_sndf_upload_block(uint32_t word, int argument);
-/* Applies up to X3_SND_DRAIN_COMMANDS queued calls in order. The game calls it once per frame. */
+/* Applies every queued call in order. The game calls it once per frame. */
 void x3_sndf_drain(void);
 
 /* ---- Output of the cores ---- */

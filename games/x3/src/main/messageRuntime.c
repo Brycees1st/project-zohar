@@ -1037,8 +1037,17 @@ s32 x3_eventMessageStart(s32 channel, s32 faceKey, char *voiceName, char *textSo
             }
         }
     }
-    if (x3_messageModeGet() != 0 && (voiceName == 0 || x3_soundSlotStatus(1) == 5)) {
-        layer->textFlags |= 4;
+    if (x3_messageModeGet() != 0) {
+        if (voiceName == 0) {
+            layer->textFlags |= 4;
+        } else if (gMessageBlock.soundState != 0) {
+            /* PORT: also advance on stream ERROR (6), STOP (0), or unopened slot (< 0) so a
+             * failed ADX open/decode cannot stall field voiced cutscene auto-advance forever. */
+            s32 voiceStatus = x3_soundSlotStatus(1);
+            if (voiceStatus == 5 || voiceStatus == 6 || voiceStatus <= 0) {
+                layer->textFlags |= 4;
+            }
+        }
     }
     if ((layer->statusBits & 4) && layerEntry->shown != 0) {
         x3_faceEntrySetEnabled(layerEntry, 0);

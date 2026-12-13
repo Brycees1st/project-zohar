@@ -147,12 +147,15 @@ struct Volume {
     uint32_t wait = 0;
 
     void set(uint16_t w) {
+        const uint16_t prev = word;
         word = w;
-        wait = 0;
         if (!(w & 0x8000)) {
+            wait = 0;
             level = static_cast<int16_t>(static_cast<uint16_t>(w << 1));
             magnitude = level < 0 ? (level == -0x8000 ? 0x7FFF : -level) : level;
         } else {
+            if ((prev & 0xE07Fu) != (w & 0xE07Fu))
+                wait = 0;
             level = (w & 0x1000) ? -magnitude : magnitude;
         }
     }
@@ -621,6 +624,15 @@ ZaBank *za_bank_create(uint32_t sound_memory_size, int voice_count) {
         c.master[1].set(0x3FFF);
     }
     b->cores[1].input_volume[0] = b->cores[1].input_volume[1] = 0x7FFF;
+    b->level_now[0] = b->level_goal[0] = kLevelUnity;
+    bool levels_active = false;
+    for (int g = 1; g <= kMaster; g++) {
+        const int32_t target = g_level_target[g].load(std::memory_order_relaxed);
+        b->level_now[g] = target;
+        b->level_goal[g] = target;
+        levels_active = levels_active || target != kLevelUnity;
+    }
+    b->levels_active = levels_active;
     const char *shortcut = std::getenv("ZOHAR_AUDIO_REVERB_SHORTCUT");
     if (shortcut && shortcut[0] == '0') {
         for (Core &c : b->cores)
@@ -685,12 +697,17 @@ void za_voice_set(ZaBank *b, int voice, const ZaVoiceParams *params, uint32_t di
     if (dirty_mask & ZA_VOICE_VOLUME_RIGHT)
         v.volume[1].set(static_cast<uint16_t>(params->volume_right));
     if (dirty_mask & ZA_VOICE_ENVELOPE1) {
+        const uint16_t changed = v.envelope1 ^ params->envelope1;
         v.envelope1 = params->envelope1;
-        v.envelope_wait = 0;
+        if ((v.phase == ZA_PHASE_ATTACK && (changed & 0xFF00u)) || (v.phase == ZA_PHASE_DECAY && (changed & 0x00F0u)))
+            v.envelope_wait = 0;
     }
     if (dirty_mask & ZA_VOICE_ENVELOPE2) {
+        const uint16_t changed = v.envelope2 ^ params->envelope2;
         v.envelope2 = params->envelope2;
-        v.envelope_wait = 0;
+        if ((v.phase == ZA_PHASE_SUSTAIN && (changed & 0xDFC0u)) ||
+            (v.phase == ZA_PHASE_RELEASE && (changed & 0x003Fu)))
+            v.envelope_wait = 0;
     }
 }
 

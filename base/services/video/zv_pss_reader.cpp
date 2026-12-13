@@ -649,6 +649,8 @@ int AudioReader::next(const uint8_t **data, int *bytes, int64_t *position, int64
             started_ = true;
             first_pts_ = packet.pts;
             last_pts_ = packet.pts;
+            /* Sony's PSS muxer advances packet 2's PTS by the full packet payload (raw_size,
+             * including the 40-byte SShd/SSbd header), so keep raw_size for PTS gap prediction. */
             last_raw_bytes_ = raw_size;
             last_skipped_bytes_ = packs_.skipped_bytes();
             body += skip;

@@ -33,6 +33,7 @@ struct State {
     double audio_speed = 1.0;
     bool sync_active = false;
     bool sync_converging = false;
+    bool sync_release_window = false; /* brief window after returning to 1x for in-flight FFW audio batch to drain */
     uint64_t sync_converge_start_wall = 0;
     uint64_t sync_normal_settled_wall = 0;
     uint64_t sync_logic_start = 0;
@@ -105,6 +106,7 @@ void update_audio_speed(int current) {
     auto reset_sync_inactive = [&]() {
         g.sync_active = false;
         g.sync_converging = false;
+        g.sync_release_window = false;
         g.sync_converge_start_wall = 0;
         g.sync_normal_settled_wall = 0;
         g.sync_last_speed = current;
@@ -119,6 +121,7 @@ void update_audio_speed(int current) {
         /* FMV (audio clock mode): audio is master. Normally run at target speed, throttling down
          * only if video falls more than 50 ms behind audio. */
         g.sync_converging = false;
+        g.sync_release_window = false;
         g.sync_converge_start_wall = 0;
         g.sync_normal_settled_wall = 0;
         if (current == ZRT_SPEED_NORMAL) {
@@ -193,6 +196,7 @@ void update_audio_speed(int current) {
         auto anchor_now = [&]() {
             g.sync_active = true;
             g.sync_converging = false;
+            g.sync_release_window = false;
             g.sync_converge_start_wall = 0;
             g.sync_normal_settled_wall = 0;
             g.sync_logic_start = logic_now;
@@ -285,18 +289,22 @@ void update_audio_speed(int current) {
                     g.sync_last_speed = current;
                     if (current == ZRT_SPEED_NORMAL) {
                         /* Only enter gentle convergence right when returning from non-normal speed
-                         * if residual drift is noticeable (>20 ms). Never re-trigger at 1x later. */
+                         * if residual drift is noticeable (>20 ms), with a brief release window for
+                         * any in-flight FFW audio batch / stretcher grain to finish draining. */
                         if (std::fabs(drift_s) > 0.020) {
                             g.sync_converging = true;
+                            g.sync_release_window = false;
                             g.sync_converge_start_wall = wall_now;
                             g.sync_normal_settled_wall = 0;
                         } else {
                             g.sync_converging = false;
+                            g.sync_release_window = true;
                             g.sync_converge_start_wall = 0;
                             g.sync_normal_settled_wall = wall_now;
                         }
                     } else {
                         g.sync_converging = false;
+                        g.sync_release_window = false;
                         g.sync_converge_start_wall = 0;
                         g.sync_normal_settled_wall = 0;
                     }
@@ -358,15 +366,33 @@ void update_audio_speed(int current) {
                         audio_speed = speed_changed ? desired : (0.50 * desired + 0.50 * g.audio_speed);
                     }
                 } else {
-                    /* Settled at 1x normal speed: hold 1.0 strictly (zero pitch modulation).
+                    /* Settled at 1x normal speed: hold 1.0 strictly (zero pitch modulation),
+                     * except during the brief 120 ms post-FFW release window if an in-flight
+                     * FFW audio batch / stretcher drain just pushed residual drift above 20 ms.
                      * Disengage the anchor after 1.5 s of normal playback so subsequent cutscenes
                      * start completely fresh. */
-                    audio_speed = 1.0;
-                    if (g.sync_normal_settled_wall == 0)
-                        g.sync_normal_settled_wall = wall_now;
-                    else if (wall_now > g.sync_normal_settled_wall &&
-                             wall_now - g.sync_normal_settled_wall > 1500000000ull)
-                        reset_sync_inactive();
+                    if (g.sync_release_window) {
+                        if (wall_now > g.sync_normal_settled_wall &&
+                            wall_now - g.sync_normal_settled_wall > 120000000ull) {
+                            g.sync_release_window = false;
+                        } else if (std::fabs(drift_s) > 0.020) {
+                            g.sync_converging = true;
+                            g.sync_release_window = false;
+                            g.sync_converge_start_wall = wall_now;
+                            g.sync_normal_settled_wall = 0;
+                        }
+                    }
+                    if (g.sync_converging) {
+                        const double mag = std::clamp(2.5 * std::fabs(drift_s), 0.06, 0.14);
+                        audio_speed = drift_s >= 0.0 ? 1.0 + mag : 1.0 - mag;
+                    } else {
+                        audio_speed = 1.0;
+                        if (g.sync_normal_settled_wall == 0)
+                            g.sync_normal_settled_wall = wall_now;
+                        else if (wall_now > g.sync_normal_settled_wall &&
+                                 wall_now - g.sync_normal_settled_wall > 1500000000ull)
+                            reset_sync_inactive();
+                    }
                 }
             }
         }
