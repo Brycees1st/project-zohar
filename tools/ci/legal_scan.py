@@ -778,7 +778,10 @@ def scan_archive(path, repo=None, text_folders=(), forbid=(), listing=False, exp
                     if keys is None:
                         print(f"note: {rel}: entries not listed (this Python has no zstd decoder), kind checked")
                     else:
+                        game = base.removesuffix(".project.zpk")
                         for key in keys:
+                            if game in ("x1", "x2", "x3") and key.replace("\\", "/") == f"zohar/{game}/field-minimap.txt":
+                                continue
                             if not re.fullmatch(r"text[\\/][A-Za-z0-9_]+\.[a-z]{2}\.txt", key):
                                 results["disc data"].append(f"{rel}: holds '{key}', not a text table")
             elif kinds[rel] == "project data pack":

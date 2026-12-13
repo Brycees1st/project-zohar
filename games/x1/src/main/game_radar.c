@@ -12,7 +12,7 @@
 #include "x1_boot.h"
 #include "x1_field_screens.h"
 #include "x1_nml.h"
-#include "zohar/zfs.h"
+#include "x1_minimap.h"
 #include "zohar/zlog.h"
 #include "x1_frame.h"
 
@@ -48,20 +48,6 @@
 #define RADAR_PALETTE_GRID 0x338
 #define RADAR_PALETTE_BARS 0x33C
 
-/* Positions within the 512-by-448 HUD. The right anchor also moves the scissor in widescreen. */
-enum {
-    MINIMAP_LEFT = 368,
-    MINIMAP_TOP = 16,
-    MINIMAP_SIZE = 128,
-    MINIMAP_CENTRE_X = MINIMAP_LEFT + MINIMAP_SIZE / 2,
-    MINIMAP_CENTRE_Y = MINIMAP_TOP + MINIMAP_SIZE / 2,
-    MINIMAP_MARKER_RANGE = (MINIMAP_SIZE / 2 - 3) * 16,
-    MINIMAP_BATCH_SIZE = 192,
-};
-#define MINIMAP_WORLD_SCALE 32.0f /* 2 HUD pixels per world unit, in sixteenths of a pixel */
-#define MINIMAP_HEIGHT_RANGE 2.5f
-#define MINIMAP_WALK_LIST 0
-
 /* What GameRadarDraw takes: the radar's position in pixels, its depth, and the color of the
  * picture (the alpha is scaled by the fade). */
 typedef struct RadarOrigin RadarOrigin;
@@ -81,12 +67,6 @@ typedef struct RadarMarker {
     u32 depth;
     u32 rgba;
 } RadarMarker;
-
-typedef struct MinimapView {
-    const LayoutHeader *floor;
-    float x, y, z;
-    unsigned int fade;
-} MinimapView;
 
 /*
  * What one frame of the radar draws, in the order the original queued it as direct data of
@@ -239,125 +219,6 @@ static void RadarDrawOriginal(ZrFrame *frame, const RadarDrawRecord *record) {
     RadarDrawActorMarkers(frame, record);
 }
 
-typedef struct MinimapMeshDraw {
-    ZrFrame *frame;
-    const MinimapView *view;
-    u32 depth;
-    u32 floor_rgba;
-    u32 edge_rgba;
-    int fill_count, edge_count;
-    Zr2dVertex fill[MINIMAP_BATCH_SIZE];
-    Zr2dVertex edges[MINIMAP_BATCH_SIZE];
-} MinimapMeshDraw;
-
-static void MinimapDrawTriangle(void *user, const UnduDebugTriangle *triangle) {
-    MinimapMeshDraw *draw = user;
-    const MinimapView *view = draw->view;
-    const float radius = (MINIMAP_SIZE * 8) / MINIMAP_WORLD_SCALE;
-    const float centre[3] = {view->x, view->y, view->z};
-    const float range[3] = {radius, MINIMAP_HEIGHT_RANGE, radius};
-    int x[3], y[3];
-
-    if (triangle->attribute & 7) {
-        return;
-    }
-    /* Reject triangles wholly outside the panel or on another level. The scissor clips
-     * triangles that straddle the edge of the panel. */
-    for (int axis = 0; axis < 3; axis++) {
-        const float a = triangle->corner[0][axis] - centre[axis];
-        const float b = triangle->corner[1][axis] - centre[axis];
-        const float c = triangle->corner[2][axis] - centre[axis];
-        if ((a < -range[axis] && b < -range[axis] && c < -range[axis]) ||
-            (a > range[axis] && b > range[axis] && c > range[axis])) {
-            return;
-        }
-    }
-
-    for (int corner = 0; corner < 3; corner++) {
-        x[corner] = MINIMAP_CENTRE_X * 16 + (int)((triangle->corner[corner][0] - view->x) * MINIMAP_WORLD_SCALE);
-        y[corner] = MINIMAP_CENTRE_Y * 16 + (int)((triangle->corner[corner][2] - view->z) * MINIMAP_WORLD_SCALE);
-        x1_screen_vertex_local(&draw->fill[draw->fill_count++], x[corner], y[corner], draw->depth, draw->floor_rgba,
-                               0.0f, 0.0f);
-    }
-    if (draw->fill_count == MINIMAP_BATCH_SIZE) {
-        zr_2d_triangles(draw->frame, draw->fill, draw->fill_count);
-        draw->fill_count = 0;
-    }
-    for (int edge = 0; edge < 3; edge++) {
-        /* Interior triangle seams do not mark a boundary. Draw blocked edges from
-         * the walkable side, even when the collision triangle normally owns the edge. */
-        if (!(triangle->open & (1 << edge)) && !(triangle->neighbor_attribute[edge] & 7)) {
-            continue;
-        }
-        const int next = (edge + 1) % 3;
-        x1_screen_vertex_local(&draw->edges[draw->edge_count++], x[edge], y[edge], draw->depth + 1, draw->edge_rgba,
-                               0.0f, 0.0f);
-        x1_screen_vertex_local(&draw->edges[draw->edge_count++], x[next], y[next], draw->depth + 1, draw->edge_rgba,
-                               0.0f, 0.0f);
-        if (draw->edge_count == MINIMAP_BATCH_SIZE) {
-            zr_2d_lines(draw->frame, draw->edges, draw->edge_count);
-            draw->edge_count = 0;
-        }
-    }
-}
-
-static void MinimapRectangle(ZrFrame *frame, int left, int top, int width, int height, u32 depth, u32 rgba) {
-    Zr2dVertex corners[2];
-    x1_screen_vertex_local(&corners[0], left * 16, top * 16, depth, rgba, 0.0f, 0.0f);
-    x1_screen_vertex_local(&corners[1], (left + width) * 16, (top + height) * 16, depth, rgba, 0.0f, 0.0f);
-    zr_2d_sprite(frame, corners);
-}
-
-static void RadarDrawMinimap(ZrFrame *frame, const RadarDrawRecord *record) {
-    const MinimapView *view = &record->view;
-    const u32 depth = record->sprite_depth;
-    const LayoutHeader *floor = x1_UnduDataGetHeader(MINIMAP_WALK_LIST, UNDU_HEADER_DIRECT);
-    ZrState state;
-    MinimapMeshDraw mesh;
-
-    /* A null ground header means the default walk mesh. Only use a selected header
-     * that still belongs to this map's walk list. */
-    for (unsigned int i = 1; view->floor != 0 && floor != view->floor && i <= UNDU_HEADER_INDEX_MASK; i++) {
-        const LayoutHeader *candidate = x1_UnduDataGetHeader(MINIMAP_WALK_LIST, UNDU_HEADER_DIRECT | i);
-        if (candidate == 0) {
-            break;
-        }
-        if (candidate == view->floor) {
-            floor = candidate;
-        }
-    }
-
-    zr_state_default(&state);
-    state.blend = ZR_BLEND_NORMAL;
-    state.depth_test = ZR_DEPTH_GREATER;
-    state.depth_write = 1;
-    zr_2d_set_state(frame, &state);
-    const u32 border = x1_screen_rgba(115, 156, 169, 104 * view->fade / RADAR_RATE_MAX);
-    MinimapRectangle(frame, MINIMAP_LEFT, MINIMAP_TOP, MINIMAP_SIZE, 1, depth, border);
-    MinimapRectangle(frame, MINIMAP_LEFT, MINIMAP_TOP + MINIMAP_SIZE - 1, MINIMAP_SIZE, 1, depth, border);
-    MinimapRectangle(frame, MINIMAP_LEFT, MINIMAP_TOP + 1, 1, MINIMAP_SIZE - 2, depth, border);
-    MinimapRectangle(frame, MINIMAP_LEFT + MINIMAP_SIZE - 1, MINIMAP_TOP + 1, 1, MINIMAP_SIZE - 2, depth, border);
-    MinimapRectangle(frame, MINIMAP_LEFT + 1, MINIMAP_TOP + 1, MINIMAP_SIZE - 2, MINIMAP_SIZE - 2, depth,
-                     x1_screen_rgba(12, 24, 34, 102 * view->fade / RADAR_RATE_MAX));
-
-    state.scissor_enable = 1;
-    state.scissor[0] = MINIMAP_LEFT + 1;
-    state.scissor[1] = MINIMAP_TOP + 1;
-    state.scissor[2] = MINIMAP_SIZE - 2;
-    state.scissor[3] = MINIMAP_SIZE - 2;
-    zr_2d_set_state(frame, &state);
-    mesh.frame = frame;
-    mesh.view = view;
-    mesh.depth = depth + 2;
-    mesh.floor_rgba = x1_screen_rgba(66, 104, 119, view->fade);
-    mesh.edge_rgba = x1_screen_rgba(142, 197, 211, view->fade);
-    mesh.fill_count = mesh.edge_count = 0;
-    x1_UnduDebugMesh(floor, MinimapDrawTriangle, &mesh);
-    zr_2d_triangles(frame, mesh.fill, mesh.fill_count);
-    zr_2d_lines(frame, mesh.edges, mesh.edge_count);
-    RadarDrawActorMarkers(frame, record);
-}
-
 /* The radar is interface, drawn at its place inside the model library's flush, before the world
  * effects. */
 static void RadarDraw(void *user) {
@@ -372,7 +233,8 @@ static void RadarDraw(void *user) {
      * keep their distance to it. */
     x1_frame_anchor_set(ZR_ANCHOR_RIGHT);
     if (record->minimap) {
-        RadarDrawMinimap(frame, record);
+        x1_minimap_draw(frame, &record->view, record->sprite_depth);
+        RadarDrawActorMarkers(frame, record);
     } else {
         RadarDrawOriginal(frame, record);
     }
@@ -552,11 +414,12 @@ static void DrawRadarInfo(RadarDrawRecord *record, const RadarOrigin *origin, co
         if (minimap && fabsf(current->position.y - player->position.y) > MINIMAP_HEIGHT_RANGE) {
             continue;
         }
-        xDistance = (int)((current->position.x - player->position.x) * scale);
-        yDistance = (int)((current->position.z - player->position.z) * scale);
-        if (xDistance < -rangeX || xDistance > rangeX || yDistance < -rangeY || yDistance > rangeY) {
+        const float dx = (current->position.x - player->position.x) * scale;
+        const float dz = (current->position.z - player->position.z) * scale;
+        if (!(fabsf(dx) < rangeX + 1 && fabsf(dz) < rangeY + 1))
             continue;
-        }
+        xDistance = (int)dx;
+        yDistance = (int)dz;
         color[2] = 0;
         if (current->number < ENEMY_COUNT && (x1_enepc[current->number].state_flags & ENEMY_STATE_FLAG_ENCOUNTER)) {
             if (current->translate_y == UNDU_NO_HEIGHT) {
@@ -635,12 +498,7 @@ int x1_CheckActorExist(Actor *x1_actor) {
 
 /* Reads the installed mods for this session and opens the original radar texture when in use. */
 void x1_GameRadarInit(void) {
-    const ZGameRunArgs *session = x1_frame_session();
-    int priority;
-
-    radarMinimap = session != 0 && session->files != 0 &&
-                   zfs_mount_priority(session->files, "zohar\\x1\\field-minimap.txt", &priority) &&
-                   priority >= ZFS_OVERRIDE_PRIORITY;
+    radarMinimap = x1_minimap_enabled();
     if (!radarMinimap && radarImage == 0) {
         radarImage = x1_texture_set_open(radarTexturePath);
     }

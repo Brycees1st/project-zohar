@@ -38,19 +38,6 @@ These pages explain how to install mods, how to make your own and how to share t
 
 Advanced modders can also replace a whole game file byte for byte. [Getting the game's files](getting-the-files.md#raw-files) shows how.
 
-### Episode I field minimap
-
-An enabled Episode I mod with `files/zohar/x1/field-minimap.txt` replaces the field radar with a top-right minimap. It follows the party leader and shows nearby walkable floors and character markers. The white arrow shows the leader's position and facing. The game's **Radar Display** setting controls its visibility.
-
-The file can contain any text. To make a standalone minimap mod, place it at that path in a mod folder with the following `mod.toml`, then enable the folder in the launcher's Mods screen. You can also pack the folder with `zmod pack`.
-
-```toml
-id = "field-minimap"
-name = "Field Minimap"
-version = "1.0"
-game = "x1"
-```
-
 ## How making a mod works
 
 Making a mod always takes four steps. [Making your first mod](first-mod.md) goes through them on one picture, with checking and sharing as steps of their own:
@@ -80,6 +67,7 @@ Every command names the game with `--game x1` (Episode I) or `--game x2` (Episod
 | Page | What it covers |
 | --- | --- |
 | [Installing and using mods](installing-mods.md) | The launcher's Mods screen: adding, enabling, ordering and removing mods |
+| [Field minimap for Episodes I, II and III](field-minimap.md) | Showing walkable floors during exploration |
 | [Getting the game's files](getting-the-files.md) | `zmod extract`, the folders it writes and how to find the file you want |
 | [Making your first mod](first-mod.md) | The whole loop on one picture of KOS-MOS, from extracting to sharing |
 | [How mods combine](combining-mods.md) | Load order and conflicts |
