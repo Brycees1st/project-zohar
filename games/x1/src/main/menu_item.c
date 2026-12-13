@@ -2098,7 +2098,8 @@ void x1_MenuItemSegmentMain(void) {
                 x1_WindowDXSet(&segment->windows[i]);
                 segment->windows[i].style = 0;
                 segment->windows[i].tag_id = tag_msg_5[i];
-                segment->windows[i].x = 544;
+                /* PORT: keep hidden sub-windows beyond the right edge on ultrawide screens during INIT. */
+                segment->windows[i].x = 544 + x1_frame_picture_extend();
                 segment->windows[i].width = 247;
                 segment->windows[i].height = (2 - i) * 24 + 7;
                 segment->windows[i].state = 1;

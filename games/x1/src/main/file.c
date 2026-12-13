@@ -1364,14 +1364,6 @@ static void MenuFilePas(TskObject *task, void *data) {
 
 /* Prints the text of the info window. The bar spans the picture and its text is laid out from the bar's
  * left end, so the text keeps that edge: a text that crossed the middle would be torn apart by the span. */
-static void FileInfoText(WindowDX *window, void *argument) {
-    int outer = x1_frame_anchor();
-
-    x1_frame_anchor_set(ZR_ANCHOR_LEFT);
-    x1_MenuInfoWindow(window, argument);
-    x1_frame_anchor_set(outer);
-}
-
 /*
  * Drives the info window: copies the message of the current FileWork->state
  * into view->text and slides the window to the height and y it needs.
@@ -1421,7 +1413,7 @@ static void MenuFileInfo(TskObject *task, void *data) {
         view->window.height = 54;
         view->window.state = 0;
         contents = &view->contents;
-        view->window.close_callback = FileInfoText;
+        view->window.close_callback = x1_MenuInfoWindow;
         view->window.style = view->work;
         view->window.close_callback_arg = contents;
         contents->x = 0;

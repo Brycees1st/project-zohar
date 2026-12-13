@@ -23,6 +23,7 @@
 #include "main/res_get_path.h"
 #include "main/step_loop.h"
 #include "main/xgl_render.h"
+#include "x2_frame.h"
 #include "main/xgl_thread.h"
 #include "x2_text.h"
 
@@ -468,6 +469,9 @@ void x2_ysegfDrawTreasureList(void) {
     int alpha;
     int slideX;
     struct FontPair *listOrigin;
+    /* PORT: the list slides in from and out to the right edge of the picture: stretch its travel to the wider
+     * picture's edge so cards do not pop in or clip at x = 0x200 (matching save_screen.c). */
+    const int extend = x2_frame_picture_extend() > 0 ? x2_frame_picture_extend() : 0;
 
     x2_menuDrawCell(0x24C, 0x40, 0x22, 1);
     x2_menuDrawCellSized(0x24C, 0x1D3, -0x80, 1, 0x240, 0x81);
@@ -475,6 +479,7 @@ void x2_ysegfDrawTreasureList(void) {
     listOrigin = &ysegfListTrack.current_pair;
     entrySlide = ysegfEntryPos;
     for (row = 0; row < YSEGF_ENTRY_COUNT; row++) {
+        int slide;
         y = listOrigin->y + row * YSEGF_ROW_HEIGHT + 0x34;
         slideX = entrySlide[row];
         rawSlide = slideX;
@@ -482,7 +487,11 @@ void x2_ysegfDrawTreasureList(void) {
             slideX = 30;
         }
         x = listOrigin->x + slideX;
-        if (x < 0x200 && rawSlide < 0x1F0) {
+        slide = x - 30;
+        if (extend > 0 && slide > 0) {
+            x = 30 + slide * (0x200 + extend - 30) / (0x200 - 30);
+        }
+        if (x < 0x200 + extend && rawSlide < 0x1F0) {
             alpha = 0x7F - ((rawSlide >> 2) & 0x7F);
             if (rawSlide >= 31) {
                 x2_fontObjSetOpacity(alpha);

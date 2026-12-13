@@ -1430,7 +1430,9 @@ void x2_menuSceneInit(void) {
     x2_menuHide(&itemMenuBlock, 4);
     x2_menuSetValuesMode(&itemMenuBlock, 0);
     x2_fontTrackSetBoth(&extraPanelTrack, 0x200, 0);
-    x2_fontTrackSetBoth(equipPanelTrack, -0x110, x2_menuEquipRowCount * 16 + x2_menuCopilotModeFlag * 12 + 0x104);
+    /* PORT: keep the parked button-hint panel past the left edge of wider pictures while hidden. */
+    x2_fontTrackSetBoth(equipPanelTrack, -0x110 - (x2_frame_picture_extend() > 0 ? x2_frame_picture_extend() : 0),
+                        x2_menuEquipRowCount * 16 + x2_menuCopilotModeFlag * 12 + 0x104);
 
     r = x2_xglFlagsGet8(401);
     flag = r < 12 || (unsigned int)(r - 102) < 4;
@@ -2326,7 +2328,11 @@ void x2_menuDrawEquipPage(ControlSlot *slot) {
     if (menuTabCursor[0].cursor == 0 && (u8)slot->state != 1) {
         x2_fontTrackSetTarget(equipPanelTrack, -0x10, (x2_menuEquipRowCount << 4) + x2_menuCopilotModeFlag * 12 + 0x104);
     } else {
-        x2_fontTrackSetTarget(equipPanelTrack, -0x110, (x2_menuEquipRowCount << 4) + x2_menuCopilotModeFlag * 12 + 0x104);
+        /* PORT: park the hidden panel past the left edge of ultrawide screens while keeping the active position beside
+         * the equip boxes. */
+        int extend = x2_frame_picture_extend() > 0 ? x2_frame_picture_extend() : 0;
+        x2_fontTrackSetTarget(equipPanelTrack, -0x110 - extend,
+                              (x2_menuEquipRowCount << 4) + x2_menuCopilotModeFlag * 12 + 0x104);
     }
     x = equipPanelTrack[0].current_pair.x;
     y = equipPanelTrack[0].current_pair.y;

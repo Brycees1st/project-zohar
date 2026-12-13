@@ -430,14 +430,6 @@ void x1_tskUmnDataBasePas(UmnObjectTask *task, void *data) {
 /* Prints the text of the help line. The bar spans the picture and its text is laid out from the bar's
  * left end, so the text keeps that edge: a text that crossed the middle would be torn apart by the
  * span. */
-static void dataBaseInfoText(WindowDX *window, void *argument) {
-    int outer = x1_frame_anchor();
-
-    x1_frame_anchor_set(ZR_ANCHOR_LEFT);
-    x1_MenuInfoWindow(window, argument);
-    x1_frame_anchor_set(outer);
-}
-
 /*
  * The help line at the bottom of the U.M.N. database screen: the frame the
  * task starts on builds the window, and from then on every frame points the
@@ -464,7 +456,7 @@ void x1_tskUmnDataBaseInfo(UmnObjectTask *task, void *data) {
         work->window.y = 480;
         work->window.width = 544;
         work->window.height = 54;
-        work->window.close_callback = dataBaseInfoText;
+        work->window.close_callback = x1_MenuInfoWindow;
         work->window.close_callback_arg = &work->info;
         work->info.x = 0;
         work->window.style = work->color;
