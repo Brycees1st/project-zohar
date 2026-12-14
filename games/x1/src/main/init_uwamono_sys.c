@@ -63,6 +63,10 @@ _Static_assert(sizeof(x1_ItemBoxTbl) == ITEM_BOX_TABLE_SIZE && sizeof(x1_EvtItem
 #define UWAMONO_RADIUS_SCALE 1.5f
 #define UWAMONO_BOX_HIT_MARGIN 0.15f
 #define UWAMONO_AIM_HEIGHT_RANGE 0.3f
+/* PORT: the range for a breakable part after a load away from a save point (x1_KowareLoadedAt). */
+#define UWAMONO_AIM_HEIGHT_RANGE_LOADED 1.0f
+/* The reach of a save or event symbol (game.c, SYMBOL_TRIGGER_RADIUS). */
+#define UWAMONO_SAVE_SYMBOL_RADIUS 0.7f
 #define UWAMONO_CROSS_HEIGHT_RANGE 0.3f
 #define UWAMONO_BOUNCE_DAMPING 0.25f
 
@@ -1794,10 +1798,46 @@ void x1_SetMapUwamono(void) {
     x1_UnlockMapUnit();
 }
 
+/*
+ * PORT: where a loaded save placed the player, kept as long as the shoot list: until the scene
+ * changes. The console saves only at symbols. A save made anywhere else (saves.save_anywhere, the
+ * automatic save) can load behind a breakable part that the player had broken to get there and that
+ * the scene has made again. Some of those parts can only be aimed at from their other side, because
+ * the floor behind them is lower than UWAMONO_AIM_HEIGHT_RANGE allows (MC_KAS16, part 15), and the
+ * player could not leave.
+ */
+static int kowareLoaded;
+static Vector4 kowareLoadedPosition;
+
+void x1_KowareLoadedAt(const Vector4 *position) {
+    kowareLoaded = 1;
+    kowareLoadedPosition = *position;
+}
+
+/* 1 when the scene was entered by a save that was made away from its save and event symbols. */
+static int KowareLoadedAwayFromSymbol(void) {
+    int index;
+
+    if (!kowareLoaded)
+        return 0;
+    for (index = 0; index < MAP_UNIT_COUNT; index++) {
+        const MapUnitRecord *unit = &x1_MapUnit[index];
+
+        if (unit->serial == -1 || !(unit->flags & MAP_UNIT_ACTIVE))
+            continue;
+        if (!(unit->flags & MAP_UNIT_SAVE_SYMBOL) && unit->uwamono.type != UWAMONO_TYPE_EVS_SYMBOL)
+            continue;
+        if (x1_CheckDist3D(&kowareLoadedPosition, &unit->position) < UWAMONO_SAVE_SYMBOL_RADIUS)
+            return 0;
+    }
+    return 1;
+}
+
 /* Fills the shoot list with -1 and unlocks the map units. */
 void x1_ResetShootSys(void) {
     int index;
 
+    kowareLoaded = 0;
     for (index = MAP_UNIT_COUNT - 1; index >= 0; index--) {
         x1_GameLoopState.shoot_units[index] = -1;
     }
@@ -3326,13 +3366,18 @@ int x1_CheckBrokenMapUnit(MapUnitRecord *unit) {
 }
 
 /* Returns 1 when the aim height check is off, or when the unit is within UWAMONO_AIM_HEIGHT_RANGE of the actor's
- * height. */
+ * height. PORT: a breakable part has the wider range after a load away from a save point. */
 int x1_AimHeightCheck(MapUnitRecord *unit) {
     Actor *heightReference = x1_GameLoopState.controlled_actor;
+    float difference;
 
     if (!(x1_GameLoopState.shoot_control & UWAMONO_AIM_HEIGHT_CHECK))
         return 1;
-    return __builtin_fabsf(heightReference->position.y - unit->position.y) < UWAMONO_AIM_HEIGHT_RANGE;
+    difference = __builtin_fabsf(heightReference->position.y - unit->position.y);
+    if (difference < UWAMONO_AIM_HEIGHT_RANGE)
+        return 1;
+    return unit->uwamono.type == UWAMONO_TYPE_KOWARE && difference < UWAMONO_AIM_HEIGHT_RANGE_LOADED &&
+           KowareLoadedAwayFromSymbol();
 }
 
 /*

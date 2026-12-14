@@ -247,6 +247,7 @@ extern void x1_UwamonoBgmFadeOut(void);
 extern void x1_ACT_init(void);
 extern void x1_XTK_setWindowOwner(void *owner);
 extern void x1_ResetShootSys(void);
+extern void x1_KowareLoadedAt(const Vector4 *position);
 extern void x1_Player_System_Init(Actor *player_actor);
 extern void x1_SCRIPT_incCfTime(void);
 extern int x1_SCRIPT_sceneChangeTimeGet(void);
@@ -2081,6 +2082,7 @@ void x1_Game(void) {
         position_dst = (Quadword *)&player->position;
         x1_Java_xeno_util_Runtime_jump_sub(x1_GameLoopState.current_event_id, -1);
         QuadwordCopy(position_dst, &x1_GameLoopState.saved_actor_position);
+        x1_KowareLoadedAt(&player->position);
         x1_GameLoopState.camera_flags |= 0xa0;
     } else {
         x1_Java_xeno_util_Runtime_jump_sub(x1_GameLoopState.current_event_id, -1);
