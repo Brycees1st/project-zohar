@@ -8,6 +8,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <cctype>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -64,8 +65,18 @@ bool on(const ZcfgOption *o) {
 
 /* The file of an achievement's badge, fetched into the badges folder if it is not there yet; "" for
  * a run without one. */
+/* A badge name from the server becomes a file name, so only plain letters, digits, '_' and '-' pass. */
+bool safe_badge_name(const std::string &name) {
+    if (name.empty() || name.size() > 64)
+        return false;
+    for (const char c : name)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-')
+            return false;
+    return true;
+}
+
 std::string badge_file(const std::string &name, bool unlocked, const char *url) {
-    if (!g_run || g_run->list_path.empty() || name.empty())
+    if (!g_run || g_run->list_path.empty() || name.empty() || !safe_badge_name(name))
         return "";
     const std::string folder = g_run->list_path.substr(0, g_run->list_path.find_last_of("/\\") + 1) + "badges/";
     SDL_CreateDirectory(folder.c_str());
@@ -88,6 +99,7 @@ std::string pending_file(void) {
 }
 
 void pending_add(uint32_t achievement) {
+    SDL_CreateDirectory(g_run->list_path.substr(0, g_run->list_path.find_last_of("/\\") + 1).c_str());
     std::ofstream out(pending_file(), std::ios::app);
     out << g_run->user << '\t' << g_run->game_id << '\t' << achievement << '\n';
 }
@@ -172,7 +184,7 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
         if (e->achievement)
             pending_add(e->achievement->id);
         if (on(o.popups) && e->achievement)
-            show(ui_format("achievements.unlocked", {e->achievement->title, std::to_string(e->achievement->points)}),
+            show(ui_format("achievements.unlocked", {e->achievement->title ? e->achievement->title : "", std::to_string(e->achievement->points)}),
                  e->achievement->description ? e->achievement->description : "", ACHIEVEMENT_SOUND_UNLOCK,
                  badge_file(e->achievement->badge_name, true, e->achievement->badge_url));
         zlog_write(g_run->log, ZLOG_INFO, "unlocked %u", e->achievement ? e->achievement->id : 0u);
@@ -198,7 +210,7 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
         if (e->achievement)
             g_run->progress = {{},
                                true,
-                               e->achievement->title,
+                               e->achievement->title ? e->achievement->title : "",
                                e->achievement->measured_progress,
                                badge_file(e->achievement->badge_name, true, e->achievement->badge_url)};
         break;

@@ -29,8 +29,7 @@ beside the program.
 | `rmlui` | RmlUi, the Core library, with its bundled robin_hood and itlib containers | 6.3 (ba95ffe) | MIT. The containers under MIT (`LICENSE-containers.txt`). `base/render/gpu/zr_gpu_styled.cpp` and `base/infra/ui/zui.cpp` adapt the shaders and filter logic of its GL3 renderer, under the same license | Static library from the pinned source | zohar |
 | `rcheevos` | rcheevos, the RetroAchievements library | 12.5.0 (1433173) | MIT (`LICENSE.txt` in its folder) | Compiled into `zohar-achievements.dll` from the pinned source | zohar-achievements |
 | `achievement-sounds` | The unlock sound, `ui/sounds/achievement_unlock.wav`: "Level Up 01" by rhodesmas, from freesound | the file as taken | CC BY 4.0 (`CREDITS.txt` in its folder) | Shipped as a file beside the program | zohar |
-| `freetype` | FreeType |
- 2.14.3 (VER-2-14-3, 0a0221a) | FreeType License (the FTL choice of its FTL or GPL-2.0 dual license). The BDF and PCF drivers, `fthash.c`, the bundled zlib and the HarfBuzz-derived autofit files under the notices in `NOTICES.txt` | Static library from the pinned source, inside RmlUi | zohar |
+| `freetype` | FreeType | 2.14.3 (VER-2-14-3, 0a0221a) | FreeType License (the FTL choice of its FTL or GPL-2.0 dual license). The BDF and PCF drivers, `fthash.c`, the bundled zlib and the HarfBuzz-derived autofit files under the notices in `NOTICES.txt` | Static library from the pinned source, inside RmlUi | zohar |
 | `aurora` | Aurora, its RmlUi WebGPU renderer (`lib/rmlui`) | main branch as read on 2026-12-07, not built | MIT | No code of it is built as is: `base/render/gpu/zr_gpu_styled.cpp` follows its approach and adapts its WGSL gradient and blur shaders | zohar |
 | `fonts` | Orbitron, Saira Semi Condensed, Questrial | Google Fonts releases | SIL Open Font License 1.1 | Font files in `ui/fonts/` beside the program, unmodified | zohar (launcher) |
 

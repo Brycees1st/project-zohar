@@ -631,7 +631,7 @@ void zdbg_overlay_set_notices(ZdbgOverlay *o, const char *const *texts, int coun
 
 void zdbg_overlay_set_popups(ZdbgOverlay *o, const ZdbgPopup *popups, int count, int place) {
     o->popups.clear();
-    o->popup_place = place;
+    o->popup_place = std::clamp(place, 0, ZDBG_PLACES - 1);
     for (int i = 0; i < count; i++)
         o->popups.push_back({popups[i].title ? popups[i].title : "", popups[i].text ? popups[i].text : "",
                              popups[i].alpha, popups[i].icon ? popups[i].icon : ""});
@@ -640,8 +640,8 @@ void zdbg_overlay_set_popups(ZdbgOverlay *o, const ZdbgPopup *popups, int count,
 void zdbg_overlay_set_indicators(ZdbgOverlay *o, const char *const *icons, int count, const ZdbgPopup *progress,
                                  const char *progress_icon, int indicator_place, int progress_place) {
     o->challenge_icons.assign(icons, icons + count);
-    o->indicator_place = indicator_place;
-    o->progress_place = progress_place;
+    o->indicator_place = std::clamp(indicator_place, 0, ZDBG_PLACES - 1);
+    o->progress_place = std::clamp(progress_place, 0, ZDBG_PLACES - 1);
     o->progress_shown = progress != nullptr;
     if (progress)
         o->progress = {progress->title ? progress->title : "", progress->text ? progress->text : "", progress->alpha, ""};
@@ -1014,6 +1014,10 @@ ZrGpuTexture *icon_texture(ZdbgOverlay *o, const std::string &path) {
         return nullptr;
     ZrGpuTexture *t = zr_gpu_texture_create(o->gpu, width, height, ZR_GPU_FORMAT_RGBA8,
                                             ZR_GPU_USAGE_SAMPLED | ZR_GPU_USAGE_COPY_DEST);
+    if (!t) {
+        stbi_image_free(pixels);
+        return nullptr;
+    }
     zr_gpu_texture_write(o->gpu, t, 0, 0, width, height, pixels);
     stbi_image_free(pixels);
     o->icons[path] = t;

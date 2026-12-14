@@ -22,6 +22,11 @@
 #include <thread>
 #include <vector>
 
+#include <cerrno>
+
+/* The largest response taken; a real answer from the server is far smaller. */
+constexpr size_t kMaxResponse = 16u * 1024u * 1024u;
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -158,6 +163,8 @@ int http_send(const Request &r, std::string &body) {
     if (parts.lpszExtraInfo)
         object.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
     const bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
+    if (!secure)
+        return 0; /* tokens and passwords go over HTTPS only */
     HINTERNET connection = WinHttpConnect(g_http.session, host, parts.nPort, 0);
     if (!connection)
         return 0;
@@ -187,6 +194,10 @@ int http_send(const Request &r, std::string &body) {
                 }
                 if (available == 0)
                     break;
+                if (body.size() + available > kMaxResponse) {
+                    complete = false;
+                    break;
+                }
                 const size_t at = body.size();
                 body.resize(at + available);
                 DWORD read = 0;
@@ -227,6 +238,8 @@ enum {
     ZCURLOPT_FOLLOWLOCATION = 52,
     ZCURLOPT_NOSIGNAL = 99,
     ZCURLOPT_CONNECTTIMEOUT = 78,
+    ZCURLOPT_PROTOCOLS_STR = 10318,
+    ZCURLOPT_REDIR_PROTOCOLS_STR = 10319,
     ZCURLINFO_RESPONSE_CODE = 0x200002,
     ZCURL_GLOBAL_DEFAULT = 3
 };
@@ -279,7 +292,10 @@ void http_close() {
 }
 
 size_t curl_write(char *data, size_t size, size_t count, void *user) {
-    static_cast<std::string *>(user)->append(data, size * count);
+    std::string *body = static_cast<std::string *>(user);
+    if (body->size() + size * count > kMaxResponse)
+        return 0; /* stops the transfer: a response this large is not taken */
+    body->append(data, size * count);
     return size * count;
 }
 
@@ -292,6 +308,8 @@ int http_send(const Request &r, std::string &body) {
     g_curl.easy_setopt(curl, ZCURLOPT_USERAGENT, g_user_agent.c_str());
     g_curl.easy_setopt(curl, ZCURLOPT_NOSIGNAL, 1L);
     g_curl.easy_setopt(curl, ZCURLOPT_FOLLOWLOCATION, 1L);
+    g_curl.easy_setopt(curl, ZCURLOPT_PROTOCOLS_STR, "https");
+    g_curl.easy_setopt(curl, ZCURLOPT_REDIR_PROTOCOLS_STR, "https");
     g_curl.easy_setopt(curl, ZCURLOPT_CONNECTTIMEOUT, 10L);
     g_curl.easy_setopt(curl, ZCURLOPT_TIMEOUT, 30L);
     g_curl.easy_setopt(curl, ZCURLOPT_WRITEFUNCTION, &curl_write);
@@ -730,12 +748,22 @@ ZACH_API int zach_token_store(const char *data_folder, const char *user, const c
     if (!user || !token)
         return -1;
     const std::string path = token_path(data_folder);
-    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+    /* O_NOFOLLOW: a link in the place of the token file is not written through. */
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, S_IRUSR | S_IWUSR);
     if (fd < 0)
         return -1;
     fchmod(fd, S_IRUSR | S_IWUSR);
     const std::string text = std::string(user) + "\n" + token + "\n";
-    const bool ok = write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+    size_t done = 0;
+    while (done < text.size()) {
+        const ssize_t w = write(fd, text.data() + done, text.size() - done);
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w <= 0)
+            break;
+        done += static_cast<size_t>(w);
+    }
+    const bool ok = done == text.size();
     return close(fd) == 0 && ok ? 0 : -1;
 }
 

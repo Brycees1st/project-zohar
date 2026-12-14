@@ -697,6 +697,9 @@ LauncherSettings *launcher_settings_create(Rml::ElementDocument *document, const
 void launcher_settings_destroy(LauncherSettings *s) {
     if (s && s->rows.input)
         input_capture_cancel(s->rows.input);
+    /* A request still running must not outlive the settings it answers to. */
+    account_cancel();
+    achievement_lists_cancel();
     delete s;
 }
 

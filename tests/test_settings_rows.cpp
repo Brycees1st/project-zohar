@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
     /* ---- Every listed option once, every row with words ---- */
     std::map<std::string, int> seen;
     for (int c = 0; settings_rows_category(c); c++) {
-        ZTEST_CHECK(!settings_rows_category_title(c).empty());
+        ZTEST_CHECK(!settings_rows_category_title(s, c).empty());
         for (const SettingsRow &row : settings_rows_list(&s, c)) {
             if (row.option)
                 seen[zcfg_key(row.option)]++;

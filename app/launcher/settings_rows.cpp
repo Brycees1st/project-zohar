@@ -12,6 +12,7 @@
 #include "zohar/zstr.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -610,7 +611,10 @@ void add_game_achievements(SettingsRows *s, std::vector<SettingsRow> *rows, cons
         row.text = ui_format("launcher.achievements.points", {f[2]});
         row.about = f[7];
         row.locked = !done;
-        row.picture = std::string(folder) + "achievements/badges/" + f[5] + (done ? ".png" : "_lock.png");
+        const bool safe = !f[5].empty() && f[5].size() <= 64 &&
+                          std::all_of(f[5].begin(), f[5].end(), [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; });
+        if (safe)
+            row.picture = std::string(folder) + "achievements/badges/" + f[5] + (done ? ".png" : "_lock.png");
         const std::string date = done ? day(std::atoll(f[4].c_str())) : "";
         if (done)
             row.note = date.empty() ? ui_text("launcher.achievements.done")
