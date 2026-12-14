@@ -55,6 +55,8 @@ struct Request {
     /* One of the two: an answer for rc_client, or a file to write. */
     rc_client_server_callback_t callback = nullptr;
     void *callback_data = nullptr;
+    /* Frees what the callback owns when the request is dropped unanswered at close; null if nothing. */
+    void (*discard)(void *) = nullptr;
     std::string path;
     ZachDownloadDone done = nullptr;
     void *done_user = nullptr;
@@ -391,8 +393,8 @@ void queue(Module *m, Request r) {
     m->wake.notify_one();
 }
 
-void RC_CCONV server_call(const rc_api_request_t *request, rc_client_server_callback_t callback, void *callback_data,
-                          rc_client_t *) {
+void queue_request(const rc_api_request_t *request, rc_client_server_callback_t callback, void *callback_data,
+                   void (*discard)(void *)) {
     Module *m = g_module;
     if (!m) {
         rc_api_server_response_t none = {};
@@ -406,7 +408,13 @@ void RC_CCONV server_call(const rc_api_request_t *request, rc_client_server_call
     r.content_type = request->content_type ? request->content_type : "";
     r.callback = callback;
     r.callback_data = callback_data;
+    r.discard = discard;
     queue(m, std::move(r));
+}
+
+void RC_CCONV server_call(const rc_api_request_t *request, rc_client_server_callback_t callback, void *callback_data,
+                          rc_client_t *) {
+    queue_request(request, callback, callback_data, nullptr);
 }
 
 uint32_t RC_CCONV read_memory(uint32_t address, uint8_t *buffer, uint32_t size, rc_client_t *) {
@@ -606,6 +614,9 @@ ZACH_API void zach_client_destroy(rc_client_t *client) {
     {
         std::lock_guard<std::mutex> hold(m->lock);
         m->stopping = true;
+        for (Request &r : m->waiting)
+            if (r.discard)
+                r.discard(r.callback_data);
         m->waiting.clear();
         m->wake.notify_all();
     }
@@ -622,6 +633,14 @@ ZACH_API void zach_client_destroy(rc_client_t *client) {
     }
     if (m->worker.joinable())
         m->worker.join();
+    /* Answers that came too late to be handed over are discarded, which frees what they own. */
+    {
+        std::lock_guard<std::mutex> hold(m->lock);
+        for (Answer &a : m->answered)
+            if (a.request.discard)
+                a.request.discard(a.request.callback_data);
+        m->answered.clear();
+    }
     rc_client_destroy(m->client);
     http_close();
     g_module = nullptr;
@@ -717,6 +736,13 @@ void RC_CCONV award_answered(const rc_api_server_response_t *server, void *data)
         job->done(result == RC_OK ? 0 : -1, job->done_user);
 }
 
+/* An award dropped at close: its caller hears that it failed, and the job is freed. */
+void discard_award(void *data) {
+    std::unique_ptr<AwardJob> job(static_cast<AwardJob *>(data));
+    if (job->done)
+        job->done(-1, job->done_user);
+}
+
 ZACH_API void zach_award(rc_client_t *client, const char *user, const char *token, uint32_t achievement,
                          ZachAwardDone done, void *done_user) {
     Module *m = g_module;
@@ -737,7 +763,7 @@ ZACH_API void zach_award(rc_client_t *client, const char *user, const char *toke
         return;
     }
     auto *job = new AwardJob{done, done_user};
-    server_call(&request, &award_answered, job, client);
+    queue_request(&request, &award_answered, job, &discard_award);
     rc_api_destroy_request(&request);
 }
 
