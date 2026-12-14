@@ -9,6 +9,7 @@
 #include <SDL3/SDL.h>
 
 #include <cctype>
+#include <algorithm>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -30,6 +31,7 @@ struct AchievementsRun {
     AchievementIndicators progress;                           /* only its progress fields */
     std::string user, token;                                  /* who is signed in, for an unlock sent again */
     std::string game_id;                                      /* the game, for the same */
+    std::vector<uint32_t> session_unlocks;                    /* unlocks this run sent to the client, not yet confirmed */
 };
 
 namespace {
@@ -140,6 +142,20 @@ void pending_sent(int result, void *data) {
     pending_write(sent->file, keep);
 }
 
+/* Takes out the queued unlocks of this run's game that the client has now sent. */
+void pending_done(const std::vector<uint32_t> &sent) {
+    if (!g_run || sent.empty())
+        return;
+    const std::string file = pending_file();
+    std::vector<Pending> keep;
+    for (const Pending &p : pending_read(file)) {
+        const bool ours = p.user == g_run->user && p.game == g_run->game_id;
+        if (!ours || std::find(sent.begin(), sent.end(), p.achievement) == sent.end())
+            keep.push_back(p);
+    }
+    pending_write(file, keep);
+}
+
 /* The list of the launcher's and the menu's Achievements screen, which shows without the network, in
  * the launcher's format (zach.h). The unlocked ones carry when they were, which only a run knows. */
 void write_list(void) {
@@ -181,8 +197,10 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
     case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
         if (e->achievement && e->achievement->id == kUnknownProgramNote)
             break;
-        if (e->achievement)
+        if (e->achievement) {
             pending_add(e->achievement->id);
+            g_run->session_unlocks.push_back(e->achievement->id);
+        }
         if (on(o.popups) && e->achievement)
             show(ui_format("achievements.unlocked", {e->achievement->title ? e->achievement->title : "", std::to_string(e->achievement->points)}),
                  e->achievement->description ? e->achievement->description : "", ACHIEVEMENT_SOUND_UNLOCK,
@@ -216,7 +234,12 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
         break;
     case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_HIDE: g_run->progress = {}; break;
     case RC_CLIENT_EVENT_DISCONNECTED: tell(ui_text("achievements.disconnected")); break;
-    case RC_CLIENT_EVENT_RECONNECTED: tell(ui_text("achievements.reconnected")); break;
+    case RC_CLIENT_EVENT_RECONNECTED:
+        /* The client has sent every unlock it was holding, so the ones of this run are no longer queued. */
+        pending_done(g_run->session_unlocks);
+        g_run->session_unlocks.clear();
+        tell(ui_text("achievements.reconnected"));
+        break;
     case RC_CLIENT_EVENT_SERVER_ERROR:
         zlog_write(g_run->log, ZLOG_WARN, "the server refused %s: %s",
                    e->server_error && e->server_error->api ? e->server_error->api : "a request",
