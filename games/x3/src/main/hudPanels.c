@@ -5985,3 +5985,8 @@ CommandListAState x3_gCommandListA;
 
 /* .bss/.sbss, autobss: the uninitialized data of this file, in address order. */
 static s32 gSelectedPanelChanged;
+
+/* The slot the menu has chosen (3: none), for the achievements (port/x3_achievements.c). */
+int x3_achSelectedSlot(void) {
+    return gSelectedSlot[0];
+}

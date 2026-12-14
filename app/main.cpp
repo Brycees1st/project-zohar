@@ -3,6 +3,7 @@
 #include "autosave.h"
 #include "debug_wiring.h"
 #include "audio_options.h"
+#include "achievement_options.h"
 #include "data_folder.h"
 #include "display.h"
 #include "field_options.h"
@@ -80,6 +81,8 @@ void register_all_strings() {
     autosave_register_options(r, &autosave);
     FieldOptions field;
     field_register_options(r, &field);
+    AchievementOptions achievements;
+    achievement_register_options(r, &achievements);
     for (const ZGameModule *game : app_games()) {
         if (game->register_options)
             game->register_options(r);
@@ -234,6 +237,9 @@ const char kHelp[] = "Usage: zohar [options]\n"
                      "  --line-blend M         game, off or on (video.line_blend)\n"
                      "  --resolution R         internal resolution: 240p, original, 480p, 720p, 1080p, 1440p, 4k\n"
                      "                         or window (video.resolution)\n"
+                     "  --achievements-dump FILE\n"
+                     "                         with achievements on, write the definitions of the disc's\n"
+                     "                         achievement set to FILE when it loads (for developers)\n"
                      "  --help                 show this text\n"
                      "\n"
                      "Example of a fast check of a recording:\n"
@@ -354,6 +360,8 @@ int main(int argc, char **argv) {
             args.settings.push_back("video.window_height=" + (x == std::string::npos ? "" : size.substr(x + 1)));
         } else if (const char *key = display_option_key(argv[i]))
             args.settings.push_back(std::string(key) + "=" + value());
+        else if (!std::strcmp(argv[i], "--achievements-dump"))
+            args.achievements_dump = value();
         else if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
             std::fputs(kHelp, stdout);
             for (const ZGameModule *game : app_games()) {

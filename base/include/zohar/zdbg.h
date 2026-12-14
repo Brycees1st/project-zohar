@@ -45,6 +45,26 @@ bool zdbg_overlay_visible(const ZdbgOverlay *o);
 /* What the entry Settings of the panels' menu bar does: the program opens its settings. Called while the
  * overlay is built. Without it there is no entry. */
 void zdbg_overlay_set_settings(ZdbgOverlay *o, void (*open)(void *user), void *user);
+/* A card over the picture with a title and a line under it: the achievements' popups. */
+typedef struct ZdbgPopup {
+    const char *title;
+    const char *text;
+    float alpha; /* 0 to 1, for the fading in and out */
+    const char *icon; /* a PNG file drawn at the card's left, null or "" for none */
+} ZdbgPopup;
+/* The popups shown now, at a place: 0 to 2 top left, middle and right, 3 to 5 the same at the
+ * bottom. A count of 0 removes them. Drawn where the notices are. */
+void zdbg_overlay_set_popups(ZdbgOverlay *o, const ZdbgPopup *popups, int count, int place);
+/* The achievements' indicators: a boxed icon for each challenge that runs, in a row at one of the six
+ * places of the popups (0 to 5, the same numbers), and one card with the icon of the progress just
+ * made at its own place (null for none). The icons are PNG files; one that cannot be read yet is
+ * tried again. Drawn where the popups are, stacked with them at the same place. */
+#define ZDBG_PLACES 6
+void zdbg_overlay_set_indicators(ZdbgOverlay *o, const char *const *icons, int count, const ZdbgPopup *progress,
+                                 const char *progress_icon, int indicator_place, int progress_place);
+/* The popups' fonts, TrueType files for the title and the line under it. Without them, or when a
+ * file cannot be read, the overlay's own font is used. */
+void zdbg_overlay_set_popup_fonts(ZdbgOverlay *o, const char *title_path, const char *text_path);
 /* A page drawn in one window at the centre, opened and closed apart from the debug panels: the
  * tester's bug note. title is a key of the interface strings (zstr.h) or a plain title. */
 void zdbg_overlay_set_page(ZdbgOverlay *o, const char *title, void (*draw)(void *user), void *user);

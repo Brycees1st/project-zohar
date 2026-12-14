@@ -1,5 +1,6 @@
 #include "launcher_home.h"
 
+#include "achievement_account.h"
 #include "launcher_list.h"
 #include "launcher_mods.h"
 #include "launcher_settings.h"
@@ -106,9 +107,11 @@ const FontFile kFonts[] = {
     {"SairaSemiCondensed-Bold.ttf", "Saira", 700, false},
 };
 
-const char *const kMenuIds[] = {"play", "settings", "mods", "quit"};
+const char *const kMenuIds[] = {"play", "settings", "mods", "achievements", "quit"};
 
 } // namespace
+
+static void home_show_achievements(LauncherHome *h);
 
 struct LauncherHome;
 
@@ -137,10 +140,12 @@ struct LauncherHome {
     int log = 0;
     Codes codes = {};
     LauncherSettings *settings = nullptr; /* its settings screen, or null */
+    bool account_check = false;           /* the sign-in check of the launcher's start, until it is over */
     LauncherMods *mods = nullptr;         /* its Mods screen, or null */
     Screen screen = SCREEN_MAIN;          /* the one that shows */
     bool in_game = false;                 /* a window over a running game */
     bool on_quit = false;                 /* its button under the list has the focus */
+    bool on_achievements = false;         /* and it is the one of the achievements, not Quit */
 
     std::vector<HomeEpisode> episodes;
     int selected = 0;
@@ -371,7 +376,7 @@ void select_step(LauncherHome *h, int step) {
 }
 
 void choose(LauncherHome *h, Rml::Element *item) {
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         if (item && item->GetId() == kMenuIds[i]) {
             if (h->pressed)
                 h->pressed->SetClass("is-pressed", false);
@@ -383,6 +388,8 @@ void choose(LauncherHome *h, Rml::Element *item) {
                 home_show_settings(h, launcher_settings_last_category(h->settings));
             else if (id == "mods")
                 home_show_mods(h, std::max(0, h->selected));
+            else if (id == "achievements")
+                home_show_achievements(h);
             else
                 h->action = id == "play" ? HOME_PLAY : HOME_QUIT;
         }
@@ -397,12 +404,21 @@ void press_key(Rml::Context *c, Rml::Input::KeyIdentifier key) {
 /* The dialog's line to type in, null when the dialog has none. */
 Rml::ElementFormControlInput *dialog_field(const LauncherHome *h) {
     return h->dialog_open && h->dialog.has_field
-               ? rmlui_dynamic_cast<Rml::ElementFormControlInput *>(h->document->GetElementById("dialog-field"))
+               ? rmlui_dynamic_cast<Rml::ElementFormControlInput *>(
+                     h->document->GetElementById(h->dialog.secret ? "dialog-secret" : "dialog-field"))
                : nullptr;
 }
 
 bool field_focused(const LauncherHome *h) {
     return dialog_field(h) && h->context->GetFocusElement() == dialog_field(h);
+}
+
+/* A password shown in the clear is not left in the lines to type in, nor in the kept dialog. */
+void forget_typed(LauncherHome *h) {
+    for (const char *id : {"dialog-field", "dialog-secret"})
+        if (auto *field = rmlui_dynamic_cast<Rml::ElementFormControlInput *>(h->document->GetElementById(id)))
+            field->SetValue("");
+    wipe_secret(h->dialog.field);
 }
 
 Rml::Element *dialog_buttons(LauncherHome *h) {
@@ -444,7 +460,7 @@ void dialog_move(LauncherHome *h, Move move) {
 /* The focus of the Settings and Mods screens goes back to its row. */
 void keep_screen_focus(LauncherHome *h) {
     if (h->on_quit)
-        h->document->GetElementById("quit-row")->Focus();
+        h->document->GetElementById(h->on_achievements ? "achievements-row" : "quit-row")->Focus();
     else if (h->screen == SCREEN_SETTINGS)
         launcher_settings_keep_focus(h->settings);
     else if (h->screen == SCREEN_MODS)
@@ -499,10 +515,19 @@ void move_in_settings(LauncherHome *h, Move move, int size = 1) {
         return;
     }
     if (h->on_quit) {
+        if (move == MOVE_SELECT && h->on_achievements) {
+            set_on_quit(h, false);
+            home_show_achievements(h);
+            return;
+        }
         if (move == MOVE_SELECT)
             h->action = HOME_QUIT;
+        if (move == MOVE_LEFT || move == MOVE_RIGHT) {
+            h->on_achievements = move == MOVE_LEFT;
+            keep_screen_focus(h);
+        }
         if (move == MOVE_UP || move == MOVE_PAGE_UP) {
-            h->on_quit = false;
+            set_on_quit(h, false); /* also when the list is empty and takes no focus */
             launcher_settings_to_end(s);
             if (move == MOVE_PAGE_UP)
                 launcher_settings_move(s, move, size);
@@ -511,13 +536,16 @@ void move_in_settings(LauncherHome *h, Move move, int size = 1) {
             return;
         set_on_quit(h, false);
     } else if (h->in_game && move == MOVE_DOWN && launcher_settings_at_end(s)) {
+        h->on_achievements = false;
         set_on_quit(h, true);
         return;
     }
     if (move != MOVE_BACK) {
         launcher_settings_move(s, move, size);
     } else if (!launcher_settings_back(s)) {
-        if (h->in_game)
+        if (h->in_game && launcher_settings_category(s) >= settings_rows_achievements())
+            home_show_settings(h, launcher_settings_last_category(s));
+        else if (h->in_game)
             h->action = HOME_RESUME;
         else
             home_show_settings(h, -1);
@@ -764,10 +792,20 @@ bool pointer_in_game(LauncherHome *h, Rml::Event &event) {
             launcher_settings_end_live(h->settings); /* a click beside the strip */
         return true;
     }
-    if (launcher_with_class(target, "bar-button")) {
-        if (event.GetId() == Rml::EventId::Mousemove || click)
+    if (Rml::Element *button = launcher_with_class(target, "bar-button")) {
+        const bool achievements = button->GetId() == "achievements-row";
+        if (event.GetId() == Rml::EventId::Mousemove || click) {
+            if (h->on_quit && h->on_achievements != achievements) {
+                h->on_achievements = achievements;
+                keep_screen_focus(h);
+            }
+            h->on_achievements = achievements;
             set_on_quit(h, true);
-        if (click)
+        }
+        if (click && achievements) {
+            set_on_quit(h, false);
+            home_show_achievements(h);
+        } else if (click)
             h->action = HOME_QUIT;
         return true;
     }
@@ -995,6 +1033,11 @@ void home_reload_settings(LauncherHome *h) {
         had->Focus();
 }
 
+/* The Achievements screen: a tab for each game's list, then its settings. */
+static void home_show_achievements(LauncherHome *h) {
+    home_show_settings(h, settings_rows_achievements());
+}
+
 bool home_settings_shown(const LauncherHome *h) {
     return h->screen == SCREEN_SETTINGS;
 }
@@ -1007,12 +1050,29 @@ bool home_capturing(const LauncherHome *h) {
     return h->screen == SCREEN_SETTINGS && launcher_settings_capturing(h->settings);
 }
 
+/* The sign-in dialog of the launcher's start, or of a sign-in asked on the settings screen, is up. */
+bool home_account_asks(LauncherHome *h) {
+    if (h->account_check && !launcher_settings_account_asks(h->settings))
+        h->account_check = false;
+    /* The check alone runs behind everything; only a dialog of it holds the screen. */
+    return h->account_check && launcher_settings_account_dialog(h->settings);
+}
+
+/* The kept sign-in is checked once, at the launcher's start. */
+void home_check_account(LauncherHome *h) {
+    if (h->settings) {
+        launcher_settings_check_account(h->settings);
+        h->account_check = true;
+    }
+}
+
 bool home_settings_question(LauncherHome *h, HomeDialog *dialog) {
-    return h->screen == SCREEN_SETTINGS && launcher_settings_question(h->settings, dialog);
+    const bool asks = home_account_asks(h);
+    return (h->screen == SCREEN_SETTINGS || asks) && launcher_settings_question(h->settings, dialog);
 }
 
 void home_settings_answer(LauncherHome *h, int choice, const std::string &text) {
-    if (h->screen == SCREEN_SETTINGS && choice != HOME_DIALOG_NONE)
+    if ((h->screen == SCREEN_SETTINGS || home_account_asks(h)) && choice != HOME_DIALOG_NONE)
         launcher_settings_answer(h->settings, choice, text);
 }
 
@@ -1222,6 +1282,7 @@ void home_update(LauncherHome *h, const std::vector<HomeEpisode> &episodes, cons
     set_text(h->document, "play-text", ui_text("launcher.play"));
     set_text(h->document, "settings-text", ui_text("launcher.settings"));
     set_text(h->document, "mods-text", ui_text("launcher.mods"));
+    set_text(h->document, "achievements-text", ui_text("settings.group.achievements"));
     set_text(h->document, "quit-text", ui_text("launcher.quit"));
     const bool swap_confirm = launcher_swap_confirm(h);
     set_text(h->document, "prompt-episode", ui_text("launcher.home.change_episode"));
@@ -1241,14 +1302,19 @@ void home_update(LauncherHome *h, const std::vector<HomeEpisode> &episodes, cons
         set_text(h->document, "next-key", category_key(h->pad_family, true));
         const std::string clear = launcher_settings_clear_text(h->settings);
         const std::string reset = launcher_settings_reset_text(h->settings);
-        set_text(h->document, "prompt-select-2", launcher_settings_select_text(h->settings));
+        const std::string select = launcher_settings_select_text(h->settings);
+        set_text(h->document, "prompt-select-2", select);
+        /* Nothing to choose, as on an achievement: no key stands alone. */
+        h->document->GetElementById("prompt-select-2")->GetParentNode()->SetClass("is-hidden", select.empty());
         if (!clear.empty())
             set_text(h->document, "prompt-clear", clear);
         h->document->GetElementById("prompt-clear-box")->SetClass("is-hidden", clear.empty());
         if (!reset.empty())
             set_text(h->document, "prompt-reset", reset);
         h->document->GetElementById("prompt-reset-box")->SetClass("is-hidden", reset.empty());
-        const bool resumes = h->in_game && !launcher_settings_on_page(h->settings);
+        /* From the Achievements tabs, Back goes to the settings first. */
+        const bool resumes = h->in_game && !launcher_settings_on_page(h->settings) &&
+                             launcher_settings_category(h->settings) < settings_rows_achievements();
         set_text(h->document, "prompt-back", ui_text(resumes ? "launcher.game.resume" : "launcher.options.back"));
         if (h->in_game) {
             std::string name, value;
@@ -1263,7 +1329,8 @@ void home_update(LauncherHome *h, const std::vector<HomeEpisode> &episodes, cons
                 set_key(h->document, "live-key", back_key(h->pad_family, swap_confirm));
                 set_text(h->document, "live-done", ui_text("launcher.game.done"));
             }
-            set_text(h->document, "quit-row-text", ui_text("launcher.game.quit"));
+            set_text(h->document, "quit-row-text", ui_text("launcher.quit"));
+            set_text(h->document, "achievements-row-text", ui_text("settings.group.achievements"));
         }
     } else if (h->screen == SCREEN_MODS) {
         set_key(h->document, "move-key", select_key(h->pad_family, swap_confirm));
@@ -1305,6 +1372,7 @@ void home_set_dialog(LauncherHome *h, const HomeDialog *dialog) {
         if (!h->dialog_open)
             return;
         h->dialog_open = false;
+        forget_typed(h);
         h->dialog = HomeDialog();
         h->dialog_choice = HOME_DIALOG_NONE;
         h->dialog_focused = 0;
@@ -1350,8 +1418,15 @@ void home_set_dialog(LauncherHome *h, const HomeDialog *dialog) {
     }
 
     /* The field keeps what is typed while the dialog asks for the same. */
-    const bool field_shown = dialog->has_field && (opened || !h->dialog.has_field || dialog->field != h->dialog.field);
+    const bool field_shown = dialog->has_field && (opened || !h->dialog.has_field || dialog->field != h->dialog.field || dialog->secret != h->dialog.secret);
     show("dialog-field-box", dialog->has_field);
+    /* A password has a field of its own: changing the type of a shown field leaves it blank. */
+    show("dialog-field", !dialog->secret);
+    show("dialog-secret", dialog->secret);
+    if (dialog->secret != h->dialog.secret)
+        if (auto *other = rmlui_dynamic_cast<Rml::ElementFormControlInput *>(
+                d->GetElementById(dialog->secret ? "dialog-field" : "dialog-secret")))
+            other->SetValue("");
     bool same = !opened && dialog->buttons.size() == h->dialog.buttons.size();
     for (size_t i = 0; same && i < dialog->buttons.size(); i++)
         same =
@@ -1381,6 +1456,10 @@ void home_set_dialog(LauncherHome *h, const HomeDialog *dialog) {
         if (next)
             next->Focus();
     }
+    if (!dialog->has_field)
+        forget_typed(h);
+    else
+        wipe_secret(h->dialog.field);
     h->dialog = *dialog;
     if (field_shown) {
         d->UpdateDocument();
