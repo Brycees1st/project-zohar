@@ -1571,9 +1571,9 @@ int app_run_session(const AppArgs &args) {
     detectors_start(detector_start);
     /* The automatic save, with its debug action, before the actions of the command line are queued. */
     s.game_autosave = autosave_start(game, autosave_options, detector_start.deterministic, autosave_notify, &s, s.log);
-    /* RetroAchievements, never in a run that replays, steps, is hidden or takes no input: what it
-     * would send is no play. */
-    if (!detector_start.deterministic && !args.hidden && !args.no_input) {
+    /* RetroAchievements, never in a run that replays, steps, is hidden, takes no input or starts with
+     * debug actions: what it would send is no play. */
+    if (!detector_start.deterministic && !args.hidden && !args.no_input && args.debug_actions.empty()) {
         AchievementsStart achievements;
         achievements.options = &achievement_options;
         achievements.game = game;

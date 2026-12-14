@@ -4,6 +4,7 @@
 #include "common.h"
 #include "main/xgl_render.h"
 #include "main/game_data.h"
+#include "main/msg_slot_core.h"
 #include "main/pt_member.h"
 #include "main/xgl_mc_request.h"
 #include "ov01/battle_init.h"
@@ -17,6 +18,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+
+extern MsgWindow x2_msgWindow;
 
 /* The set's two discs. The second has a program of its own, so its data carry both serial numbers. */
 static const ZGameAchievementDisc kDiscs[] = {
@@ -33,10 +36,8 @@ extern short x2_dataBoxQuantityTable3[0x100];
 extern short x2_dataBoxQuantityTable4[0x100];
 extern PartyTakenBits x2_ptMemberTakenTable[10];
 extern unsigned char x2_questFlags[];
-extern long long x2_xglCdArenaBytes;
 extern int x2_achSwimsuitShown(void); /* main/save_screen.c */
 extern int x2_battleResultState;
-extern unsigned char *x2_xglCdArenaStart;
 extern unsigned char x2_mapSceneScriptBuffer[0x20000];
 
 /* The values the set reads are laid out as the original had them; these hold the port's copies to it. */
@@ -73,8 +74,7 @@ static const Mapped kMapped[] = {
 
 /* The original's addresses of what needs more than a copy. */
 #define ENDING_ADDRESS 0x0011FBB4     /* two words that the ending leaves behind */
-#define ARENA_ADDRESS 0x00888800      /* the first block the disc arena hands out */
-#define ARENA_SIZE 0x00078000         /* as far as the set reads, short of the battle code */
+#define PUZZLE_TEXT_ADDRESS 0x00888800   /* "lass Upg" of the bookstore puzzle's reward line in the original's memory */
 #define SWIMSUIT_TEXT_ADDRESS 0x008DAF3C /* "Geri" of "Geriatric Swimsuit" in the original's print queue */
 #define UNIT_MODELS_ADDRESS 0x00804930 /* three halfwords: the models of the party's units in battle */
 #define UNIT_SLOTS_ADDRESS 0x00ABBDF0 /* nine unit objects */
@@ -92,6 +92,19 @@ static const Mapped kMapped[] = {
 #define BATTLE_SCRIPT_SIZE 0x12000
 
 #define MAP_ID_GAME_END 0x1B91 /* game_over.c's name */
+
+/* Whether the message window shows the reward of the bookstore's hardest puzzle, "You obtained Class Upgrade C
+ * x10!". The set knows it by those letters where the original had the line in memory. */
+static int puzzle_reward_shown(void) {
+    for (int i = 0; i <= x2_msgWindow.current_index && i < MSG_SLOT_COUNT; i++) {
+        const MsgSlot *slot = &x2_msgWindow.slots[i];
+
+        if (slot->slot_type == MSG_SLOT_TYPE_TEXT && (slot->flags & MSG_SLOT_ACTIVE) && slot->u.text.start != NULL &&
+            strstr(slot->u.text.start, "Class Upgrade") != NULL)
+            return 1;
+    }
+    return 0;
+}
 
 /* The models of the party's units, in the order of their unit slots, as the original's loader listed them. */
 static void unit_models(uint16_t models[3]) {
@@ -144,17 +157,11 @@ static int read_byte(uint32_t address, uint8_t *out) {
         unit_models(models);
         *out = ((const uint8_t *)models)[address - UNIT_MODELS_ADDRESS];
         return 1;
-    } else if (address >= SWIMSUIT_TEXT_ADDRESS && address < SWIMSUIT_TEXT_ADDRESS + 4 && x2_achSwimsuitShown()) {
-        *out = (uint8_t)"Geri"[address - SWIMSUIT_TEXT_ADDRESS];
+    } else if (address >= SWIMSUIT_TEXT_ADDRESS && address < SWIMSUIT_TEXT_ADDRESS + 4) {
+        *out = x2_achSwimsuitShown() ? (uint8_t)"Geri"[address - SWIMSUIT_TEXT_ADDRESS] : 0;
         return 1;
-    } else if (address >= ARENA_ADDRESS && address < ARENA_ADDRESS + ARENA_SIZE) {
-        /* Zero while nothing has opened the arena. */
-        const uintptr_t first = ((uintptr_t)x2_xglCdArenaStart + 0x7FF) & ~(uintptr_t)0x7FF;
-
-        /* The arena can be smaller than what the set reads: zero past its end. */
-        const long long end = (long long)(first - (uintptr_t)x2_xglCdArenaStart) + (long long)(address - ARENA_ADDRESS);
-
-        *out = x2_xglCdArenaStart != NULL && end < x2_xglCdArenaBytes ? ((const uint8_t *)first)[address - ARENA_ADDRESS] : 0;
+    } else if (address >= PUZZLE_TEXT_ADDRESS && address < PUZZLE_TEXT_ADDRESS + 8) {
+        *out = puzzle_reward_shown() ? (uint8_t)"lass Upg"[address - PUZZLE_TEXT_ADDRESS] : 0;
         return 1;
     } else if (address >= UNIT_SLOTS_ADDRESS && address < UNIT_SLOTS_ADDRESS + 9 * UNIT_SLOT_SIZE) {
         const uint32_t offset = (address - UNIT_SLOTS_ADDRESS) % UNIT_SLOT_SIZE;
