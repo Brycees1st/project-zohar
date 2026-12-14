@@ -43,6 +43,7 @@ struct VertexOut {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
     @location(1) @interpolate(flat) record: u32,
+    @location(2) @interpolate(flat) clip_tol: f32,
 }
 
 fn row_point(m: mat4x4f, p: vec3f) -> vec3f {
@@ -78,24 +79,33 @@ fn vs_shadow_receiver(in: VertexIn, @builtin(instance_index) index: u32) -> Vert
         }
     }
     let world = row_point(item.matrix, p);
+    let m = cascades[record.cascade];
     var out: VertexOut;
-    out.position = cascades[record.cascade] * vec4f(world, 1.0);
+    out.position = m * vec4f(world, 1.0);
     out.uv = vec2f((in.st.x + record.scroll.x) * record.window.x + record.window.y,
                    (in.st.y + record.scroll.y) * record.window.z + record.window.w);
     out.record = index;
+    out.clip_tol = 0.08 * length(vec3f(m[0].z, m[1].z, m[2].z));
     return out;
 }
 
-fn receiver_peel_discard(pos: vec4f, cascade: u32, tile_shift: u32) -> bool {
+fn receiver_peel_discard(pos: vec4f, cascade: u32, tile_shift: u32, clip_tol: f32) -> bool {
     let px = vec2i(pos.xy);
     let layer = i32(cascade);
     let tile_min = textureLoad(receiver_tiles, px >> vec2u(tile_shift), layer, 0).x;
     if (tile_min >= 1.0) {
         return true;
     }
-    let texel_caster = textureLoad(caster_depth, px, layer, 0);
-    let min_caster = select(tile_min, texel_caster, texel_caster < 1.0);
-    return pos.z <= min_caster;
+    // caster_depth holds the farthest dynamic caster depth at this texel (0.0 where empty).
+    // Only discard static-map surfaces when the caster extends meaningfully past them (> 8 cm in
+    // world space along the light ray): limbs standing in front of furniture (cf0070) easily exceed
+    // 8 cm and keep their full floor shadow, whereas seated hands/clothes clipping a few cm into a
+    // thin bench seat (ev3300) do not punch holes through the bench into the floor underneath.
+    let texel_caster_max = textureLoad(caster_depth, px, layer, 0);
+    if (texel_caster_max <= 0.0) {
+        return true;
+    }
+    return pos.z <= texel_caster_max - clip_tol;
 }
 
 fn shadow_alpha_passes(mode: u32, alpha: f32, reference: f32) -> bool {
@@ -114,7 +124,7 @@ fn shadow_alpha_passes(mode: u32, alpha: f32, reference: f32) -> bool {
 @fragment
 fn fs_shadow_receiver(in: VertexOut) {
     let record = records[in.record];
-    if (receiver_peel_discard(in.position, record.cascade, 3u)) {
+    if (receiver_peel_discard(in.position, record.cascade, 3u, in.clip_tol)) {
         discard;
     }
 }
@@ -122,7 +132,7 @@ fn fs_shadow_receiver(in: VertexOut) {
 @fragment
 fn fs_shadow_receiver_16(in: VertexOut) {
     let record = records[in.record];
-    if (receiver_peel_discard(in.position, record.cascade, 4u)) {
+    if (receiver_peel_discard(in.position, record.cascade, 4u, in.clip_tol)) {
         discard;
     }
 }
@@ -132,7 +142,7 @@ fn fs_shadow_receiver_alpha(in: VertexOut) {
     let record = records[in.record];
     let alpha = floor(textureSample(tex, samp, in.uv).a * 255.0 + 0.5);
     if (!shadow_alpha_passes(record.alpha_test, alpha, f32(record.alpha_ref)) ||
-        receiver_peel_discard(in.position, record.cascade, 3u)) {
+        receiver_peel_discard(in.position, record.cascade, 3u, in.clip_tol)) {
         discard;
     }
 }
@@ -142,7 +152,7 @@ fn fs_shadow_receiver_alpha_16(in: VertexOut) {
     let record = records[in.record];
     let alpha = floor(textureSample(tex, samp, in.uv).a * 255.0 + 0.5);
     if (!shadow_alpha_passes(record.alpha_test, alpha, f32(record.alpha_ref)) ||
-        receiver_peel_discard(in.position, record.cascade, 4u)) {
+        receiver_peel_discard(in.position, record.cascade, 4u, in.clip_tol)) {
         discard;
     }
 }

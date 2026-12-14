@@ -1446,7 +1446,7 @@ void x1_menuStatPreObjDraw(ObjectTask *task) {
 }
 
 int x1_objCmdNext(ObjectTask *task);
-int x1_objHatoVec(ObjectTask *task, int direction);
+void x1_objHatoVec(ObjectTask *task, int direction);
 int x1_objStdMove(ObjectTask *task);
 
 /*

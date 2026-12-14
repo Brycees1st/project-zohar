@@ -11,6 +11,7 @@
 #include <RmlUi/Core.h>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 
 namespace {
@@ -45,6 +46,8 @@ struct Place {
     SettingsPage page;
     int focus = -1;
     float scroll = 0.0f;
+    bool has_row = false;
+    SettingsRow row;
 };
 
 /* A row as the document has it. */
@@ -67,6 +70,8 @@ struct LauncherSettings {
     std::vector<Shown> shown;
     SettingsPage page;
     std::vector<Place> before; /* the pages it was opened from */
+    SettingsMemory memory;     /* remembered row and scroll per category */
+    bool shown_category = false;
     int focus = -1; /* the index in shown of the row with the focus */
     int link = SETTINGS_LINK_NONE;
     SettingsRow link_row;
@@ -215,6 +220,29 @@ void focus_step(LauncherSettings *s, int step) {
             launcher_list_reveal(s->list, s->shown[static_cast<size_t>(i)].element);
             return;
         }
+    }
+}
+
+void focus_page(LauncherSettings *s, int direction) {
+    const int count = static_cast<int>(s->shown.size());
+    if (s->focus < 0 || s->focus >= count)
+        return;
+    s->list.document->UpdateDocument();
+    const float page = std::max(1.0f, s->list.rows->GetClientHeight() * 0.85f);
+    const float start_y = s->shown[static_cast<size_t>(s->focus)].element->GetAbsoluteOffset(Rml::BoxArea::Border).y;
+    int target = -1;
+    for (int i = s->focus + direction; i >= 0 && i < count; i += direction) {
+        if (!s->shown[static_cast<size_t>(i)].enabled)
+            continue;
+        target = i;
+        const float y = s->shown[static_cast<size_t>(i)].element->GetAbsoluteOffset(Rml::BoxArea::Border).y;
+        if (std::fabs(y - start_y) >= page)
+            break;
+    }
+    if (target >= 0) {
+        set_focus(s, target);
+        launcher_list_reveal(s->list, s->shown[static_cast<size_t>(target)].element);
+        launcher_list_mark_edges(s->list);
     }
 }
 
@@ -452,6 +480,54 @@ void reset_row(LauncherSettings *s) {
     s->stale = true;
     if (row.setting == SETTINGS_CONTROL_DEVICE || row.setting == SETTINGS_CONTROL_EDIT)
         launcher_settings_reload(s);
+}
+
+/* Clears/unbinds the focused binding row (all sources, or keyboard/gamepad side only). */
+void clear_row(LauncherSettings *s, int scope) {
+    if (s->focus < 0)
+        return;
+    const SettingsRow row = s->shown[static_cast<size_t>(s->focus)].row;
+    if (s->page.kind == SETTINGS_PAGE_SOURCES && row.setting == SETTINGS_CONTROL_MODE) {
+        settings_remove_source(&s->rows, s->page, row.slot);
+        launcher_settings_reload(s);
+        return;
+    }
+    if (!settings_row_can_clear(&s->rows, row))
+        return;
+    settings_row_clear(&s->rows, row, scope);
+    press(s, s->focus, zp_time_ns() + kRowPressNs);
+    s->stale = true;
+}
+
+bool is_inside(Rml::Element *node, Rml::Element *ancestor) {
+    for (; node && ancestor; node = node->GetParentNode())
+        if (node == ancestor)
+            return true;
+    return false;
+}
+
+void save_category_place(LauncherSettings *s) {
+    if (!s->shown_category)
+        return;
+    SettingsCategoryPlace place;
+    int category = s->page.category;
+    if (s->before.empty()) {
+        place.focus = std::max(0, s->focus);
+        place.scroll = s->list.rows ? s->list.rows->GetScrollTop() : 0.0f;
+        if (s->focus >= 0 && s->focus < static_cast<int>(s->shown.size())) {
+            place.has_row = true;
+            place.row = s->shown[static_cast<size_t>(s->focus)].row;
+        }
+    } else {
+        const Place &root = s->before.front();
+        category = root.page.category;
+        place.focus = std::max(0, root.focus);
+        place.scroll = root.scroll;
+        place.has_row = root.has_row;
+        place.row = root.row;
+    }
+    s->memory.last_category = category;
+    s->memory.categories[category] = place;
 }
 
 std::string owner_name(const InputOwner &owner) {
@@ -709,6 +785,7 @@ int launcher_settings_category(const LauncherSettings *s) {
 void launcher_settings_show(LauncherSettings *s, int category) {
     if (!settings_rows_category_present(s->rows, category))
         return;
+    save_category_place(s);
     /* Each entering of the screen, and each return to its list, fetches anew; between two episodes' lists nothing is fetched again. */
     const bool between_lists = settings_rows_achievement_list(s->page.category) && settings_rows_achievement_list(category);
     s->page = SettingsPage();
@@ -716,6 +793,8 @@ void launcher_settings_show(LauncherSettings *s, int category) {
     s->before.clear();
     if (settings_rows_achievement_list(category) && !s->rows.in_game && !between_lists)
         s->lists_wanted = true;
+    s->shown_category = true;
+    s->memory.last_category = category;
     /* The settings and the Achievements screen each show their own tabs. */
     const bool achievements = category >= settings_rows_achievements();
     /* The list's boxes take the whole width, with nothing beside them. */
@@ -725,11 +804,56 @@ void launcher_settings_show(LauncherSettings *s, int category) {
         s->tabs->GetChild(i)->SetClass("is-other", (i >= settings_rows_achievements()) != achievements ||
                                                   !settings_rows_category_present(s->rows, i));
     }
-    show_page(s, 0, 0.0f);
+    const auto it = s->memory.categories.find(category);
+    if (it != s->memory.categories.end()) {
+        show_page(s, it->second.focus, it->second.scroll);
+        if (it->second.has_row) {
+            for (size_t i = 0; i < s->shown.size(); i++) {
+                if (s->shown[i].enabled && same_row(s->shown[i].row, it->second.row)) {
+                    set_focus(s, static_cast<int>(i));
+                    break;
+                }
+            }
+        }
+        if (s->focus >= 0)
+            launcher_list_reveal(s->list, s->shown[static_cast<size_t>(s->focus)].element);
+        launcher_list_mark_edges(s->list);
+    } else {
+        show_page(s, 0, 0.0f);
+    }
 }
 
+void launcher_settings_hide(LauncherSettings *s) {
+    if (!s)
+        return;
+    save_category_place(s);
+    s->shown_category = false;
+}
+
+int launcher_settings_last_category(const LauncherSettings *s) {
+    if (!s)
+        return 0;
+    return settings_rows_category(s->memory.last_category) ? s->memory.last_category : 0;
+}
+
+SettingsMemory launcher_settings_memory(const LauncherSettings *s) {
+    return s ? s->memory : SettingsMemory{};
+}
+
+void launcher_settings_set_memory(LauncherSettings *s, const SettingsMemory &memory) {
+    if (s)
+        s->memory = memory;}
+
 void launcher_settings_open(LauncherSettings *s, const SettingsPage &page) {
-    s->before.push_back({s->page, s->focus, s->list.rows->GetScrollTop()});
+    Place place;
+    place.page = s->page;
+    place.focus = s->focus;
+    place.scroll = s->list.rows->GetScrollTop();
+    if (s->focus >= 0 && s->focus < static_cast<int>(s->shown.size())) {
+        place.has_row = true;
+        place.row = s->shown[static_cast<size_t>(s->focus)].row;
+    }
+    s->before.push_back(place);
     const int category = s->page.category;
     s->page = page;
     s->page.category = category;
@@ -798,17 +922,35 @@ std::string launcher_settings_reset_text(const LauncherSettings *s) {
     return defaults ? ui_text("launcher.options.default") : "";
 }
 
+std::string launcher_settings_clear_text(LauncherSettings *s) {
+    if (s->focus < 0 || s->left || s->page.kind == SETTINGS_PAGE_SOURCES)
+        return "";
+    return settings_row_can_clear(&s->rows, s->shown[static_cast<size_t>(s->focus)].row)
+               ? ui_text("launcher.controls.clear")
+               : "";
+}
+
 void launcher_settings_move(LauncherSettings *s, HomeMove move, int size) {
     launcher_settings_keep_focus(s);
     switch (move) {
     case MOVE_UP: focus_step(s, -1); break;
     case MOVE_DOWN: focus_step(s, 1); break;
+    case MOVE_PAGE_UP: focus_page(s, -1); break;
+    case MOVE_PAGE_DOWN: focus_page(s, 1); break;
     case MOVE_LEFT: step_value(s, -size); break;
     case MOVE_RIGHT: step_value(s, size); break;
     case MOVE_SELECT: choose(s); break;
     case MOVE_RESET: reset_row(s); break;
+    case MOVE_CLEAR: clear_row(s, SETTINGS_CLEAR_ALL); break;
     case MOVE_PREV:
-    case MOVE_NEXT: launcher_settings_show(s, s->page.category + (move == MOVE_PREV ? -1 : 1)); break;
+    case MOVE_NEXT: {
+        int count = 0;
+        while (settings_rows_category(count))
+            count++;
+        if (count > 0)
+            launcher_settings_show(s, (s->page.category + (move == MOVE_PREV ? count - 1 : 1)) % count);
+        break;
+    }
     default: break;
     }
 }
@@ -862,6 +1004,14 @@ void launcher_settings_end_live(LauncherSettings *s) {
 
 HomeMove launcher_settings_pointer(LauncherSettings *s, Rml::Event &event) {
     Rml::Element *target = event.GetTargetElement();
+    if (event == Rml::EventId::Click) {
+        for (Rml::Element *p = target; p; p = p->GetParentNode()) {
+            if (p->GetId() == "prompt-clear-box") {
+                clear_row(s, SETTINGS_CLEAR_ALL);
+                return MOVE_NONE;
+            }
+        }
+    }
     if (Rml::Element *tab = launcher_with_class(target, "category")) {
         for (int i = 0; event == Rml::EventId::Click && i < s->tabs->GetNumChildren(); i++)
             if (s->tabs->GetChild(i) == tab)
@@ -881,10 +1031,24 @@ HomeMove launcher_settings_pointer(LauncherSettings *s, Rml::Event &event) {
             set_focus(s, index);
         if (event != Rml::EventId::Mousedown || launcher_with_class(target, "path-clear"))
             return MOVE_NONE;
+        const int button = event.GetParameter("button", 0);
+        if (button == 1) {
+            const Shown &shown = s->shown[static_cast<size_t>(index)];
+            if (shown.row.kind == SETTINGS_ROW_BIND) {
+                const int scope = is_inside(target, shown.value) ? SETTINGS_CLEAR_KEYBOARD
+                                  : is_inside(target, shown.pad) ? SETTINGS_CLEAR_GAMEPAD
+                                                                 : SETTINGS_CLEAR_ALL;
+                clear_row(s, scope);
+            } else if ((shown.row.kind == SETTINGS_ROW_ITEM && shown.row.page == SETTINGS_PAGE_SOURCES) ||
+                       (s->page.kind == SETTINGS_PAGE_SOURCES && shown.row.setting == SETTINGS_CONTROL_MODE)) {
+                clear_row(s, SETTINGS_CLEAR_ALL);
+            }
+            return MOVE_NONE;
+        }
         if (Rml::Element *arrow = launcher_with_class(target, "arrow")) {
-            if (event.GetParameter("button", 0) == 0)
+            if (button == 0)
                 return arrow->IsClassSet("arrow-left") ? MOVE_LEFT : MOVE_RIGHT;
-        } else if (activates(s, s->shown[static_cast<size_t>(index)].row)) {
+        } else if (button == 0 && activates(s, s->shown[static_cast<size_t>(index)].row)) {
             press(s, index, zp_time_ns() + kRowPressNs);
         }
     } else if (event == Rml::EventId::Click) {

@@ -890,7 +890,8 @@ static void nml_cull_census_group(NmlBlockGroup *group, int step, int viewport, 
         unsigned char draw;
 
         if (s_nAnotherStudio != 0 && (layout->fields.viewportFlags[viewport] != 0 ||
-                                      ((layout->fields.clipMasks[viewport] >> viewport) & 1) != 0)) {
+                                      (layout->fields.clipMasks != 0 &&
+                                       ((layout->fields.clipMasks[s_aBlockIndex[index]] >> viewport) & 1) != 0))) {
             color |= ZR_CULL_WINDOW;
         }
         memcpy(block.sphere, &s_aBlockSphere[index], sizeof(block.sphere));
@@ -1877,8 +1878,9 @@ static void nml_draw_program(NmlModelBlock *block, LayoutStore *layout, int bloc
     if (x1_key_kind(item.key) == X1_KEY_ACTOR) {
         item.flags |= ZR_ITEM_NO_CONTACT_CAST;
     }
-    /* Eye materials use NML_MATERIAL_REFLECT for a stylized anime catchlight, not mirror SSR. */
-    if ((layout->fields.render_status & NML_RENDER_FACE_MODEL) && strstr(block->name, x1_eyeMaterialName) != 0) {
+    /* Eye and lens materials use NML_MATERIAL_REFLECT for a stylized anime catchlight, not mirror SSR. */
+    if ((layout->fields.render_status & NML_RENDER_FACE_MODEL) &&
+        (strstr(block->name, x1_eyeMaterialName) != 0 || strstr(block->name, x1_lenz_name) != 0)) {
         item.flags |= ZR_ITEM_NO_SSR;
     }
     item.part_matrix = s_flush.part;
@@ -2097,10 +2099,13 @@ static void nml_shadow_block(NmlModelBlock *block, LayoutStore *layout, int alph
     }
 }
 
-/* Whether a block of a group casts: a block of a caster's entry, not of the map. The render
- * services leave out its painted blocks themselves. */
-static int nml_shadow_casts(const NmlBlockGroup *group, const LayoutStore *layout) {
-    return layout->fields.shadowCaster != 0 && (group->flags & NML_GROUP_MAP) == 0;
+/* Whether a block of a group casts: a block of a caster's entry, not of the map, and not an unlit
+ * self-illuminated material (NML_MATERIAL_LIGHT_PARA: space skyboxes like mobj_133/mobj_134 even
+ * when loaded as actors, glowing panels). The render services leave out its painted blocks
+ * themselves. */
+static int nml_shadow_casts(const NmlBlockGroup *group, const LayoutStore *layout, const NmlModelBlock *material) {
+    return layout->fields.shadowCaster != 0 && (group->flags & NML_GROUP_MAP) == 0 &&
+           (material->materialFlags & NML_MATERIAL_LIGHT_PARA) == 0;
 }
 
 /*
@@ -2167,7 +2172,7 @@ static void nml_shadow_casters(int viewport, StudioCamera *camera) {
             LayoutStore *layout = s_apModelLayout[s_aBlockLayout[blockIndex]];
             ZrCullBlock cull;
 
-            if (!nml_shadow_casts(group, layout)) {
+            if (!nml_shadow_casts(group, layout, material)) {
                 continue;
             }
             memcpy(cull.sphere, &s_aBlockSphere[blockIndex], sizeof(cull.sphere));
@@ -2198,7 +2203,7 @@ static void nml_shadow_casters(int viewport, StudioCamera *camera) {
             LayoutStore *layout = s_apModelLayout[s_aBlockLayout[blockIndex]];
             ZrCullBlock cull;
 
-            if (!nml_shadow_casts(group, layout) || (material->materialFlags & 4) == 0 ||
+            if (!nml_shadow_casts(group, layout, material) || (material->materialFlags & 4) == 0 ||
                 (material->materialFlags & (NML_MATERIAL_BLEND_ADD | NML_MATERIAL_BLEND_SUB)) != 0) {
                 continue;
             }

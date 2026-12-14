@@ -1,6 +1,7 @@
 #include "game_menu.h"
 
 #include "launcher_home.h"
+#include "launcher_settings.h"
 #include "path_pick.h"
 #include "ui_strings.h"
 
@@ -49,6 +50,7 @@ struct GameMenu {
     LauncherHome *home = nullptr; /* from an opening until it has been closed for a while */
     bool open = false, shown = false;
     int category = 0; /* where it opens */
+    SettingsMemory memory; /* remembered category, focused row, and scroll across reopenings */
     bool asks = false; /* the question before quitting */
     bool quits = false;
     bool typing = false;
@@ -83,7 +85,7 @@ void game_menu_open(GameMenu *m, const std::string &category) {
     if (m->open)
         return;
     m->open = true;
-    m->category = category_of(category);
+    m->category = category.empty() ? m->memory.last_category : category_of(category);
 }
 
 bool game_menu_is_open(const GameMenu *m) {
@@ -130,6 +132,7 @@ static void close_menu(GameMenu *m) {
     zp_set_cursor(ZP_CURSOR_DEFAULT);
     home_set_dialog(m->home, nullptr);
     home_show_settings(m->home, -1);
+    home_settings_memory(m->home, &m->memory);
     zr_context_set_interface(m->render, nullptr);
 }
 
@@ -144,6 +147,7 @@ static bool show_menu(GameMenu *m) {
             return false;
         }
         home_set_settings(m->home, m->rows);
+        home_set_settings_memory(m->home, &m->memory);
         zlog_write(m->log, ZLOG_INFO, "the settings window was loaded in %.1f ms",
                    static_cast<double>(zp_time_ns() - start) / 1e6);
     }

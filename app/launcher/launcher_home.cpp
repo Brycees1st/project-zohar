@@ -45,8 +45,9 @@ int source_code(const char *text) {
 
 struct Codes {
     int up, down, left, right, enter, keypad_enter, space, escape, backspace, data, reset, prev, next;
-    int pad_up, pad_down, pad_left, pad_right, pad_south, pad_east, pad_west, pad_prev, pad_next;
-    int axis_x, axis_y;
+    int page_up, page_down;
+    int pad_up, pad_down, pad_left, pad_right, pad_south, pad_east, pad_west, pad_north, pad_prev, pad_next;
+    int axis_x, axis_y, raxis_x, raxis_y;
     int remove, home, end;
     int pad_start, pad_select;
 };
@@ -58,6 +59,8 @@ Codes read_codes() {
     c.remove = source_code("key:Delete");
     c.home = source_code("key:Home");
     c.end = source_code("key:End");
+    c.page_up = source_code("key:PageUp");
+    c.page_down = source_code("key:PageDown");
     c.left = source_code("key:Left");
     c.right = source_code("key:Right");
     c.enter = source_code("key:Return");
@@ -76,12 +79,15 @@ Codes read_codes() {
     c.pad_south = source_code("pad:south");
     c.pad_east = source_code("pad:east");
     c.pad_west = source_code("pad:west");
+    c.pad_north = source_code("pad:north");
     c.pad_prev = source_code("pad:leftshoulder");
     c.pad_next = source_code("pad:rightshoulder");
     c.pad_start = source_code("pad:start");
     c.pad_select = source_code("pad:back");
     c.axis_x = source_code("axis:leftx+");
     c.axis_y = source_code("axis:lefty+");
+    c.raxis_x = source_code("axis:rightx+");
+    c.raxis_y = source_code("axis:righty+");
     return c;
 }
 
@@ -181,6 +187,11 @@ struct LauncherHome {
     bool stick_waits = false;      /* the stick was bound: it does nothing until it is let go */
     bool stick_waits_seen = false; /* saw the stick still deflected right after capture ended */
     uint64_t stick_waits_until_ns = 0;
+    Move rstick = MOVE_NONE; /* right stick horizontal: Page Up / Page Down in settings */
+    int rstick_x = 0, rstick_y = 0;
+    bool rstick_waits = false;
+    bool rstick_waits_seen = false;
+    uint64_t rstick_waits_until_ns = 0;
     Rml::Element *pressed = nullptr;
     uint64_t pressed_until = 0;
     int pad_family = -1; /* the last gamepad used, -1 the keyboard */
@@ -373,7 +384,7 @@ void choose(LauncherHome *h, Rml::Element *item) {
             h->pressed_until = zp_time_ns() + kPressNs;
             const std::string &id = item->GetId();
             if (id == "settings")
-                home_show_settings(h, 0);
+                home_show_settings(h, launcher_settings_last_category(h->settings));
             else if (id == "mods")
                 home_show_mods(h, std::max(0, h->selected));
             else if (id == "achievements")
@@ -506,9 +517,11 @@ void move_in_settings(LauncherHome *h, Move move, int size = 1) {
             h->on_achievements = move == MOVE_LEFT;
             keep_screen_focus(h);
         }
-        if (move == MOVE_UP) {
+        if (move == MOVE_UP || move == MOVE_PAGE_UP) {
             h->on_quit = false;
             launcher_settings_to_end(s);
+            if (move == MOVE_PAGE_UP)
+                launcher_settings_move(s, move, size);
         }
         if (move != MOVE_PREV && move != MOVE_NEXT && move != MOVE_BACK)
             return;
@@ -563,7 +576,8 @@ void do_move(LauncherHome *h, Move move, int size = 1) {
 /* A held direction goes on. The others act once, however long they are held: a held Enter must not run
  * through the steps of the dialog. */
 bool repeats(Move move) {
-    return move == MOVE_UP || move == MOVE_DOWN || move == MOVE_LEFT || move == MOVE_RIGHT;
+    return move == MOVE_UP || move == MOVE_DOWN || move == MOVE_LEFT || move == MOVE_RIGHT || move == MOVE_PAGE_UP ||
+           move == MOVE_PAGE_DOWN;
 }
 
 void start_held(LauncherHome *h, Move move) {
@@ -642,6 +656,12 @@ Move key_move(const Codes &c, int code) {
         return MOVE_DATA;
     if (code == c.reset)
         return MOVE_RESET;
+    if (code == c.remove)
+        return MOVE_CLEAR;
+    if (code == c.page_up)
+        return MOVE_PAGE_UP;
+    if (code == c.page_down)
+        return MOVE_PAGE_DOWN;
     if (code == c.prev)
         return MOVE_PREV;
     if (code == c.next)
@@ -650,7 +670,7 @@ Move key_move(const Codes &c, int code) {
 }
 
 /* The left face button is the game data on the main screen, the default in the settings and Remove among
- * the mods. */
+ * the mods. The top face button clears a binding row in settings. */
 Move pad_move(const Codes &c, int code, Screen screen, bool swap_confirm) {
     if (code == c.pad_up)
         return MOVE_UP;
@@ -666,6 +686,8 @@ Move pad_move(const Codes &c, int code, Screen screen, bool swap_confirm) {
         return swap_confirm ? MOVE_SELECT : MOVE_BACK;
     if (code == c.pad_west)
         return screen == SCREEN_MAIN ? MOVE_DATA : MOVE_RESET;
+    if (code == c.pad_north && screen == SCREEN_SETTINGS)
+        return MOVE_CLEAR;
     if (code == c.pad_prev)
         return MOVE_PREV;
     if (code == c.pad_next)
@@ -717,6 +739,15 @@ KeyLabel reset_key(int family) {
     case ZP_GAMEPAD_SHAPES: return {"\xC2\xA0", "key-square"};
     case ZP_GAMEPAD_NINTENDO: return {"Y"};
     default: return {"X"};
+    }
+}
+
+KeyLabel clear_key(int family) {
+    switch (family) {
+    case -1: return {"Del"};
+    case ZP_GAMEPAD_SHAPES: return {"\xC2\xA0", "key-triangle"};
+    case ZP_GAMEPAD_NINTENDO: return {"X"};
+    default: return {"Y"};
     }
 }
 
@@ -926,9 +957,11 @@ static void show_screen(LauncherHome *h, Screen screen) {
     h->held = MOVE_NONE;
     h->on_quit = false;
     if (h->in_game) {
-        /* A closed window sees no events: it opens with the stick at rest. */
+        /* A closed window sees no events: it opens with the sticks at rest. */
         h->stick_x = h->stick_y = 0;
         h->stick = MOVE_NONE;
+        h->rstick_x = h->rstick_y = 0;
+        h->rstick = MOVE_NONE;
     } else if (screen == h->screen) {
         return;
     }
@@ -952,9 +985,21 @@ static void show_screen(LauncherHome *h, Screen screen) {
 void home_show_settings(LauncherHome *h, int category) {
     if (!h->settings)
         return;
+    if (category < 0)
+        launcher_settings_hide(h->settings);
     show_screen(h, category >= 0 ? SCREEN_SETTINGS : SCREEN_MAIN);
     if (category >= 0)
         launcher_settings_show(h->settings, category);
+}
+
+void home_settings_memory(const LauncherHome *h, SettingsMemory *out) {
+    if (h && h->settings && out)
+        *out = launcher_settings_memory(h->settings);
+}
+
+void home_set_settings_memory(LauncherHome *h, const SettingsMemory *memory) {
+    if (h && h->settings && memory)
+        launcher_settings_set_memory(h->settings, *memory);
 }
 
 void home_show_mods(LauncherHome *h, int game) {
@@ -1100,6 +1145,34 @@ bool home_event(LauncherHome *h, const ZpEvent *event) {
         return true;
     }
     case ZP_EVENT_GAMEPAD_AXIS: {
+        if (event->b == c.raxis_x || event->b == c.raxis_y) {
+            /* Right Stick Left = Page Up, Right Stick Right = Page Down in settings (mirroring Episode III). */
+            (event->b == c.raxis_x ? h->rstick_x : h->rstick_y) = event->c;
+            const int rx = h->rstick_x, ry = h->rstick_y;
+            Move now = MOVE_NONE;
+            if (h->screen == SCREEN_SETTINGS && !h->dialog_open && std::abs(rx) > kStickPress &&
+                std::abs(rx) > std::abs(ry))
+                now = rx < 0 ? MOVE_PAGE_UP : MOVE_PAGE_DOWN;
+            if (h->rstick_waits) {
+                if (!h->rstick_waits_seen && zp_time_ns() >= h->rstick_waits_until_ns) {
+                    h->rstick_waits = false;
+                } else {
+                    if (now != MOVE_NONE)
+                        h->rstick_waits_seen = true;
+                    h->rstick_waits = now != MOVE_NONE;
+                    return !h->rstick_waits;
+                }
+            }
+            if (now == h->rstick)
+                return false;
+            stop_held(h, h->rstick);
+            h->rstick = now;
+            if (now != MOVE_NONE) {
+                h->pad_family = zp_gamepad_family(event->a);
+                start_held(h, now);
+            }
+            return true;
+        }
         if (event->b != c.axis_x && event->b != c.axis_y)
             return false;
         /* The stick's direction is the axis pushed furthest; only a change of direction acts. */
@@ -1146,8 +1219,8 @@ bool home_event(LauncherHome *h, const ZpEvent *event) {
     case ZP_EVENT_FOCUS_LOST:
     case ZP_EVENT_GAMEPAD_REMOVED:
         /* What was held may never say that it was let go. */
-        h->held = h->stick = MOVE_NONE;
-        h->stick_x = h->stick_y = 0;
+        h->held = h->stick = h->rstick = MOVE_NONE;
+        h->stick_x = h->stick_y = h->rstick_x = h->rstick_y = 0;
         return false;
     case ZP_EVENT_FOCUS_GAINED:
         /* Back from the folder: a mod may have been put into it. */
@@ -1212,12 +1285,17 @@ void home_update(LauncherHome *h, const std::vector<HomeEpisode> &episodes, cons
     set_text(h->document, "status", status);
     if (h->screen == SCREEN_SETTINGS) {
         set_key(h->document, "select-key-2", select_key(h->pad_family, swap_confirm));
+        set_key(h->document, "clear-key", clear_key(h->pad_family));
         set_key(h->document, "reset-key", reset_key(h->pad_family));
         set_key(h->document, "back-key", back_key(h->pad_family, swap_confirm));
         set_text(h->document, "prev-key", category_key(h->pad_family, false));
         set_text(h->document, "next-key", category_key(h->pad_family, true));
+        const std::string clear = launcher_settings_clear_text(h->settings);
         const std::string reset = launcher_settings_reset_text(h->settings);
         set_text(h->document, "prompt-select-2", launcher_settings_select_text(h->settings));
+        if (!clear.empty())
+            set_text(h->document, "prompt-clear", clear);
+        h->document->GetElementById("prompt-clear-box")->SetClass("is-hidden", clear.empty());
         if (!reset.empty())
             set_text(h->document, "prompt-reset", reset);
         h->document->GetElementById("prompt-reset-box")->SetClass("is-hidden", reset.empty());
@@ -1398,6 +1476,7 @@ HomeAction home_take_action(LauncherHome *h) {
 void home_reset_focus(LauncherHome *h) {
     h->held = MOVE_NONE;
     h->stick = MOVE_NONE;
+    h->rstick = MOVE_NONE;
     if (h->dialog_open)
         return;
     if (h->screen == SCREEN_SETTINGS) {
@@ -1547,11 +1626,14 @@ const ZrGpuStyledList *home_build(LauncherHome *h) {
         const bool captured = launcher_settings_capturing(h->settings);
         launcher_settings_update(h->settings, now);
         if (captured && !launcher_settings_capturing(h->settings)) {
-            /* If the stick was bound and is still deflected right after capture, wait for release. */
+            /* If a stick was bound and is still deflected right after capture, wait for release. */
             h->stick_waits = true;
             h->stick_waits_seen = false;
             h->stick_waits_until_ns = now + 200000000ull;
-            h->stick = h->held = MOVE_NONE;
+            h->rstick_waits = true;
+            h->rstick_waits_seen = false;
+            h->rstick_waits_until_ns = now + 200000000ull;
+            h->stick = h->rstick = h->held = MOVE_NONE;
         }
     } else if (h->screen == SCREEN_MODS) {
         launcher_mods_update(h->mods, now);

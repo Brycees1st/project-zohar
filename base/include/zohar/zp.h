@@ -142,6 +142,8 @@ bool zp_in_gamescope(void);
 /* False while nothing of the window can be seen: it is minimised, hidden or wholly covered. A
  * program has no picture to draw then. */
 bool zp_window_shown(ZpWindow *w);
+/* Whether the window currently holds keyboard/input focus. */
+bool zp_window_focused(ZpWindow *w);
 /* The platform library's own window object, for code that must hand it on (the debug overlay). */
 void *zp_window_library_handle(ZpWindow *w);
 void zp_window_text_input(ZpWindow *w, bool enabled);
@@ -153,6 +155,8 @@ bool zp_window_relative_mouse(ZpWindow *w);
 /* The shape of the pointer over the application's windows. */
 enum { ZP_CURSOR_DEFAULT = 0, ZP_CURSOR_POINTER = 1, ZP_CURSOR_TEXT = 2 };
 void zp_set_cursor(int cursor);
+/* Shows or hides the mouse cursor while it is over the application's windows. */
+void zp_set_cursor_visible(bool visible);
 
 int zp_display_list(ZpDisplayInfo *out, int max); /* returns the number of displays */
 int zp_display_modes(int display, ZpDisplayMode *out, int max);
@@ -178,6 +182,9 @@ int zp_gamepad_player_index(int device);
  * focus. Off by default. */
 void zp_gamepad_set_background_events(bool allow);
 bool zp_gamepad_background_events(void);
+/* Opts out of OS background CPU/timer throttling (e.g. Windows 11 EcoQoS and unfocused timer
+ * resolution throttling) while a game session is configured to keep running unfocused. */
+void zp_set_background_execution(bool keep_active);
 
 /* Returns 1 and fills out when an event was waiting, 0 otherwise. */
 int zp_poll_event(ZpEvent *out);

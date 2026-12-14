@@ -403,6 +403,40 @@ int main(int argc, char **argv) {
     ZTEST_CHECK_EQ(zcfg_get_int(display.hdr), ZR_HDR_OFF);
     ZTEST_CHECK_EQ(zcfg_get_int(display.tone_mapping), ZR_TONE_MAPPING_CLASSIC);
 
+    /* ---- Clearing/unbinding any binding row (per-device or both) and restoring it ---- */
+    {
+        SettingsRow ff_row, action_row;
+        for (const SettingsRow &row : settings_rows_list(&s, 3)) {
+            if (row.kind == SETTINGS_ROW_BIND && row.program == "fast_forward")
+                ff_row = row;
+            else if (row.kind == SETTINGS_ROW_BIND && row.program.empty() && action_row.control < 0)
+                action_row = row;
+        }
+        ZTEST_CHECK(ff_row.kind == SETTINGS_ROW_BIND && ff_row.program == "fast_forward");
+        ZTEST_CHECK(settings_row_can_clear(&s, ff_row));
+        /* Clear gamepad side only: keyboard remains bound, gamepad shows dash. */
+        settings_row_clear(&s, ff_row, SETTINGS_CLEAR_GAMEPAD);
+        ZTEST_CHECK(settings_row_binding(&s, ff_row, true) != "\xE2\x80\x94");
+        ZTEST_CHECK_STR(settings_row_binding(&s, ff_row, false).c_str(), "\xE2\x80\x94");
+        ZTEST_CHECK(settings_row_can_clear(&s, ff_row));
+        /* Clear keyboard side too: both show dash and row can no longer be cleared. */
+        settings_row_clear(&s, ff_row, SETTINGS_CLEAR_KEYBOARD);
+        ZTEST_CHECK_STR(settings_row_binding(&s, ff_row, true).c_str(), "\xE2\x80\x94");
+        ZTEST_CHECK_STR(settings_row_binding(&s, ff_row, false).c_str(), "\xE2\x80\x94");
+        ZTEST_CHECK(!settings_row_can_clear(&s, ff_row));
+        settings_row_reset(&s, ff_row);
+        ZTEST_CHECK(settings_row_can_clear(&s, ff_row));
+        /* Clear both sides of a game action at once. */
+        ZTEST_CHECK(action_row.kind == SETTINGS_ROW_BIND && action_row.control >= 0);
+        ZTEST_CHECK(settings_row_can_clear(&s, action_row));
+        settings_row_clear(&s, action_row, SETTINGS_CLEAR_ALL);
+        ZTEST_CHECK_STR(settings_row_binding(&s, action_row, true).c_str(), "\xE2\x80\x94");
+        ZTEST_CHECK_STR(settings_row_binding(&s, action_row, false).c_str(), "\xE2\x80\x94");
+        ZTEST_CHECK(!settings_row_can_clear(&s, action_row));
+        settings_row_reset(&s, action_row);
+        ZTEST_CHECK(settings_row_can_clear(&s, action_row));
+    }
+
     /* ---- Every real option row carries its help text beside the list ---- */
     int options = 0, described = 0;
     for (int c = 0; settings_rows_category(c); c++) {

@@ -2211,7 +2211,7 @@ int x2_calcStatInflictRate(struct AttackCommand *command, BattleUnit **targetSlo
         base = command->attacker->stats->inflictBase;
     }
     rate = base;
-    rate += x2_calcSkill(*targetSlot, 0x800, 0x4000, base);
+    rate += x2_calcSkill(*targetSlot, 0x800, 0x4000);
     if (x2_calcStatResist(*targetSlot, row, statBit) == 0) {
         penalty = x2_calcStatInflictPenaltyGet(row, statBit);
     } else {

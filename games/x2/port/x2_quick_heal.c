@@ -35,7 +35,6 @@ enum {
 
 /* ov01/calc.c */
 BattleUnit *x2_calcTotalParaMenuSub(int key, int contextIndex);
-int x2_calcSkill(BattleUnit *unit, int flagMask, int codeMask);
 
 static int x2_qh_read_party(void *ctx, ZgsQuickHealMember *out, int capacity) {
     int split = x2_ptState.splitMode != 0;

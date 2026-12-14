@@ -1377,6 +1377,12 @@ int input_program_clear(InputRuntime *rt, const std::string &name) {
     return write_program(rt, name, {});
 }
 
+int input_program_clear_device(InputRuntime *rt, const std::string &name, bool keyboard) {
+    if (!program_option(rt, name))
+        return Z_ERROR_NOT_FOUND;
+    return write_program(rt, name, program_sources_of(rt, name, !keyboard));
+}
+
 int input_program_reset(InputRuntime *rt, const std::string &name) {
     ZcfgOption *o = program_option(rt, name);
     if (!o)

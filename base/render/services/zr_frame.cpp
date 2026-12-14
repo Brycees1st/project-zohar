@@ -1956,10 +1956,10 @@ void ZrContext::execute(ZrFrame *frame) {
              * hijack a present slot and reset last_present_ns with a stale target while newly
              * drawn frames (e.g. FMV pictures) were skipped or are arriving. On heavy GPU scenes
              * where one drawn frame takes longer than min_interval, extend the skip window up to
-             * min(ff_last_draw_ns, 33.3 ms) so the game thread can reach full fast-forward speed
-             * while still updating the display at >= ~20-30 Hz. */
+             * min(ff_last_draw_ns, 60 ms) so the game thread can reach full fast-forward speed
+             * while still updating the display smoothly. */
             const uint64_t effective_interval =
-                std::max(min_interval, std::min<uint64_t>(ff_last_draw_ns, 33333333ull));
+                std::max(min_interval, std::min<uint64_t>(ff_last_draw_ns, 60000000ull));
             const uint64_t now = zp_time_ns();
             if (empty_repeat && (ff_skipped_drawn || (last != 0 && now >= last && now - last < 50000000ull))) {
                 skip_draw = true;
@@ -3268,15 +3268,26 @@ void ZrContext::execute(ZrFrame *frame) {
     zr_views::frame_executed(views);
 
     if (has_window) {
-        if (present_min_interval.load(std::memory_order_relaxed) != 0) {
-            /* Measure CPU/GPU draw time before present_picture() so FIFO VSync wait inside
-             * wgpuSurfaceGetCurrentTexture() never inflates ff_last_draw_ns and skips VSyncs. */
-            const uint64_t draw_end_ns = zp_time_ns();
-            ff_last_draw_ns = draw_end_ns >= exec_start_ns ? draw_end_ns - exec_start_ns : 0;
+        const uint64_t min_interval = present_min_interval.load(std::memory_order_relaxed);
+        const uint64_t draw_end_ns = min_interval != 0 ? zp_time_ns() : 0;
+        present_picture(true);
+        if (min_interval != 0) {
+            /* Measure CPU draw time before present_picture() so pure FIFO VSync wait inside
+             * wgpuSurfaceGetCurrentTexture() never inflates ff_last_draw_ns and skips VSyncs on
+             * light frames (e.g. 4x FMV). If present_picture() itself takes longer than a single
+             * refresh period (min_interval * 4 / 3), feed the excess GPU encode/submit/render
+             * time back into ff_last_draw_ns (capped at 60 ms) so GPU-heavy scenes skip enough
+             * draws to maintain actual fast-forward speed. */
+            const uint64_t present_end_ns = zp_time_ns();
+            const uint64_t cpu_draw_ns = draw_end_ns >= exec_start_ns ? draw_end_ns - exec_start_ns : 0;
+            const uint64_t present_ns = present_end_ns >= draw_end_ns ? present_end_ns - draw_end_ns : 0;
+            const uint64_t display_period_ns = min_interval * 4 / 3;
+            const uint64_t gpu_excess_ns =
+                present_ns > display_period_ns ? present_ns - display_period_ns : 0;
+            ff_last_draw_ns = std::min<uint64_t>(cpu_draw_ns + gpu_excess_ns, 60000000ull);
         } else {
             ff_last_draw_ns = 0;
         }
-        present_picture(true);
     } else {
         zr_gpu_flush(gpu);
     }
@@ -3726,11 +3737,28 @@ void zr_frame_note_view(ZrFrame *f, const ZrViewParams *view) {
     if (f->views_level != zr_views::kNone)
         f->views.push_back(*view);
     /* The main view of the frame (used by soft particles, occlusion, bounce, reflections, contact
-     * shadows and TAA): the view with a valid camera whose visible window is largest. */
+     * shadows and TAA): the view with a valid camera whose visible window on the target is
+     * largest. Clip to the target and any view scissor (matching view_depth_of) so off-center
+     * subwindow cameras (e.g. U.M.N. Mail portraits) cannot tie with and steal picture_view from
+     * the full-screen background camera by 1-2 ULPs. */
     if ((view->camera.flags & ZR_VIEW_CAMERA_VALID) && view->camera.guard > 0.0f) {
-        const float area =
-            std::fabs(view->screen_scale[0] * view->screen_scale[1]) / (view->camera.guard * view->camera.guard);
-        if (!f->picture_view_valid || area > f->picture_view_area) {
+        const float picture_width = static_cast<float>(f->space_width);
+        const float picture_height = static_cast<float>(ZR_GAME_HEIGHT);
+        float box[4] = {0.0f, 0.0f, picture_width, picture_height};
+        for (int axis = 0; axis < 2; axis++) {
+            const float half = std::fabs(view->screen_scale[axis]) / view->camera.guard;
+            const float centre = view->screen_offset[axis] - view->draw_origin[axis];
+            box[axis] = std::max(box[axis], centre - half);
+            box[axis + 2] = std::min(box[axis + 2], centre + half);
+        }
+        if (view->scissor[2] > 0 && view->scissor[3] > 0) {
+            box[0] = std::max(box[0], static_cast<float>(view->scissor[0]));
+            box[1] = std::max(box[1], static_cast<float>(view->scissor[1]));
+            box[2] = std::min(box[2], static_cast<float>(view->scissor[0] + view->scissor[2]));
+            box[3] = std::min(box[3], static_cast<float>(view->scissor[1] + view->scissor[3]));
+        }
+        const float area = std::max(0.0f, box[2] - box[0]) * std::max(0.0f, box[3] - box[1]);
+        if (!f->picture_view_valid || area > f->picture_view_area + 1.0f) {
             f->picture_view = *view;
             f->picture_view_area = area;
             f->picture_view_valid = true;
@@ -3806,13 +3834,40 @@ void zr_context_picture_rect(ZrContext *c, int *x, int *y, int *width, int *heig
 }
 
 void zr_context_set_overlay(ZrContext *c, const ZrGpuUiList *list) {
+    const bool want_set = list != nullptr && list->command_count > 0;
+    {
+        std::lock_guard<std::mutex> lock(c->options_mutex);
+        if (!want_set) {
+            c->overlay_set = false;
+            return;
+        }
+        if (c->overlay_set && c->overlay_vertices.size() == list->vertex_count &&
+            c->overlay_indices.size() == list->index_count && c->overlay_commands.size() == list->command_count) {
+            bool same = true;
+            for (uint32_t i = 0; same && i < list->vertex_count; i++) {
+                const ZrGpuUiVertex &a = c->overlay_vertices[i];
+                const ZrGpuUiVertex &b = list->vertices[i];
+                same = a.x == b.x && a.y == b.y && a.u == b.u && a.v == b.v && a.color == b.color;
+            }
+            if (same && list->index_count > 0 &&
+                std::memcmp(c->overlay_indices.data(), list->indices,
+                            static_cast<size_t>(list->index_count) * sizeof(uint32_t)) != 0)
+                same = false;
+            for (uint32_t i = 0; same && i < list->command_count; i++) {
+                const ZrGpuUiCommand &a = c->overlay_commands[i];
+                const ZrGpuUiCommand &b = list->commands[i];
+                same = a.texture == b.texture && a.first_index == b.first_index && a.index_count == b.index_count &&
+                       a.base_vertex == b.base_vertex && a.clip_x == b.clip_x && a.clip_y == b.clip_y &&
+                       a.clip_w == b.clip_w && a.clip_h == b.clip_h;
+            }
+            if (same)
+                return;
+        }
+    }
     /* The render thread reads the copied lists while it presents, outside the lock. */
-    if (list != nullptr)
-        zr_context_finish(c);
+    zr_context_finish(c);
     std::lock_guard<std::mutex> lock(c->options_mutex);
-    c->overlay_set = list != nullptr && list->command_count > 0;
-    if (!c->overlay_set)
-        return;
+    c->overlay_set = true;
     c->overlay_vertices.assign(list->vertices, list->vertices + list->vertex_count);
     c->overlay_indices.assign(list->indices, list->indices + list->index_count);
     c->overlay_commands.assign(list->commands, list->commands + list->command_count);

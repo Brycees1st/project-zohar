@@ -121,6 +121,13 @@ struct ZdbgOverlay {
     std::vector<uint32_t> indices;
     std::vector<ZrGpuUiCommand> commands;
     ZrGpuUiList list = {};
+
+    bool passive_cached = false;
+    std::string cached_status;
+    ZdbgState cached_status_state = ZDBG_STATE_PLAIN;
+    std::vector<std::string> cached_notices;
+    int cached_win_w = 0, cached_win_h = 0;
+    int cached_px_w = 0, cached_px_h = 0;
 };
 
 namespace {
@@ -561,6 +568,7 @@ void zdbg_overlay_save_layout(ZdbgOverlay *o) {
 void zdbg_overlay_set_single_panel(ZdbgOverlay *o, const char *title, void (*draw)(void *user), void *user) {
     o->single = true;
     o->single_panel = {title, draw, user, true};
+    o->passive_cached = false;
 }
 
 namespace {
@@ -582,6 +590,8 @@ void clear_hidden_input(ZdbgOverlay *o) {
 } // namespace
 
 void zdbg_overlay_set_visible(ZdbgOverlay *o, bool visible) {
+    if (o->visible != visible)
+        o->passive_cached = false;
     o->visible = visible;
     if (!visible)
         o->pick_press = false;
@@ -604,6 +614,8 @@ void zdbg_overlay_set_page(ZdbgOverlay *o, const char *title, void (*draw)(void 
 
 void zdbg_overlay_set_page_open(ZdbgOverlay *o, bool open) {
     open = open && o->has_page;
+    if (o->page_open != open)
+        o->passive_cached = false;
     o->page_focus = open && !o->page_open;
     o->page_open = open;
     clear_hidden_input(o);
@@ -618,15 +630,24 @@ bool zdbg_overlay_active(const ZdbgOverlay *o) {
 }
 
 void zdbg_overlay_set_status(ZdbgOverlay *o, const char *text, ZdbgState state) {
-    o->status = text ? text : "";
-    o->status_state = state;
+    std::string next = text ? text : "";
+    if (next != o->status || state != o->status_state) {
+        o->status = std::move(next);
+        o->status_state = state;
+        o->passive_cached = false;
+    }
 }
 
 void zdbg_overlay_set_notices(ZdbgOverlay *o, const char *const *texts, int count) {
-    o->notices.clear();
+    std::vector<std::string> next;
+    next.reserve(count > 0 ? static_cast<size_t>(count) : 0);
     for (int i = 0; i < count; i++) {
         if (texts[i] && texts[i][0])
-            o->notices.emplace_back(texts[i]);
+            next.emplace_back(texts[i]);
+    }
+    if (next != o->notices) {
+        o->notices = std::move(next);
+        o->passive_cached = false;
     }
 }
 
@@ -658,7 +679,10 @@ void zdbg_overlay_set_popup_fonts(ZdbgOverlay *o, const char *title_path, const 
     o->popup_fonts_pending = true;
 }
 void zdbg_overlay_set_marks(ZdbgOverlay *o, bool allowed) {
-    o->marks = allowed;
+    if (o->marks != allowed) {
+        o->marks = allowed;
+        o->passive_cached = false;
+    }
 }
 
 namespace {
@@ -676,11 +700,61 @@ bool notices_wanted(const ZdbgOverlay *o) {
     return o->marks && !o->single && !o->notices.empty();
 }
 
+void overlay_window_sizes(const ZdbgOverlay *o, int *win_w, int *win_h, int *px_w, int *px_h) {
+    *win_w = *win_h = *px_w = *px_h = 0;
+    if (!o->window)
+        return;
+    SDL_Window *sdl_win = static_cast<SDL_Window *>(zp_window_library_handle(o->window));
+    if (!sdl_win)
+        return;
+    SDL_GetWindowSize(sdl_win, win_w, win_h);
+    SDL_GetWindowSizeInPixels(sdl_win, px_w, px_h);
+}
+
+bool overlay_is_passive(const ZdbgOverlay *o) {
+    return !o->visible && !o->page_open && !o->single && !o->font_pending && !marks_wanted(o) && !zdbg_world_any_on();
+}
+
+bool overlay_has_pending_textures(const ZdbgOverlay *o) {
+    ImGui::SetCurrentContext(o->context);
+    for (const ImTextureData *tex : ImGui::GetPlatformIO().Textures) {
+        if (tex->Status != ImTextureStatus_OK && tex->Status != ImTextureStatus_Destroyed)
+            return true;
+    }
+    return false;
+}
+
+bool passive_cache_matches(const ZdbgOverlay *o, int win_w, int win_h, int px_w, int px_h) {
+    if (!o->passive_cached || o->font_pending || overlay_has_pending_textures(o))
+        return false;
+    if (o->cached_status != o->status || o->cached_status_state != o->status_state)
+        return false;
+    if (o->cached_win_w != win_w || o->cached_win_h != win_h || o->cached_px_w != px_w || o->cached_px_h != px_h)
+        return false;
+    if (notices_wanted(o)) {
+        if (o->cached_notices != o->notices)
+            return false;
+    } else if (!o->cached_notices.empty()) {
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 bool zdbg_overlay_drawn(const ZdbgOverlay *o) {
     return zdbg_overlay_active(o) || !o->status.empty() || notices_wanted(o) || popups_wanted(o) || marks_wanted(o) ||
            (!o->single && zdbg_world_any_on());
+}
+
+bool zdbg_overlay_needs_build(const ZdbgOverlay *o) {
+    if (!zdbg_overlay_drawn(o))
+        return false;
+    if (!overlay_is_passive(o))
+        return true;
+    int win_w = 0, win_h = 0, px_w = 0, px_h = 0;
+    overlay_window_sizes(o, &win_w, &win_h, &px_w, &px_h);
+    return !passive_cache_matches(o, win_w, win_h, px_w, px_h);
 }
 
 void zdbg_overlay_set_picture_rect(ZdbgOverlay *o, int x, int y, int width, int height) {
@@ -714,6 +788,7 @@ int zdbg_overlay_set_font(ZdbgOverlay *o, const char *path, float size) {
     o->font_path = file;
     o->font_size = size;
     o->font_pending = true;
+    o->passive_cached = false;
     return Z_OK;
 }
 
@@ -790,8 +865,7 @@ bool zdbg_overlay_event(ZdbgOverlay *o, const ZpEvent *event) {
             event->type == ZP_EVENT_GAMEPAD_ADDED || event->type == ZP_EVENT_GAMEPAD_REMOVED) {
             ImGui::SetCurrentContext(o->context);
             ImGui_ImplSDL3_ProcessEvent(static_cast<const SDL_Event *>(event->native));
-            if (!zdbg_overlay_drawn(o))
-                ImGui::GetIO().ClearEventsQueue();
+            ImGui::GetIO().ClearEventsQueue();
         }
         if (event->type == ZP_EVENT_FOCUS_LOST || (event->type == ZP_EVENT_MOUSE_BUTTON && event->a == 1 && !event->b))
             o->pick_press = false;
@@ -1209,8 +1283,19 @@ void draw_panels(ZdbgOverlay *o) {
 } // namespace
 
 const ZrGpuUiList *zdbg_overlay_build(ZdbgOverlay *o) {
-    if (!zdbg_overlay_drawn(o))
+    if (!zdbg_overlay_drawn(o)) {
+        o->passive_cached = false;
         return nullptr;
+    }
+    const bool passive = overlay_is_passive(o);
+    int win_w = 0, win_h = 0, px_w = 0, px_h = 0;
+    if (passive) {
+        overlay_window_sizes(o, &win_w, &win_h, &px_w, &px_h);
+        if (passive_cache_matches(o, win_w, win_h, px_w, px_h))
+            return &o->list;
+    } else {
+        o->passive_cached = false;
+    }
     ImGui::SetCurrentContext(o->context);
     if (o->font_pending)
         apply_font(o);
@@ -1331,5 +1416,17 @@ const ZrGpuUiList *zdbg_overlay_build(ZdbgOverlay *o) {
     o->list.index_count = static_cast<uint32_t>(o->indices.size());
     o->list.commands = o->commands.data();
     o->list.command_count = static_cast<uint32_t>(o->commands.size());
+    if (passive && !overlay_has_pending_textures(o)) {
+        o->passive_cached = true;
+        o->cached_status = o->status;
+        o->cached_status_state = o->status_state;
+        o->cached_notices = notices_wanted(o) ? o->notices : std::vector<std::string>{};
+        o->cached_win_w = win_w;
+        o->cached_win_h = win_h;
+        o->cached_px_w = px_w;
+        o->cached_px_h = px_h;
+    } else {
+        o->passive_cached = false;
+    }
     return &o->list;
 }
