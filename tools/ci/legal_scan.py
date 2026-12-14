@@ -796,7 +796,8 @@ def scan_archive(path, repo=None, text_folders=(), forbid=(), listing=False, exp
             for magic, what in MAGIC:
                 if data.startswith(magic):
                     results["disc data"].append(f"{rel}: looks like disc data ({what})")
-            if base.endswith(DATA_EXT) or len(data) == 0x163B0:
+            # The one sound the program ships (ALLOWED_FILES) is the exception to the extension rule.
+            if (base.endswith(DATA_EXT) and rel != "ui/sounds/achievement_unlock.wav") or len(data) == 0x163B0:
                 results["disc data"].append(f"{rel}: has the extension or size of disc, picture, sound, movie or "
                                             "save data")
             if data.startswith(ZPK_MAGIC):
