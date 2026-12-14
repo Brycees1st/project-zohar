@@ -143,6 +143,9 @@ static uint32_t read_units(uint32_t address, uint8_t *buffer, uint32_t size) {
         int count;
         unsigned int stride;
         const uint8_t *base = (const uint8_t *)x1_achUnitRecords(side, &count, &stride);
+        const uint32_t record = offset / UNIT_RECORD;
+        if (!base || count <= 0 || record >= (uint32_t)count || stride < UNIT_RECORD)
+            return 0;
         const uint32_t within = offset % UNIT_RECORD;
         const uint32_t n = size < UNIT_RECORD - within ? size : UNIT_RECORD - within;
         memcpy(buffer, base + (size_t)(offset / UNIT_RECORD) * stride + within, n);

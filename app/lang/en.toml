@@ -3410,7 +3410,7 @@
 "achievements.mastered" = "Every achievement of the game is unlocked"
 "achievements.disconnected" = "Achievements are offline. Unlocks are sent when the connection is back."
 "achievements.reconnected" = "Achievements are online again"
-"achievements.offline" = "Achievements are offline: RetroAchievements cannot be reached"
+"achievements.offline" = "No internet connection: RetroAchievements cannot be reached."
 "achievements.unknown_disc" = "This disc has no achievements"
 "achievements.signed_out" = "Sign in to RetroAchievements in the settings to use achievements"
 "achievements.sign_in_again" = "Sign in to RetroAchievements again in the settings"

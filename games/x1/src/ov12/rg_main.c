@@ -930,7 +930,7 @@ const char x1_mainLogPlayer2Format[] = "player 2 '%s'\n";
  */
 static void _VsCpuGame(int difficulty) {
     RgBattleInit init;
-    RgGameInfo info;
+    RgGameInfo info = {0};
     int serial;
 
     s_achGame = &info;
@@ -998,7 +998,7 @@ static void _VsCpuGame(int difficulty) {
 static void _2PGame(void) {
     int result[2];
     RgBattleInit init;
-    RgGameInfo info;
+    RgGameInfo info = {0};
 
     x1_InitRgBattleInit(&init);
     _LoadBattleData();

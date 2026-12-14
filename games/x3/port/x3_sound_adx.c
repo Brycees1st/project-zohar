@@ -458,7 +458,9 @@ static void state_advance(X3SndStream *s) {
         }
         s->info_ready = true;
         /* A looped stream is read to its loop end, which its header gives in bytes at 0x34. */
-        s->sectors = (uint32_t)(((s->info.has_loop && s->loop ? x3_snd_be32(s->data + 0x34) : s->size) + 2047) / 2048);
+        /* The loop end is at 0x34 of the header, which may not be in yet: the whole file then counts. */
+        const bool loop_end_here = s->info.has_loop && s->loop && s->available >= 0x38;
+        s->sectors = (uint32_t)(((loop_end_here ? x3_snd_be32(s->data + 0x34) : s->size) + 2047) / 2048);
         decode_reset(s);
         volume_apply(s);
         s->state = X3_SND_STREAM_PREP;
@@ -798,8 +800,10 @@ int x3_snd_stream_start_memory(X3SndStream *s, const void *adx, size_t size) {
     if (size == 0)
         return Z_ERROR_FORMAT;
     x3_snd_stream_stop(s);
+    x3_snd_lock();
     s->starts++;
     s->sectors = X3_SND_STREAM_SECTORS_UNKNOWN;
+    x3_snd_unlock();
     x3_snd_lock();
     if (!s->taken) {
         x3_snd_unlock();
@@ -834,8 +838,10 @@ static int stream_start_file(X3SndStream *s, const char *path, bool seamless) {
     if (!taken)
         return Z_ERROR_INVALID_ARGUMENT;
     x3_snd_stream_stop(s);
+    x3_snd_lock();
     s->starts++;
     s->sectors = X3_SND_STREAM_SECTORS_UNKNOWN;
+    x3_snd_unlock();
     file = x3_snd_open_file(path);
     bytes = file != NULL ? zfs_size(file) : -1;
     buffer = bytes > 0 && x3_snd.scope != NULL ? zmem_alloc(x3_snd.scope, (size_t)bytes, 16, "stream") : NULL;
