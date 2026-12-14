@@ -23,6 +23,14 @@ static std::string utf8(const stdfs::path &path) {
     return std::string(text.begin(), text.end());
 }
 
+static std::string norm_sep(std::string path) {
+    for (char &c : path) {
+        if (c == '\\')
+            c = '/';
+    }
+    return path;
+}
+
 static void write_bytes(const stdfs::path &path, size_t size) {
     stdfs::create_directories(path.parent_path());
     std::ofstream out(path, std::ios::binary);
@@ -139,11 +147,12 @@ int main(int argc, char **argv) {
         data_folder_register_options(r, {"x1", "x3"});
         const std::string def_x3 = data_folder_default("x3");
         ZTEST_CHECK_STR(data_folder_resolve(&x3, r).c_str(), def_x3.c_str());
-        ZTEST_CHECK_STR(data_folder_pack_path(&x3, r).c_str(), (def_x3 + "/main.zpk").c_str());
+        ZTEST_CHECK_STR(norm_sep(data_folder_pack_path(&x3, r)).c_str(), norm_sep(def_x3 + "/main.zpk").c_str());
 
         /* Picking the default folder (or its parent with auto-append) stores empty (default). */
         ZTEST_CHECK_STR(data_folder_choose_path(&x3, def_x3, {}).c_str(), "");
         ZTEST_CHECK_STR(data_folder_choose_path(&x3, def_x3 + "/", {}).c_str(), "");
+        ZTEST_CHECK_STR(data_folder_choose_path(&x3, def_x3 + "\\", {}).c_str(), "");
 
         /* Picking a shared games root or Windows drive appends /<id> so games never collide. */
         ZTEST_CHECK_STR(data_folder_choose_path(&x3, "/mnt/games", {}).c_str(), "/mnt/games/x3");
@@ -160,7 +169,7 @@ int main(int argc, char **argv) {
         const std::string moved = utf8(dir / "moved_x3");
         stdfs::create_directories(dir / "moved_x3");
         const uint8_t pack_id[16] = {1};
-        ZpkWriter *writer = zpk_writer_create((moved + "/main.zpk").c_str(), ZPK_KIND_MAIN, pack_id, 0);
+        ZpkWriter *writer = zpk_writer_create(utf8(dir / "moved_x3" / "main.zpk").c_str(), ZPK_KIND_MAIN, pack_id, 0);
         ZTEST_CHECK(writer != nullptr);
         if (writer) {
             const char manifest[] = "entry_count = 0\n";
@@ -168,14 +177,14 @@ int main(int argc, char **argv) {
             ZTEST_CHECK_EQ(zpk_writer_finish(writer), Z_OK);
         }
         ZTEST_CHECK_STR(data_folder_choose_path(&x3, moved, {}).c_str(), moved.c_str());
-        ZTEST_CHECK_STR(data_folder_choose_path(&x3, moved, {moved}).c_str(), (moved + "/x3").c_str());
+        ZTEST_CHECK_STR(norm_sep(data_folder_choose_path(&x3, moved, {moved})).c_str(), norm_sep(moved + "/x3").c_str());
 
         /* Custom setting resolves cleanly for x3 without affecting x1. */
         ZcfgOption *opt_x3 = data_folder_option(r, "x3");
         ZTEST_CHECK(opt_x3 != nullptr);
         zcfg_set_string(opt_x3, moved.c_str());
         ZTEST_CHECK_STR(data_folder_resolve(&x3, r).c_str(), moved.c_str());
-        ZTEST_CHECK_STR(data_folder_pack_path(&x3, r).c_str(), (moved + "/main.zpk").c_str());
+        ZTEST_CHECK_STR(norm_sep(data_folder_pack_path(&x3, r)).c_str(), norm_sep(moved + "/main.zpk").c_str());
         ZTEST_CHECK_STR(data_folder_resolve(&x1, r).c_str(), data_folder_default("x1").c_str());
 
         /* Display helper preserves short paths and ellipsizes long paths keeping root and tail. */
