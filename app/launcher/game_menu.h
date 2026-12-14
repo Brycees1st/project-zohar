@@ -32,5 +32,6 @@ bool game_menu_event(GameMenu *m, const ZpEvent *event);
 void game_menu_turn(GameMenu *m);
 /* Whether the player chose to quit to the launcher. */
 bool game_menu_quits(const GameMenu *m);
+bool game_menu_quits_to_desktop(const GameMenu *m);
 
 #endif

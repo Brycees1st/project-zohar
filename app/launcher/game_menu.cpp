@@ -11,7 +11,7 @@
 
 namespace {
 
-enum { BUTTON_QUIT = 1, BUTTON_CANCEL };
+enum { BUTTON_QUIT = 1, BUTTON_DESKTOP, BUTTON_CANCEL };
 
 /* After an event the window is drawn for a few turns, which lets it settle, and otherwise not: each drawing waits
  * for the render thread, which a slower computer shows as a hitch of the game behind. What changes by itself (a
@@ -53,6 +53,7 @@ struct GameMenu {
     SettingsMemory memory; /* remembered category, focused row, and scroll across reopenings */
     bool asks = false; /* the question before quitting */
     bool quits = false;
+    bool desktop = false; /* and to the desktop */
     bool typing = false;
     int width = 0, height = 0;
     int settle = 0;
@@ -119,6 +120,10 @@ bool game_menu_quits(const GameMenu *m) {
     return m && m->quits;
 }
 
+bool game_menu_quits_to_desktop(const GameMenu *m) {
+    return m && m->desktop;
+}
+
 static void set_typing(GameMenu *m, bool typing) {
     if (typing != m->typing)
         zp_window_text_input(m->window, typing);
@@ -161,7 +166,8 @@ static bool show_menu(GameMenu *m) {
 static void take_choices(GameMenu *m) {
     const int choice = home_take_dialog(m->home);
     if (m->asks) {
-        m->quits = m->quits || choice == BUTTON_QUIT;
+        m->quits = m->quits || choice == BUTTON_QUIT || choice == BUTTON_DESKTOP;
+        m->desktop = m->desktop || choice == BUTTON_DESKTOP;
         m->asks = choice == HOME_DIALOG_NONE;
     } else {
         home_settings_answer(m->home, choice, home_dialog_text(m->home));
@@ -179,7 +185,9 @@ static void take_choices(GameMenu *m) {
     HomeDialog dialog;
     if (m->asks) {
         dialog.title = ui_text("launcher.game.quit_text");
-        dialog.buttons = {{BUTTON_QUIT, ui_text("launcher.game.quit")}, {BUTTON_CANCEL, ui_text("launcher.mods.add.cancel")}};
+        dialog.buttons = {{BUTTON_QUIT, ui_text("launcher.game.quit")},
+                          {BUTTON_DESKTOP, ui_text("launcher.game.quit_desktop")},
+                          {BUTTON_CANCEL, ui_text("launcher.mods.add.cancel")}};
         dialog.focus = 1;
         dialog.small = true;
         home_set_dialog(m->home, &dialog);
