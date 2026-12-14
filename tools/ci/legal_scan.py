@@ -339,12 +339,12 @@ def scan_binary(paths, text_folders=()):
             imports |= elf["imports"]
             for needed in elf["needed"]:
                 leaf = re.split(r"[\\/]", needed)[-1]
-                if NETWORK_LIBRARIES.match(leaf) and leaf_of(path) != "zohar-achievements.dll":
+                if NETWORK_LIBRARIES.match(leaf) and leaf_of(path) not in ACHIEVEMENTS_MODULES:
                     problems.append(f"{path}: needs the network library '{needed}'")
         if pe is not None:
             imports |= pe["imports"]
             for needed in pe["needed"]:
-                if NETWORK_LIBRARIES.match(needed) and leaf_of(path) != "zohar-achievements.dll":
+                if NETWORK_LIBRARIES.match(needed) and leaf_of(path) not in ACHIEVEMENTS_MODULES:
                     problems.append(f"{path}: needs the network library '{needed}'")
         for tool in ([] if pe is not None else [["nm", "-D", "--undefined-only", path], ["nm", "--undefined-only", path]]):
             try:
@@ -374,12 +374,16 @@ ALLOWED_FILES = [
     (re.compile(r"lang/[A-Za-z0-9_-]+\.toml"), "language file"),
     (re.compile(r"ui/[A-Za-z0-9_-]+\.(rml|rcss)"), "interface document"),
     (re.compile(r"ui/fonts/[A-Za-z0-9_-]+\.ttf"), "font"),
+    (re.compile(r"ui/sounds/[A-Za-z0-9_-]+\.wav"), "sound"),
+    (re.compile(r"zohar-achievements\.(so|dylib)"), "shared library"),
     (re.compile(r"lib/[A-Za-z0-9_.+-]+\.(so(\.[0-9]+)*|dylib)"), "shared library"),
     (re.compile(r"[A-Za-z0-9_.+-]+\.dll"), "shared library"),
     (re.compile(r"(LICENSE|README)\.txt"), "text"),
     (re.compile(r"licenses/README\.md"), "license index"),
     (re.compile(r"licenses/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.txt"), "license text"),
 ]
+# The achievements module, by the name each platform gives it. It is the one library that may speak to the network.
+ACHIEVEMENTS_MODULES = ("zohar-achievements.dll", "zohar-achievements.so", "zohar-achievements.dylib")
 # Extensions of disc images, pictures, sounds, movies, saves and recordings.
 DATA_EXT = (".iso", ".chd", ".cso", ".zso", ".img", ".bin", ".mdf", ".pss", ".ipu", ".png", ".jpg", ".jpeg", ".bmp",
             ".tga", ".ppm", ".gif", ".dds", ".ktx2", ".wav", ".ogg", ".mp3", ".flac", ".opus", ".vag", ".mp4", ".mkv",
@@ -860,7 +864,7 @@ def scan_archive(path, repo=None, text_folders=(), forbid=(), listing=False, exp
                 leaf = re.split(r"[\\/]", needed)[-1]
                 if kinds[rel] == "program":
                     program_needs.add(leaf)
-                if NETWORK_LIBRARIES.match(leaf) and leaf_of(rel) != "zohar-achievements.dll":
+                if NETWORK_LIBRARIES.match(leaf) and leaf_of(rel) not in ACHIEVEMENTS_MODULES:
                     results["network"].append(f"{rel}: needs the network library '{needed}'")
                 if leaf not in present and not SYSTEM_LIBRARIES.match(needed) and not SYSTEM_LIBRARIES.match(leaf):
                     results["libraries"].append(f"{rel}: needs '{needed}', which is neither in the archive nor a "

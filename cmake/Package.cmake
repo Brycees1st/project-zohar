@@ -103,7 +103,7 @@ if(APPLE)
     # local signature again. It names no one and needs no certificate.
     install(CODE [[
         file(GLOB _signed "${CMAKE_INSTALL_PREFIX}/zohar" "${CMAKE_INSTALL_PREFIX}/zconv" "${CMAKE_INSTALL_PREFIX}/zmod"
-             "${CMAKE_INSTALL_PREFIX}/lib/*.dylib")
+             "${CMAKE_INSTALL_PREFIX}/lib/*.dylib" "${CMAKE_INSTALL_PREFIX}/zohar-achievements.dylib")
         foreach(_file IN LISTS _signed)
             execute_process(COMMAND codesign --force --sign - "${_file}" RESULT_VARIABLE _result)
             if(NOT _result EQUAL 0)
@@ -125,7 +125,7 @@ endforeach()
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/app/lang/" DESTINATION lang COMPONENT ${ZOHAR_PACKAGE_COMPONENT}
     FILES_MATCHING PATTERN "*.toml")
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/app/ui/" DESTINATION ui COMPONENT ${ZOHAR_PACKAGE_COMPONENT}
-    FILES_MATCHING PATTERN "*.rml" PATTERN "*.rcss" PATTERN "*.ttf")
+    FILES_MATCHING PATTERN "*.rml" PATTERN "*.rcss" PATTERN "*.ttf" PATTERN "*.wav")
 
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION . RENAME LICENSE.txt COMPONENT ${ZOHAR_PACKAGE_COMPONENT})
 configure_file("${PROJECT_SOURCE_DIR}/app/package/README.txt.in" "${CMAKE_BINARY_DIR}/package-files/README.txt" @ONLY)
