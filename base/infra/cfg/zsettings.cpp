@@ -88,7 +88,9 @@ const Place kPlaces[] = {
     {"achievements.popups", "achievements", "show"},
     {"achievements.popup_position", "achievements", "show"},
     {"achievements.indicators", "achievements", "show"},
+    {"achievements.indicator_position", "achievements", "show"},
     {"achievements.progress", "achievements", "show"},
+    {"achievements.progress_position", "achievements", "show"},
     {"achievements.sound", "achievements", "show"},
 };
 
@@ -140,7 +142,9 @@ const EnableRule kEnableRules[] = {
     {"achievements.popups", "achievements.enabled", "true"},
     {"achievements.popup_position", "achievements.popups", "true"},
     {"achievements.indicators", "achievements.enabled", "true"},
+    {"achievements.indicator_position", "achievements.indicators", "true"},
     {"achievements.progress", "achievements.enabled", "true"},
+    {"achievements.progress_position", "achievements.progress", "true"},
     {"achievements.sound", "achievements.enabled", "true"},
 };
 
@@ -282,6 +286,9 @@ bool zsettings_enabled(ZcfgRegistry *r, const ZcfgOption *o) {
     if (!rule)
         return true;
     const ZcfgOption *controller = zcfg_find(r, rule->controller);
+    /* A setting whose controller is off itself is off too. */
+    if (controller && !zsettings_enabled(r, controller))
+        return false;
     /* The choice of an enumeration by its name, of a switch as true or false. */
     const char *choice = !controller                          ? nullptr
                          : zcfg_type(controller) == ZCFG_BOOL ? (zcfg_get_bool(controller) ? "true" : "false")

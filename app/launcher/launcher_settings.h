@@ -115,6 +115,8 @@ bool launcher_settings_question(LauncherSettings *s, HomeDialog *dialog);
 /* RetroAchievements sign-in: checks the kept sign-in once at the start, and says whether a sign-in dialog is up. */
 void launcher_settings_check_account(LauncherSettings *s);
 bool launcher_settings_account_asks(LauncherSettings *s);
+/* Whether a sign-in dialog is up, not only the check behind the screen. */
+bool launcher_settings_account_dialog(const LauncherSettings *s);
 void launcher_settings_answer(LauncherSettings *s, int choice, const std::string &text);
 /* The SETTINGS_LINK_ chosen since the last call, once, with its row. */
 int launcher_settings_take_link(LauncherSettings *s, SettingsRow *row);

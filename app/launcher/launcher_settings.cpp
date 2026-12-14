@@ -297,7 +297,14 @@ void build_rows(LauncherSettings *s) {
             /* A picture that is not there yet leaves its place empty. */
             std::error_code none;
             if (std::filesystem::exists(std::filesystem::path(std::u8string(row.picture.begin(), row.picture.end())), none))
-                r.element->GetChild(2)->SetInnerRML("<img src=\"" + launcher_encode(row.picture) + "\"/>");
+            {
+                /* The path is set as an attribute, not written into markup. */
+                Rml::Element *frame = r.element->GetChild(2);
+                Rml::ElementPtr image = frame->GetOwnerDocument()->CreateElement("img");
+                image->SetAttribute("src", row.picture);
+                frame->SetInnerRML("");
+                frame->AppendChild(std::move(image));
+            }
         }
         if (row.kind == SETTINGS_ROW_VALUE) {
             r.value = r.element->GetChild(3)->GetChild(1);
@@ -526,7 +533,9 @@ void save_category_place(LauncherSettings *s) {
         place.has_row = root.has_row;
         place.row = root.row;
     }
-    s->memory.last_category = category;
+    /* The Achievements tabs are a screen of their own: the Settings screen opens on a Settings tab. */
+    if (category < settings_rows_achievements())
+        s->memory.last_category = category;
     s->memory.categories[category] = place;
 }
 
@@ -787,14 +796,16 @@ void launcher_settings_show(LauncherSettings *s, int category) {
         return;
     save_category_place(s);
     /* Each entering of the screen, and each return to its list, fetches anew; between two episodes' lists nothing is fetched again. */
-    const bool between_lists = settings_rows_achievement_list(s->page.category) && settings_rows_achievement_list(category);
+    const bool between_lists = s->shown_category && settings_rows_achievement_list(s->page.category) &&
+                               settings_rows_achievement_list(category);
     s->page = SettingsPage();
     s->page.category = category;
     s->before.clear();
     if (settings_rows_achievement_list(category) && !s->rows.in_game && !between_lists)
         s->lists_wanted = true;
     s->shown_category = true;
-    s->memory.last_category = category;
+    if (category < settings_rows_achievements())
+        s->memory.last_category = category;
     /* The settings and the Achievements screen each show their own tabs. */
     const bool achievements = category >= settings_rows_achievements();
     /* The list's boxes take the whole width, with nothing beside them. */
@@ -828,6 +839,12 @@ void launcher_settings_hide(LauncherSettings *s) {
         return;
     save_category_place(s);
     s->shown_category = false;
+    /* Nothing pumps a fetch once the screen is left, and the next entering fetches anew. */
+    if (s->rows.lists_fetching || s->lists_wanted) {
+        achievement_lists_cancel();
+        s->rows.lists_fetching = false;
+        s->lists_wanted = false;
+    }
 }
 
 int launcher_settings_last_category(const LauncherSettings *s) {
@@ -1151,6 +1168,10 @@ void launcher_settings_check_account(LauncherSettings *s) {
 bool launcher_settings_account_asks(LauncherSettings *s) {
     account_update(s);
     return is_account_ask(s->ask) || s->account_checking;
+}
+
+bool launcher_settings_account_dialog(const LauncherSettings *s) {
+    return is_account_ask(s->ask);
 }
 
 bool launcher_settings_question(LauncherSettings *s, HomeDialog *dialog) {

@@ -535,7 +535,7 @@ void move_in_settings(LauncherHome *h, Move move, int size = 1) {
         launcher_settings_move(s, move, size);
     } else if (!launcher_settings_back(s)) {
         if (h->in_game && launcher_settings_category(s) >= settings_rows_achievements())
-            home_show_settings(h, 0);
+            home_show_settings(h, launcher_settings_last_category(s));
         else if (h->in_game)
             h->action = HOME_RESUME;
         else
@@ -1045,7 +1045,8 @@ bool home_capturing(const LauncherHome *h) {
 bool home_account_asks(LauncherHome *h) {
     if (h->account_check && !launcher_settings_account_asks(h->settings))
         h->account_check = false;
-    return h->account_check;
+    /* The check alone runs behind everything; only a dialog of it holds the screen. */
+    return h->account_check && launcher_settings_account_dialog(h->settings);
 }
 
 /* The kept sign-in is checked once, at the launcher's start. */
