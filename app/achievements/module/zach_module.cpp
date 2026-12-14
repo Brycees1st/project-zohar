@@ -80,6 +80,11 @@ struct ListJob {
     ZachDownloadDone done = nullptr;
     void *done_user = nullptr;
     int pictures = 0; /* still on their way */
+    ~ListJob() { /* the token is wiped, not left in the freed memory */
+        volatile char *p = token.empty() ? nullptr : &token[0];
+        for (size_t i = 0; p && i < token.size(); i++)
+            p[i] = 0;
+    }
 };
 
 struct Module {
@@ -843,6 +848,14 @@ ZACH_API int zach_token_load(const char *data_folder, char *user, size_t user_si
         return -1;
     }
     char text[512] = {};
+    struct Wipe { /* the user name and the token are overwritten when the function leaves */
+        char *p;
+        ~Wipe() {
+            volatile char *v = p;
+            for (size_t i = 0; i < 512; i++)
+                v[i] = 0;
+        }
+    } wipe{text};
     const size_t n = std::fread(text, 1, sizeof(text) - 1, f);
     std::fclose(f);
     text[n] = '\0';

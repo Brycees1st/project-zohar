@@ -113,6 +113,7 @@ struct ZdbgOverlay {
     std::string progress_icon;
     bool progress_shown = false;
     std::map<std::string, ZrGpuTexture *> icons; /* by file, loaded as they are first shown */
+    std::map<std::string, Uint64> icon_retry; /* a file that did not load: not read again before this tick */
     std::string status; /* zdbg_overlay_set_status, shown even with the panels hidden */
     ZdbgState status_state = ZDBG_STATE_PLAIN;
 
@@ -1002,16 +1003,24 @@ ZrGpuTexture *icon_texture(ZdbgOverlay *o, const std::string &path) {
     const auto found = o->icons.find(path);
     if (found != o->icons.end())
         return found->second;
+    const Uint64 now = SDL_GetTicks();
+    const auto retry = o->icon_retry.find(path);
+    if (retry != o->icon_retry.end() && now < retry->second)
+        return nullptr;
     size_t size = 0;
     void *file = path.empty() ? nullptr : SDL_LoadFile(path.c_str(), &size);
-    if (!file)
+    if (!file) {
+        o->icon_retry[path] = now + 2000;
         return nullptr;
+    }
     int width = 0, height = 0, channels = 0;
     stbi_uc *pixels = stbi_load_from_memory(static_cast<const stbi_uc *>(file), static_cast<int>(size), &width,
                                             &height, &channels, 4);
     SDL_free(file);
-    if (!pixels)
+    if (!pixels) {
+        o->icon_retry[path] = now + 2000;
         return nullptr;
+    }
     ZrGpuTexture *t = zr_gpu_texture_create(o->gpu, width, height, ZR_GPU_FORMAT_RGBA8,
                                             ZR_GPU_USAGE_SAMPLED | ZR_GPU_USAGE_COPY_DEST);
     if (!t) {
