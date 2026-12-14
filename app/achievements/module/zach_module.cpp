@@ -7,7 +7,9 @@
 #include <rc_api_user.h>
 #include <rc_client.h>
 
+#include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,6 +28,10 @@
 
 /* The largest response taken; a real answer from the server is far smaller. */
 constexpr size_t kMaxResponse = 16u * 1024u * 1024u;
+
+/* The request in flight, which closing the client ends at once rather than waiting out its time-out. */
+std::mutex g_live_lock;
+std::atomic<bool> g_cancel{false};
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -147,6 +153,9 @@ void http_close() {
 }
 
 /* Sends one request and returns its status, 0 when it could not be sent or no answer came. */
+/* The Windows request in flight, guarded by g_live_lock. */
+HINTERNET g_live_request = nullptr;
+
 int http_send(const Request &r, std::string &body) {
     std::wstring url = widen(r.url);
     URL_COMPONENTS parts = {};
@@ -171,6 +180,10 @@ int http_send(const Request &r, std::string &body) {
     HINTERNET request = WinHttpOpenRequest(connection, r.post.empty() ? L"GET" : L"POST", object.c_str(), nullptr,
                                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                            secure ? WINHTTP_FLAG_SECURE : 0);
+    {
+        std::lock_guard<std::mutex> hold(g_live_lock);
+        g_live_request = request;
+    }
     int status = 0;
     if (request) {
         std::wstring headers;
@@ -209,7 +222,16 @@ int http_send(const Request &r, std::string &body) {
             }
             status = complete ? static_cast<int>(code) : 0;
         }
-        WinHttpCloseHandle(request);
+        bool own = false;
+        {
+            std::lock_guard<std::mutex> hold(g_live_lock);
+            if (g_live_request == request) {
+                g_live_request = nullptr;
+                own = true;
+            }
+        }
+        if (own) /* closing it here, unless closing the client already did */
+            WinHttpCloseHandle(request);
     }
     WinHttpCloseHandle(connection);
     return status;
@@ -240,6 +262,8 @@ enum {
     ZCURLOPT_CONNECTTIMEOUT = 78,
     ZCURLOPT_PROTOCOLS_STR = 10318,
     ZCURLOPT_REDIR_PROTOCOLS_STR = 10319,
+    ZCURLOPT_NOPROGRESS = 43,
+    ZCURLOPT_XFERINFOFUNCTION = 20219,
     ZCURLINFO_RESPONSE_CODE = 0x200002,
     ZCURL_GLOBAL_DEFAULT = 3
 };
@@ -299,6 +323,11 @@ size_t curl_write(char *data, size_t size, size_t count, void *user) {
     return size * count;
 }
 
+/* Answers the transfer to stop once the client is closed. */
+int curl_progress(void *, int64_t, int64_t, int64_t, int64_t) {
+    return g_cancel.load() ? 1 : 0;
+}
+
 int http_send(const Request &r, std::string &body) {
     CURL *curl = g_curl.easy_init();
     if (!curl)
@@ -314,6 +343,8 @@ int http_send(const Request &r, std::string &body) {
     g_curl.easy_setopt(curl, ZCURLOPT_TIMEOUT, 30L);
     g_curl.easy_setopt(curl, ZCURLOPT_WRITEFUNCTION, &curl_write);
     g_curl.easy_setopt(curl, ZCURLOPT_WRITEDATA, &body);
+    g_curl.easy_setopt(curl, ZCURLOPT_NOPROGRESS, 0L);
+    g_curl.easy_setopt(curl, ZCURLOPT_XFERINFOFUNCTION, &curl_progress);
     if (!r.post.empty()) {
         const std::string type =
             "Content-Type: " + (r.content_type.empty() ? std::string("application/x-www-form-urlencoded") : r.content_type);
@@ -562,6 +593,7 @@ ZACH_API rc_client_t *zach_client_create(const ZachSetup *setup) {
     rc_client_enable_logging(m->client, RC_CLIENT_LOG_LEVEL_WARN, &log_message);
     /* RetroAchievements takes unlocks of ports in casual mode only. */
     rc_client_set_hardcore_enabled(m->client, 0);
+    g_cancel = false;
     m->worker = std::thread(work, m);
     log_line(0, "user agent " + m->user_agent);
     return m->client;
@@ -577,7 +609,17 @@ ZACH_API void zach_client_destroy(rc_client_t *client) {
         m->waiting.clear();
         m->wake.notify_all();
     }
-    /* A request being sent ends at its time-out at the latest. */
+    /* A request being sent ends now: its handle is closed, or its transfer is cancelled. */
+    {
+        std::lock_guard<std::mutex> hold(g_live_lock);
+        g_cancel = true;
+#ifdef _WIN32
+        if (g_live_request) {
+            WinHttpCloseHandle(g_live_request);
+            g_live_request = nullptr;
+        }
+#endif
+    }
     if (m->worker.joinable())
         m->worker.join();
     rc_client_destroy(m->client);
