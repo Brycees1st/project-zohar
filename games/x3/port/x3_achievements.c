@@ -179,7 +179,9 @@ static int read_byte(uint32_t address, uint8_t *out) {
     }
     /* A chapter's end is the set's place number with the closing scene's stream and movie running. The port has
      * no handles like the original's, and its places for those scenes are entered only there: they read as
-     * running. */
+     * running. The first byte is the state of the original's second stream player, sound slot 1 here (seen
+     * playing at places 7036 and 7300). It stays fixed, as a chapter's end whose scene the port ran under
+     * another state would never count. */
     if (address == STREAM_STATE_ADDRESS) {
         *out = 3;
         return 1;
