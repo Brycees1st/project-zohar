@@ -23,7 +23,7 @@ All enhancements are off by default, so out of the box the games look and play l
 - Quick Heal to restore the party's HP with a single button press.
 - Fast forward and an automatic battle speed multiplier.
 - Separate volume sliders for master, music, sound effects, voices, and movies, plus live audio device switching.
-- PS2 save import and export in the launcher (`.mcd`, `.mc2`, `.bin` memory card images, folder memory cards, `.psu`, and `.max`).
+- PS2 save import and export in the launcher (`.ps2`, `.mcd`, `.mc2`, `.bin` memory card images, folder memory cards, `.psu`, and `.max`).
 - Automatic PlayStation or Xbox button prompts, Keyboard, mouse, and gamepad remapping with per-game profiles, button combos, hold/toggle/turbo modes, and stick calibration.
 
 ### Modding and tools

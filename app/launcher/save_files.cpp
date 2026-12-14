@@ -46,6 +46,16 @@ bool ends_with(const std::string &text, const char *tail) {
     return text.size() >= n && text.compare(text.size() - n, n, tail) == 0;
 }
 
+/* The name with the extension. The system's dialog asked about the name as it was typed, so a file that has the
+ * longer name is kept and a number is added. */
+std::string free_name(const std::string &name, const char *extension) {
+    std::string path = name + extension;
+    std::error_code ec;
+    for (int n = 2; std::filesystem::exists(std::filesystem::path(std::u8string(path.begin(), path.end())), ec); n++)
+        path = name + " (" + std::to_string(n) + ")" + extension;
+    return path;
+}
+
 } // namespace
 
 bool save_files_list(const ZsvTransfer *t, const std::string &program, std::vector<SaveFilesSlot> *out) {
@@ -114,16 +124,14 @@ SaveFilesResult save_files_export(const ZsvTransfer *t, const std::string &progr
     std::string lower = target;
     for (char &c : lower)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    const bool image_name = ends_with(lower, ".mcd") || ends_with(lower, ".mc2") || ends_with(lower, ".bin");
-    const bool image = !ends_with(lower, ".psu") && (image_name || card_image);
-    if (!image && !ends_with(lower, ".psu")) {
-        /* The system's dialog asked about the name as it was typed: a file that has the longer one is kept. */
-        const std::string typed = target;
-        std::error_code ec;
-        target = typed + ".psu";
-        for (int n = 2; std::filesystem::exists(std::filesystem::path(std::u8string(target.begin(), target.end())), ec); n++)
-            target = typed + " (" + std::to_string(n) + ").psu";
-    }
+    const bool psu_name = ends_with(lower, ".psu");
+    const bool image_name =
+        ends_with(lower, ".ps2") || ends_with(lower, ".mcd") || ends_with(lower, ".mc2") || ends_with(lower, ".bin");
+    const bool image = image_name || card_image;
+    if (image && psu_name) /* the dialog's first name, which some systems keep when the card image is chosen */
+        target = free_name(target.substr(0, target.size() - 4), ".ps2");
+    else if (!image && !psu_name)
+        target = free_name(target, ".psu");
     const int result = zsv_transfer_export(t, store, slot, target.c_str(),
                                            image ? ZSV_TRANSFER_IMAGE : ZSV_TRANSFER_PSU, main_pack.c_str());
     zsv_store_close(store);

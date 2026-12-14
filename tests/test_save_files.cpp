@@ -4,6 +4,7 @@
 #include "ui_strings.h"
 
 #include "zohar/zsv.h"
+#include "zohar/zsv_card.h"
 #include "ztest.h"
 
 #include <cstring>
@@ -97,6 +98,20 @@ int main(int argc, char **argv) {
     ZTEST_CHECK(std::filesystem::file_size(root + "card.MCD", ec) > 8000000);
     ZTEST_CHECK(save_files_export(&kGame, "", 1, root + "named", true, "pack").good);
     ZTEST_CHECK(std::filesystem::exists(root + "named"));
+    /* A card named .ps2 is a card image, and takes every save exported to it. */
+    ZTEST_CHECK(save_files_export(&kGame, "", 1, root + "phone.ps2", false, "pack").good);
+    ZTEST_CHECK(save_files_export(&kGame, "", 4, root + "phone.ps2", false, "pack").good);
+    ZTEST_CHECK(!std::filesystem::exists(root + "phone.ps2.psu"));
+    ZsvCardCheckReport card = {};
+    ZTEST_CHECK_EQ(zsv_card_check_image((root + "phone.ps2").c_str(), &card), Z_OK);
+    ZTEST_CHECK_EQ(card.folders, 2);
+    /* The card image chosen in the dialog while the name still has the other kind's extension. */
+    ZTEST_CHECK(save_files_export(&kGame, "", 1, root + "kept.psu", true, "pack").good);
+    ZTEST_CHECK(!std::filesystem::exists(root + "kept.psu"));
+    ZTEST_CHECK_EQ(zsv_card_check_image((root + "kept.ps2").c_str(), &card), Z_OK);
+    ZTEST_CHECK(save_files_export(&kGame, "", 4, root + "kept.psu", true, "pack").good);
+    ZTEST_CHECK(std::filesystem::exists(root + "kept (2).ps2"));
+    ZTEST_CHECK(zsv_card_check_image((root + "kept.ps2").c_str(), &card) == Z_OK && card.folders == 1);
     const SaveFilesResult none = save_files_export(&kGame, "", 1, root + "none.psu", false, "");
     ZTEST_CHECK(!none.good && !none.message.empty() && !std::filesystem::exists(root + "none.psu"));
 
@@ -108,6 +123,9 @@ int main(int argc, char **argv) {
     ZTEST_CHECK(save_files_list(&kGame, "", &slots) && slots.size() == 2);
     r = save_files_import(&kGame, "", root + "card.MCD", true);
     ZTEST_CHECK(r.good && r.in_use == 0);
+    folder = root + "phone";
+    ZTEST_CHECK(save_files_import(&kGame, "", root + "phone.ps2", false).good);
+    ZTEST_CHECK(save_files_list(&kGame, "", &slots) && slots.size() == 2);
     ZTEST_CHECK(!save_files_import(&kGame, "", root + "absent.psu", false).good);
     ZTEST_END();
 }

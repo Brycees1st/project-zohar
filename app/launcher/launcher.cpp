@@ -710,7 +710,7 @@ void saves_ask_export(Launcher *l, const ZGameModule *game, int slot) {
     s.exporting = true;
     s.slot = slot;
     const char *const names[2] = {ui_text("launcher.saves.filter_psu"), ui_text("launcher.saves.filter_card")};
-    static const char *const extensions[2] = {"psu", "mcd;mc2;bin"};
+    static const char *const extensions[2] = {"psu", "ps2;mcd;mc2;bin"};
     char folder[33];
     zsv_transfer_folder_name(game->save_transfer, slot, folder);
     zp_save_file_dialog(l->window, ui_text("launcher.saves.export_dialog"), (std::string(folder) + ".psu").c_str(),
