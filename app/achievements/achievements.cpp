@@ -32,6 +32,7 @@ struct AchievementsRun {
     AchievementIndicators progress;                           /* only its progress fields */
     std::string user, token;                                  /* who is signed in, for an unlock sent again */
     std::string game_id;                                      /* the game, for the same */
+    bool offline = false;                                     /* the server cannot be reached right now */
     std::vector<uint32_t> session_unlocks;                    /* unlocks this run sent to the client, not yet confirmed */
 };
 
@@ -202,7 +203,7 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
             pending_add(e->achievement->id);
             g_run->session_unlocks.push_back(e->achievement->id);
         }
-        if (on(o.popups) && e->achievement)
+        if (on(o.popups) && e->achievement && !g_run->offline) /* no popup while the server cannot be reached */
             show(ui_format("achievements.unlocked", {e->achievement->title ? e->achievement->title : "", std::to_string(e->achievement->points)}),
                  e->achievement->description ? e->achievement->description : "", ACHIEVEMENT_SOUND_UNLOCK,
                  badge_file(e->achievement->badge_name, true, e->achievement->badge_url));
@@ -234,12 +235,15 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
                                badge_file(e->achievement->badge_name, true, e->achievement->badge_url)};
         break;
     case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_HIDE: g_run->progress = {}; break;
-    case RC_CLIENT_EVENT_DISCONNECTED: tell(ui_text("achievements.disconnected")); break;
+    case RC_CLIENT_EVENT_DISCONNECTED:
+        /* Shown once at the start instead: nothing is shown in play while the server cannot be reached. */
+        g_run->offline = true;
+        break;
     case RC_CLIENT_EVENT_RECONNECTED:
         /* The client has sent every unlock it was holding, so the ones of this run are no longer queued. */
         pending_done(g_run->session_unlocks);
         g_run->session_unlocks.clear();
-        tell(ui_text("achievements.reconnected"));
+        g_run->offline = false;
         break;
     case RC_CLIENT_EVENT_SERVER_ERROR:
         zlog_write(g_run->log, ZLOG_WARN, "the server refused %s: %s",

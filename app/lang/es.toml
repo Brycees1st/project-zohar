@@ -3406,8 +3406,6 @@
 "achievements.loaded" = "{1} de {2} desbloqueados"
 "achievements.unlocked" = "{1} ({2} puntos)"
 "achievements.mastered" = "Todos los logros del juego están desbloqueados"
-"achievements.disconnected" = "Los logros están sin conexión. Se enviarán cuando vuelva la conexión."
-"achievements.reconnected" = "Los logros vuelven a tener conexión"
 "achievements.offline" = "Sin conexión a internet: no se puede conectar con RetroAchievements."
 "achievements.unknown_disc" = "Este disco no tiene logros"
 "achievements.signed_out" = "Inicia sesión en RetroAchievements en los ajustes para usar los logros"
