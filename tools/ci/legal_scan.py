@@ -236,9 +236,9 @@ THIRD_PARTY_RUNS = [
     re.compile(rb"(sdl|hidapi)_[a-z0-9_]*\.c|hidapi_[a-z0-9_]+"),
     # FFmpeg's table of codec names, which lists every codec it knows, also those not built.
     re.compile(rb"adpcm playstation( c)?|sony playstation mdec \(motion decoder\)"),
-    # rcheevos' table of console names (consoleinfo.c), held by zohar-achievements.dll: the exact names only.
-    re.compile(rb"playstation( 2| 3| portable)?"),
 ]
+# rcheevos' table of console names (consoleinfo.c), held by the achievements module only: the exact names.
+ACHIEVEMENTS_RUNS = [re.compile(rb"playstation( 2| 3| portable)?")]
 # Whole strings of the project that name an emulator for interchange, not code of it: the save
 # import skips the metadata files that the emulator's folder memory cards keep beside the saves
 # (base/services/save/zsv_card.cpp).
@@ -261,7 +261,7 @@ def printable_runs(data, length=6):
     return re.findall(rb"[\x20-\x7e]{%d,}" % length, data)
 
 
-def names_in(data, lowered=None):
+def names_in(data, lowered=None, module=False):
     """Title, publisher, character, console and emulator names in the bytes of a file."""
     if lowered is None and data[:4] == b"\x7fELF":
         elf_bytes = elf_data_bytes(data)
@@ -283,7 +283,7 @@ def names_in(data, lowered=None):
     for run in printable_runs(lowered):
         if run.startswith(b"_z"):
             continue  # a mangled symbol name of the toolchain
-        if any(pattern.fullmatch(run) for pattern in THIRD_PARTY_RUNS):
+        if any(pattern.fullmatch(run) for pattern in THIRD_PARTY_RUNS + (ACHIEVEMENTS_RUNS if module else [])):
             continue
         for name in DENY_LONG_MARKS:
             if name.encode() in run:
@@ -327,7 +327,7 @@ def scan_binary(paths, text_folders=()):
             for piece, where in sorted(moved.items(), key=lambda item: item[1]):
                 if piece in strings:
                     problems.append(f"{path}: holds the text {where} of the text tables")
-        for name in names_in(scan_data):
+        for name in names_in(scan_data, module=leaf_of(path) in ACHIEVEMENTS_MODULES):
             if not allowed_name(path, name):
                 problems.append(f"{path}: contains the name '{name}'")
         imports = set()
@@ -399,7 +399,7 @@ LIBRARY_COMPONENTS = [
     (re.compile(r"^(lib)?SDL3\b"), "sdl"),
     (re.compile(r"^(vcruntime140|vcruntime140_1|msvcp140)\.dll$", re.IGNORECASE), "msvc-runtime"),
     (re.compile(r"^dxcompiler\.dll$", re.IGNORECASE), "dxc"),
-    (re.compile(r"^zohar-achievements\.dll$", re.IGNORECASE), "rcheevos"),
+    (re.compile(r"^zohar-achievements\.(dll|so|dylib)$", re.IGNORECASE), "rcheevos"),
 ]
 # The movie decoding libraries of every release (--expect-movies).
 MOVIE_LIBRARIES = ("avformat", "avcodec", "avutil", "swresample")
@@ -420,6 +420,10 @@ ALLOWED_NAME_FINDINGS = [
     ("zohar.exe", "ps2' in the string 'ps2_uv"),
     ("zohar.exe", "playstation' in the string '\"settings.input.button_symbols\""),
     ("zohar.exe", "ps2' in the string '// auto-derives"),
+    ("zohar", "xenosaga"),
+    ("zohar", "ps2' in the string 'ps2_uv"),
+    ("zohar", "playstation' in the string '\"settings.input.button_symbols\""),
+    ("zohar", "ps2' in the string '// auto-derives"),
     ("en.toml", "playstation' in the string '\"settings.input.button_symbols\""),
     ("es.toml", "playstation' in the string 'mbolos originales"),
     ("launcher.rcss", "playstation' in the string '/* playstation face buttons"),
@@ -826,7 +830,7 @@ def scan_archive(path, repo=None, text_folders=(), forbid=(), listing=False, exp
             for name in names_in(rel.lower().encode(), rel.lower().encode()):
                 results["names"].append(f"{rel}: the file name holds '{name}'")
             if kinds[rel] != "project data pack":
-                for name in names_in(scan_data, scan_lowered):
+                for name in names_in(scan_data, scan_lowered, leaf_of(rel) in ACHIEVEMENTS_MODULES):
                     if allowed_name(rel, name):
                         continue
                     (results["emulator"] if name.split("'")[0] in DENY_EMULATORS else results["names"]).append(

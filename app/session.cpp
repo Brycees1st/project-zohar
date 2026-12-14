@@ -1584,6 +1584,8 @@ int app_run_session(const AppArgs &args) {
     /* Early exit after background threads (watchdog, render) have started: stop and join them
      * before returning and tearing down stack state they reference. */
     auto abort_start = [&]() {
+        achievements_stop(s.achievements); /* its worker thread ends with it */
+        s.achievements = nullptr;
         detectors_end();
         speed_stop();
         if (s.input)

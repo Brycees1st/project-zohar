@@ -108,8 +108,15 @@ static int stats_byte(const BattleStats *pool, uint32_t offset, uint8_t *out) {
 }
 
 /* The music player's sectors. The set counts a battle's start by the original reading "unknown" between two
- * tracks, which is given once for every file started however fast the port reads it. */
-static uint32_t music_sectors(void) {
+ * tracks, which is given for one whole frame for every file started however fast the port reads it. */
+static uint32_t music_value;
+static int music_sampled; /* music_value is this frame's */
+
+static void new_frame(void) {
+    music_sampled = 0;
+}
+
+static uint32_t music_sample(void) {
     static uint32_t seen;
     const SoundSlot *slot = x3_soundSlotGet(0);
     uint32_t starts = 0;
@@ -123,6 +130,14 @@ static uint32_t music_sectors(void) {
         return sectors;
     seen = starts;
     return X3_SND_STREAM_SECTORS_UNKNOWN;
+}
+
+static uint32_t music_sectors(void) {
+    if (!music_sampled) {
+        music_value = music_sample();
+        music_sampled = 1;
+    }
+    return music_value;
 }
 
 static int read_byte(uint32_t address, uint8_t *out) {
@@ -201,11 +216,11 @@ static int read_byte(uint32_t address, uint8_t *out) {
 
 /* A read that leaves what the port knows reads as nothing, as a whole. */
 static uint32_t read_mapped(uint32_t address, uint8_t *buffer, uint32_t num_bytes) {
-    if (address == MUSIC_SECTORS_ADDRESS && num_bytes <= 4) {
-        const uint32_t sectors = music_sectors();
+    if (address >= MUSIC_SECTORS_ADDRESS && address + num_bytes <= MUSIC_SECTORS_ADDRESS + 4) {
+        const uint32_t sectors = music_sectors(), at = address - MUSIC_SECTORS_ADDRESS;
 
         for (uint32_t i = 0; i < num_bytes; i++)
-            buffer[i] = (uint8_t)(sectors >> (8 * i));
+            buffer[i] = (uint8_t)(sectors >> (8 * (at + i)));
         return num_bytes;
     }
     for (uint32_t i = 0; i < num_bytes; i++)
@@ -219,4 +234,5 @@ const ZGameAchievements x3_achievements = {
     .disc_count = sizeof kDiscs / sizeof kDiscs[0],
     .read = read_mapped,
     .screen_frames = NULL, /* its 60 Hz screens count logic frames */
+    .new_frame = new_frame,
 };

@@ -290,9 +290,11 @@ void achievements_turn(AchievementsRun *a, uint64_t logic_frames) {
         logic_frames += a->game->screen_frames();
     /* The set counts logic frames as the original counted its frames: one check for each turn that
      * ran some, whatever the picture rate. */
-    if (logic_frames != a->frames && a->loaded)
+    if (logic_frames != a->frames && a->loaded) {
+        if (a->game->new_frame)
+            a->game->new_frame();
         a->m->rc_client_do_frame(a->client);
-    else
+    } else
         a->m->rc_client_idle(a->client);
     a->frames = logic_frames;
 }

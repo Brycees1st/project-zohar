@@ -189,8 +189,19 @@ int http_send(const Request &r, std::string &body) {
                                            secure ? WINHTTP_FLAG_SECURE : 0);
     {
         std::lock_guard<std::mutex> hold(g_live_lock);
+        if (g_cancel) { /* the client closed before this request could be cancelled */
+            if (request)
+                WinHttpCloseHandle(request);
+            WinHttpCloseHandle(connection);
+            return 0;
+        }
         g_live_request = request;
     }
+    /* Whether closing the client has closed the handle, which must then not be used again. */
+    const auto cancelled = [request]() {
+        std::lock_guard<std::mutex> hold(g_live_lock);
+        return g_live_request != request;
+    };
     int status = 0;
     if (request) {
         std::wstring headers;
@@ -201,14 +212,14 @@ int http_send(const Request &r, std::string &body) {
                                        headers.empty() ? 0 : static_cast<DWORD>(-1),
                                        r.post.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char *>(r.post.data()),
                                        static_cast<DWORD>(r.post.size()), static_cast<DWORD>(r.post.size()), 0);
-        if (sent && WinHttpReceiveResponse(request, nullptr)) {
+        if (sent && !cancelled() && WinHttpReceiveResponse(request, nullptr) && !cancelled()) {
             DWORD code = 0, size = sizeof(code);
             WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                 WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
             bool complete = true;
             for (;;) {
                 DWORD available = 0;
-                if (!WinHttpQueryDataAvailable(request, &available)) {
+                if (cancelled() || !WinHttpQueryDataAvailable(request, &available)) {
                     complete = false;
                     break;
                 }
@@ -221,7 +232,7 @@ int http_send(const Request &r, std::string &body) {
                 const size_t at = body.size();
                 body.resize(at + available);
                 DWORD read = 0;
-                if (!WinHttpReadData(request, body.data() + at, available, &read)) {
+                if (cancelled() || !WinHttpReadData(request, body.data() + at, available, &read)) {
                     complete = false;
                     break;
                 }
@@ -271,9 +282,12 @@ enum {
     ZCURLOPT_REDIR_PROTOCOLS_STR = 10319,
     ZCURLOPT_NOPROGRESS = 43,
     ZCURLOPT_XFERINFOFUNCTION = 20219,
+    ZCURLOPT_PROTOCOLS = 181,
+    ZCURLOPT_REDIR_PROTOCOLS = 182,
     ZCURLINFO_RESPONSE_CODE = 0x200002,
     ZCURL_GLOBAL_DEFAULT = 3
 };
+constexpr long ZCURLPROTO_HTTPS = 2L;
 struct curl_slist;
 struct Curl {
     void *library = nullptr;
@@ -336,16 +350,25 @@ int curl_progress(void *, int64_t, int64_t, int64_t, int64_t) {
 }
 
 int http_send(const Request &r, std::string &body) {
+    /* Tokens and passwords go over HTTPS only. */
+    if (r.url.compare(0, 8, "https://") != 0 || g_cancel.load())
+        return 0;
     CURL *curl = g_curl.easy_init();
     if (!curl)
         return 0;
+    /* libcurl 7.85 names the protocols, older ones take a mask: a request that neither limits is not sent. */
+    const bool named = g_curl.easy_setopt(curl, ZCURLOPT_PROTOCOLS_STR, "https") == 0 &&
+                       g_curl.easy_setopt(curl, ZCURLOPT_REDIR_PROTOCOLS_STR, "https") == 0;
+    if (!named && (g_curl.easy_setopt(curl, ZCURLOPT_PROTOCOLS, ZCURLPROTO_HTTPS) != 0 ||
+                   g_curl.easy_setopt(curl, ZCURLOPT_REDIR_PROTOCOLS, ZCURLPROTO_HTTPS) != 0)) {
+        g_curl.easy_cleanup(curl);
+        return 0;
+    }
     curl_slist *headers = nullptr;
     g_curl.easy_setopt(curl, ZCURLOPT_URL, r.url.c_str());
     g_curl.easy_setopt(curl, ZCURLOPT_USERAGENT, g_user_agent.c_str());
     g_curl.easy_setopt(curl, ZCURLOPT_NOSIGNAL, 1L);
     g_curl.easy_setopt(curl, ZCURLOPT_FOLLOWLOCATION, 1L);
-    g_curl.easy_setopt(curl, ZCURLOPT_PROTOCOLS_STR, "https");
-    g_curl.easy_setopt(curl, ZCURLOPT_REDIR_PROTOCOLS_STR, "https");
     g_curl.easy_setopt(curl, ZCURLOPT_CONNECTTIMEOUT, 10L);
     g_curl.easy_setopt(curl, ZCURLOPT_TIMEOUT, 30L);
     g_curl.easy_setopt(curl, ZCURLOPT_WRITEFUNCTION, &curl_write);

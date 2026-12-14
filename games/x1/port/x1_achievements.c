@@ -245,4 +245,5 @@ const ZGameAchievements x1_achievements = {
     (int)(sizeof(kDiscs) / sizeof(kDiscs[0])),
     read_mapped,
     NULL, /* screen_frames: its 60 Hz screens count logic frames */
+    NULL, /* new_frame */
 };

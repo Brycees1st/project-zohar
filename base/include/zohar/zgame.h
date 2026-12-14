@@ -445,6 +445,8 @@ typedef struct ZGameAchievements {
     /* The frames so far that the clock counts no logic frame for, or NULL: a screen that runs at
      * the field rate, which the sets still have to see (Episode II's battle results). */
     uint64_t (*screen_frames)(void);
+    /* Called before the set reads for a frame, or NULL: for a value that holds for one whole frame. */
+    void (*new_frame)(void);
 } ZGameAchievements;
 
 typedef struct ZGameModule {
