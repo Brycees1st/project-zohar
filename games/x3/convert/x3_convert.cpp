@@ -945,7 +945,8 @@ int write_render_pack(const zgc::TwinSource &source, const std::string &pack_pat
         zpk_writer_abort(writer);
         return result;
     }
-    const std::string text = manifest(report.twins_written, report.twins_written + report.paths_written);
+    const uint64_t mark_count = path_tag != 0 ? 1 : 0;
+    const std::string text = manifest(report.twins_written, report.twins_written + report.paths_written + mark_count);
     result = zpk_writer_add(writer, ".manifest", text.data(), text.size(), 0, 0);
     if (result != Z_OK) {
         zpk_writer_abort(writer);

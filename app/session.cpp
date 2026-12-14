@@ -61,6 +61,16 @@
 #include <stb_image_write.h>
 #include <xxhash.h>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace {
 
 /* How long a notice over the picture stays. */
@@ -567,6 +577,28 @@ uint64_t hash_game_memory(size_t bytes) {
     const uint8_t *base = static_cast<const uint8_t *>(zmem_range_base());
     uintptr_t first = reinterpret_cast<uintptr_t>(base);
     uintptr_t last = first + zmem_range_size();
+#ifdef _WIN32
+    /* On Windows x64, heap allocations (such as ZrImage * stored in frame records) commonly land
+     * between 4 GiB and 16 TiB (below 0x100000000000). Check mapped regions via VirtualQuery with
+     * a single-region cache so heap pointers are masked without false positives on plain integers. */
+    uintptr_t cached_base = 0;
+    uintptr_t cached_end = 0;
+    bool cached_committed = false;
+    auto is_low_host_pointer = [&](uint64_t w) -> bool {
+        if (w < 0x100000000ull || w >= 0x100000000000ull)
+            return false;
+        uintptr_t addr = static_cast<uintptr_t>(w);
+        if (addr >= cached_base && addr < cached_end)
+            return cached_committed;
+        MEMORY_BASIC_INFORMATION mbi = {};
+        if (VirtualQuery(reinterpret_cast<const void *>(addr), &mbi, sizeof(mbi)) == 0)
+            return false;
+        cached_base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        cached_end = cached_base + mbi.RegionSize;
+        cached_committed = mbi.State == MEM_COMMIT;
+        return cached_committed;
+    };
+#endif
     XXH3_state_t *state = XXH3_createState();
     XXH3_64bits_reset(state);
     std::vector<uint64_t> words(8192);
@@ -579,6 +611,10 @@ uint64_t hash_game_memory(size_t bytes) {
                 words[i] = 0x5a4d454d00000000ull | (w - first); /* a pointer into the range */
             else if (w >= 0x100000000000ull && w < 0x800000000000ull)
                 words[i] = 0x5a484f5354000000ull; /* a pointer elsewhere */
+#ifdef _WIN32
+            else if (is_low_host_pointer(w))
+                words[i] = 0x5a484f5354000000ull; /* a Windows heap/image pointer below 16 TiB */
+#endif
         }
         XXH3_64bits_update(state, words.data(), n);
     }

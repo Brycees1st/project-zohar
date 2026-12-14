@@ -4026,7 +4026,7 @@ void x3_svDrawEffectRecords3D(void) {
         Matrix4 effective;
         int shiftPx = x3_frame_anchor_shift(ZR_ANCHOR_LEFT) - x3_frame_anchor_shift(ZR_ANCHOR_CENTRE);
         x3_MMathMulMatrix(&effective, &camera->volume[0].viewMatrix, &x3_gSvItemMatrixPair[1]);
-        volumeProjection[2][0] = effective[2][3] * (float)shiftPx / camera->screen.screenScale.x;
+        volumeProjection[2][0] = zgs_console_div(effective[2][3] * (float)shiftPx, camera->screen.screenScale.x);
     }
     x3_MMathMulMatrix(&svItemMatrixLeft, &volumeMatrix, &volumeProjection);
     memset(x3_gSvVertexViewVectors, 0, 0x180);
