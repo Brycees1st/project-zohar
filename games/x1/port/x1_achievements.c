@@ -43,7 +43,7 @@ extern MapUnitRecord x1_MapUnit[MAP_UNIT_COUNT];
 extern MsgBuffer x1_msg_buffer[];
 extern EnemyWorkEntry x1_enepc[];
 
-_Static_assert(offsetof(EnemyWorkEntry, chase_frame) == 0x6E && offsetof(ScriptTask, missile_data) >= 0x70,
+_Static_assert(offsetof(EnemyWorkEntry, chase_frame) == 0x6E && offsetof(ScriptTask, parameters) == 0x30,
                "the fields of the original");
 
 /* A range of the original memory and where the port keeps it now, byte for byte as the original laid
@@ -83,7 +83,28 @@ WHERE(event_timer, x1_achEventTimer())
 WHERE(draw_counters, x1_achDrawCounters())
 /* Single fields of native structures, at the original's place of each. */
 WHERE(chase_frame, &x1_enepc[11].chase_frame)
-WHERE(script_task, &x1__scriptWork[0].tasks[0])
+/* The first script task as the original laid it out: 0x70 bytes in which its three pointers take 4
+ * bytes each. The port's struct holds 8-byte pointers, so it is copied into that layout. */
+#define TASK_POINTERS (3 * sizeof(void *))
+#define TASK_PLAIN (sizeof(ScriptTaskParameters) - TASK_POINTERS)
+#define TASK_TAIL (offsetof(ScriptTask, unmodeled_6A) + 6 - offsetof(ScriptTask, branch_depth))
+_Static_assert(offsetof(ScriptTaskParameters, missile_subtype) == TASK_POINTERS && TASK_PLAIN == 0x18 &&
+                   offsetof(ScriptTask, branch_depth) == 0x30 + sizeof(ScriptTaskParameters) && TASK_TAIL == 0x1C,
+               "the script task of the original");
+
+static const void *script_task(void) {
+    static unsigned char view[0x70];
+    const ScriptTask *task = &x1__scriptWork[0].tasks[0];
+    const void *const pointers[3] = {task->parameters.source, task->parameters.target, task->parameters.parent};
+    memcpy(view, task, 0x30);
+    for (int i = 0; i < 3; i++) {
+        const uint32_t low = (uint32_t)(uintptr_t)pointers[i];
+        memcpy(view + 0x30 + 4 * i, &low, 4);
+    }
+    memcpy(view + 0x3C, (const unsigned char *)&task->parameters + TASK_POINTERS, TASK_PLAIN);
+    memcpy(view + 0x54, (const unsigned char *)task + offsetof(ScriptTask, branch_depth), TASK_TAIL);
+    return view;
+}
 WHERE(message_state, &x1_msg_buffer[0].active)
 
 static const void *owned_cards(void) {

@@ -32,6 +32,8 @@ extern short x2_dataBoxQuantityTable3[0x100];
 extern short x2_dataBoxQuantityTable4[0x100];
 extern PartyTakenBits x2_ptMemberTakenTable[10];
 extern unsigned char x2_questFlags[];
+extern long long x2_xglCdArenaBytes;
+extern int x2_achSwimsuitShown(void); /* main/save_screen.c */
 extern int x2_battleResultState;
 extern unsigned char *x2_xglCdArenaStart;
 extern unsigned char x2_mapSceneScriptBuffer[0x20000];
@@ -72,6 +74,7 @@ static const Mapped kMapped[] = {
 #define ENDING_ADDRESS 0x0011FBB4     /* two words that the ending leaves behind */
 #define ARENA_ADDRESS 0x00888800      /* the first block the disc arena hands out */
 #define ARENA_SIZE 0x00078000         /* as far as the set reads, short of the battle code */
+#define SWIMSUIT_TEXT_ADDRESS 0x008DAF3C /* "Geri" of "Geriatric Swimsuit" in the original's print queue */
 #define UNIT_MODELS_ADDRESS 0x00804930 /* three halfwords: the models of the party's units in battle */
 #define UNIT_SLOTS_ADDRESS 0x00ABBDF0 /* nine unit objects */
 #define UNIT_SLOT_SIZE 0x1F0u
@@ -140,11 +143,17 @@ static int read_byte(uint32_t address, uint8_t *out) {
         unit_models(models);
         *out = ((const uint8_t *)models)[address - UNIT_MODELS_ADDRESS];
         return 1;
+    } else if (address >= SWIMSUIT_TEXT_ADDRESS && address < SWIMSUIT_TEXT_ADDRESS + 4 && x2_achSwimsuitShown()) {
+        *out = (uint8_t)"Geri"[address - SWIMSUIT_TEXT_ADDRESS];
+        return 1;
     } else if (address >= ARENA_ADDRESS && address < ARENA_ADDRESS + ARENA_SIZE) {
         /* Zero while nothing has opened the arena. */
         const uintptr_t first = ((uintptr_t)x2_xglCdArenaStart + 0x7FF) & ~(uintptr_t)0x7FF;
 
-        *out = x2_xglCdArenaStart != NULL ? ((const uint8_t *)first)[address - ARENA_ADDRESS] : 0;
+        /* The arena can be smaller than what the set reads: zero past its end. */
+        const long long end = (long long)(first - (uintptr_t)x2_xglCdArenaStart) + (long long)(address - ARENA_ADDRESS);
+
+        *out = x2_xglCdArenaStart != NULL && end < x2_xglCdArenaBytes ? ((const uint8_t *)first)[address - ARENA_ADDRESS] : 0;
         return 1;
     } else if (address >= UNIT_SLOTS_ADDRESS && address < UNIT_SLOTS_ADDRESS + 9 * UNIT_SLOT_SIZE) {
         const uint32_t offset = (address - UNIT_SLOTS_ADDRESS) % UNIT_SLOT_SIZE;

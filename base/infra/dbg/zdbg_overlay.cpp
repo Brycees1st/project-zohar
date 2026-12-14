@@ -654,6 +654,7 @@ void zdbg_overlay_set_notices(ZdbgOverlay *o, const char *const *texts, int coun
 void zdbg_overlay_set_popups(ZdbgOverlay *o, const ZdbgPopup *popups, int count, int place) {
     o->popups.clear();
     o->popup_place = std::clamp(place, 0, ZDBG_PLACES - 1);
+    o->passive_cached = false; /* a fading popup changes every frame */
     for (int i = 0; i < count; i++)
         o->popups.push_back({popups[i].title ? popups[i].title : "", popups[i].text ? popups[i].text : "",
                              popups[i].alpha, popups[i].icon ? popups[i].icon : ""});
@@ -668,6 +669,7 @@ void zdbg_overlay_set_indicators(ZdbgOverlay *o, const char *const *icons, int c
     if (progress)
         o->progress = {progress->title ? progress->title : "", progress->text ? progress->text : "", progress->alpha, ""};
     o->progress_icon = progress_icon ? progress_icon : "";
+    o->passive_cached = false;
 }
 
 void zdbg_overlay_set_popup_fonts(ZdbgOverlay *o, const char *title_path, const char *text_path) {
@@ -677,6 +679,7 @@ void zdbg_overlay_set_popup_fonts(ZdbgOverlay *o, const char *title_path, const 
     o->popup_title_path = title;
     o->popup_text_path = text;
     o->popup_fonts_pending = true;
+    o->passive_cached = false;
 }
 void zdbg_overlay_set_marks(ZdbgOverlay *o, bool allowed) {
     if (o->marks != allowed) {
@@ -712,7 +715,8 @@ void overlay_window_sizes(const ZdbgOverlay *o, int *win_w, int *win_h, int *px_
 }
 
 bool overlay_is_passive(const ZdbgOverlay *o) {
-    return !o->visible && !o->page_open && !o->single && !o->font_pending && !marks_wanted(o) && !zdbg_world_any_on();
+    return !o->visible && !o->page_open && !o->single && !o->font_pending && !marks_wanted(o) && !popups_wanted(o) &&
+           !zdbg_world_any_on();
 }
 
 bool overlay_has_pending_textures(const ZdbgOverlay *o) {
