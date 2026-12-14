@@ -2529,10 +2529,6 @@ void hide_for_game(Launcher *l, bool focus_lost) {
 
 /* The game has ended, in whatever way: the launcher is back in front if it was hidden or asked for. */
 void session_ended(Launcher *l, int reason) {
-    if (reason == Z_EXIT_TO_DESKTOP) {
-        l->quit = true;
-        return;
-    }
     const bool back = l->hidden_for_game || reason == Z_EXIT_TO_LAUNCHER;
     if (!l->render) {
         /* The device again, and a first frame drawn before the window shows, so that it never shows empty. */

@@ -16,7 +16,7 @@
 
 ZOHAR_EXTERN_C_BEGIN
 
-enum { Z_EXIT_QUIT = 0, Z_EXIT_TO_LAUNCHER = 1, Z_EXIT_ERROR = 2, Z_EXIT_TO_DESKTOP = 3 };
+enum { Z_EXIT_QUIT = 0, Z_EXIT_TO_LAUNCHER = 1, Z_EXIT_ERROR = 2 };
 
 typedef struct ZGameDiscSpec {
     const char *label;         /* neutral label, for example "disc 1" */

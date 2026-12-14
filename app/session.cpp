@@ -1754,9 +1754,7 @@ int app_run_session(const AppArgs &args) {
      * must reach the disk. The process ends right after. */
     int status = reason;
     if (game_menu_quits(s.menu) && status == Z_EXIT_QUIT)
-        status = !game_menu_quits_to_desktop(s.menu) ? Z_EXIT_TO_LAUNCHER
-                 : zp_parent_running()               ? Z_EXIT_TO_DESKTOP /* the launcher closes too */
-                                                     : Z_EXIT_QUIT;
+        status = Z_EXIT_TO_LAUNCHER;
     if (args.frame_limit > 0) {
         uint64_t errors = zr_gpu_error_count(zr_context_gpu(s.render));
         uint64_t frames = zr_context_frames(s.render);
