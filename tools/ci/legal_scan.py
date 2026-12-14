@@ -257,6 +257,9 @@ ALLOWED_PROGRAM_STRINGS = [
 # import skips the metadata files that the emulator's folder memory cards keep beside the saves
 # (base/services/save/zsv_card.cpp).
 EMULATOR_INTERCHANGE = {b"_pcsx2"}
+# Whole strings of the project that hold the console's short name as a file extension: the kinds of
+# memory card image the launcher offers when it exports a save (app/launcher/launcher.cpp).
+CARD_EXTENSIONS = {b"ps2;mcd;mc2;bin"}
 # External web URLs that the launcher opens in the user's browser on confirmation (app/launcher.cpp).
 # A fan project's own URL slug can carry a word from DENY_NAMES, so only these exact URLs are exempt.
 ALLOWED_EXTERNAL_URLS = [
@@ -312,7 +315,7 @@ def names_in(data, lowered=None, module=False, program=False):
             if name.encode() in run and run not in EMULATOR_INTERCHANGE:
                 found.append(f"{name}' in the string '{run[:60].decode()}")
         for name in DENY_SHORT_NAMES:
-            if re.search(rb"(?<![a-z0-9])" + re.escape(name.encode()) + rb"(?![a-z0-9])", run):
+            if re.search(rb"(?<![a-z0-9])" + re.escape(name.encode()) + rb"(?![a-z0-9])", run) and run not in CARD_EXTENSIONS:
                 found.append(f"{name}' in the string '{run[:60].decode()}")
     return found
 

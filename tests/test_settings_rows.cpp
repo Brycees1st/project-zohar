@@ -275,12 +275,16 @@ int main(int argc, char **argv) {
     SettingsPage page;
     page.kind = SETTINGS_PAGE_SAVES;
     const std::vector<SettingsRow> saves = settings_rows_page(&s, page);
-    ZTEST_CHECK_EQ(saves.size(), 6);
+    ZTEST_CHECK_EQ(saves.size(), 7);
     ZTEST_CHECK(saves[1].link == SETTINGS_LINK_IMPORT && saves[1].game == "test");
-    ZTEST_CHECK(!settings_row_enabled(&s, saves[2]) && settings_row_enabled(&s, saves[3]));
-    ZTEST_CHECK(saves[3].link == SETTINGS_LINK_EXPORT && saves[3].slot == 3);
-    ZTEST_CHECK_STR(settings_row_value(&s, saves[3]).c_str(), "yesterday");
-    ZTEST_CHECK(saves[5].kind == SETTINGS_ROW_TEXT && !settings_row_enabled(&s, saves[5]));
+    ZTEST_CHECK(saves[2].link == SETTINGS_LINK_EXPORT_ALL && saves[2].game == "test");
+    ZTEST_CHECK(settings_row_enabled(&s, saves[2]));
+    ZTEST_CHECK(!settings_row_enabled(&s, saves[3]) && settings_row_enabled(&s, saves[4]));
+    ZTEST_CHECK(saves[4].link == SETTINGS_LINK_EXPORT && saves[4].slot == 3);
+    ZTEST_CHECK_STR(settings_row_value(&s, saves[4]).c_str(), "yesterday");
+    ZTEST_CHECK(saves[6].kind == SETTINGS_ROW_TEXT && !settings_row_enabled(&s, saves[6]));
+    ready.slots.pop_back(); /* the automatic save alone: there is nothing for a card */
+    ZTEST_CHECK(!settings_row_enabled(&s, settings_rows_page(&s, page)[2]));
 
     /* ---- The page of the licenses: each component with its version, and its files beside the list ---- */
     s.components = {{"Part", "1.2", "part", "LICENSE.txt"}};
