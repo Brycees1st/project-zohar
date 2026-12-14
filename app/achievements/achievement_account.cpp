@@ -136,7 +136,9 @@ int account_turn(void) {
     const rc_client_user_t *user = g_account.module->rc_client_get_user_info(g_account.client);
     if (g_account.checking) {
         if (g_account.result == RC_OK && user) {
-            zcfg_set_string(g_account.user_option, user->display_name ? user->display_name : user->username);
+            const char *name = user->display_name ? user->display_name : user->username;
+            if (g_account.user_option && name)
+                zcfg_set_string(g_account.user_option, name);
             g_account.state = ACCOUNT_SIGNED_IN;
         } else if (g_account.result == RC_INVALID_CREDENTIALS || g_account.result == RC_EXPIRED_TOKEN) {
             zlog_write(g_account.log, ZLOG_INFO, "the server no longer takes the sign-in");
@@ -152,7 +154,8 @@ int account_turn(void) {
     if (g_account.result == RC_OK && user && user->username && user->token) {
         const std::string folder = data_folder();
         if (g_account.module->zach_token_store(folder.c_str(), user->username, user->token) == 0) {
-            zcfg_set_string(g_account.user_option, user->display_name ? user->display_name : user->username);
+            if (g_account.user_option)
+                zcfg_set_string(g_account.user_option, user->display_name ? user->display_name : user->username);
             zlog_write(g_account.log, ZLOG_INFO, "signed in");
             g_account.state = ACCOUNT_SIGNED_IN;
         } else {

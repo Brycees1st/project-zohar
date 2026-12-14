@@ -602,6 +602,10 @@ void account_answer(LauncherSettings *s, int choice, const std::string &text) {
         s->account_shown = !s->account_shown;
         return;
     }
+    if (choice == kAskYes && (asked == ASK_ACCOUNT_NAME || asked == ASK_ACCOUNT_PASSWORD) && text.empty()) {
+        wipe_secret(s->account_typed);
+        return;
+    }
     /* The password is forgotten whatever the answer. */
     wipe_secret(s->account_typed);
     s->account_shown = false;
@@ -614,14 +618,10 @@ void account_answer(LauncherSettings *s, int choice, const std::string &text) {
     }
     switch (asked) {
     case ASK_ACCOUNT_NAME:
-        if (text.empty())
-            return;
         s->account_user = text;
         ask(s, ASK_ACCOUNT_PASSWORD);
         return;
     case ASK_ACCOUNT_PASSWORD:
-        if (text.empty())
-            return;
         account_sign_in(account_option(s), s->account_user, text, zlog_channel("achievements"));
         ask(s, ASK_ACCOUNT_WAIT);
         return;
@@ -641,9 +641,17 @@ void account_update(LauncherSettings *s) {
         if (state == ACCOUNT_WORKING)
             return;
         s->account_checking = false;
-        if (state == ACCOUNT_EXPIRED && s->ask == ASK_NOTHING) {
-            ask(s, ASK_ACCOUNT_NAME, zcfg_get_string(account_option(s)));
-            s->ask_error = ui_text("launcher.achievements.expired");
+        if (state == ACCOUNT_EXPIRED) {
+            ZcfgOption *user_opt = account_option(s);
+            const std::string saved_user = user_opt ? zcfg_get_string(user_opt) : "";
+            /* Clear the stale user name and cached lists now so cancelling leaves the signed-out state clean. */
+            account_sign_out(user_opt, zlog_channel("achievements"));
+            if (s->shown_category)
+                launcher_settings_reload(s);
+            if (s->ask == ASK_NOTHING) {
+                ask(s, ASK_ACCOUNT_NAME, saved_user);
+                s->ask_error = ui_text("launcher.achievements.expired");
+            }
         }
         return;
     }
@@ -779,8 +787,11 @@ LauncherSettings *launcher_settings_create(Rml::ElementDocument *document, const
 }
 
 void launcher_settings_destroy(LauncherSettings *s) {
-    if (s && s->rows.input)
-        input_capture_cancel(s->rows.input);
+    if (s) {
+        wipe_secret(s->account_typed);
+        if (s->rows.input)
+            input_capture_cancel(s->rows.input);
+    }
     /* A request still running must not outlive the settings it answers to. */
     account_cancel();
     achievement_lists_cancel();
@@ -912,28 +923,33 @@ void launcher_settings_returned(LauncherSettings *s) {
 }
 
 std::string launcher_settings_select_text(const LauncherSettings *s) {
-    if (s->focus >= 0 && s->shown[static_cast<size_t>(s->focus)].row.kind == SETTINGS_ROW_ACHIEVEMENT)
+    if (s->left)
+        return ui_text("launcher.home.select");
+    if (s->focus < 0)
+        return "";
+    const SettingsRow &row = s->shown[static_cast<size_t>(s->focus)].row;
+    if (row.kind == SETTINGS_ROW_ACHIEVEMENT)
         return ""; /* there is nothing to choose */
-    const int link = s->focus >= 0 ? s->shown[static_cast<size_t>(s->focus)].row.link : SETTINGS_LINK_NONE;
+    const int link = row.link;
     return ui_text(link == SETTINGS_LINK_EXPORT     ? "launcher.saves.export"
                    : link == SETTINGS_LINK_LICENSES ? "launcher.setup.data_folder"
                                                     : "launcher.home.select");
 }
 
 std::string launcher_settings_reset_text(const LauncherSettings *s) {
+    if (s->left || s->focus < 0)
+        return "";
+    const SettingsRow &row = s->shown[static_cast<size_t>(s->focus)].row;
     if (s->page.kind == SETTINGS_PAGE_SOURCES) {
-        const bool source =
-            s->focus >= 0 && s->shown[static_cast<size_t>(s->focus)].row.setting == SETTINGS_CONTROL_MODE;
-        return source ? ui_text("launcher.mods.remove") : "";
+        return row.setting == SETTINGS_CONTROL_MODE ? ui_text("launcher.mods.remove") : "";
     }
-    const SettingsRow *row = s->focus >= 0 ? &s->shown[static_cast<size_t>(s->focus)].row : nullptr;
-    if (row && row->kind == SETTINGS_ROW_ACHIEVEMENT)
+    if (row.kind == SETTINGS_ROW_ACHIEVEMENT)
         return ""; /* its box holds it */
-    if (row && row->kind == SETTINGS_ROW_PATH)
-        return !zcfg_get_string(row->option)[0]       ? ""
-               : row->link == SETTINGS_LINK_FONT ? ui_text("launcher.options.default")
-                                                 : ui_text("launcher.controls.clear");
-    if (row && (row->kind == SETTINGS_ROW_LINK || row->link != SETTINGS_LINK_NONE))
+    if (row.kind == SETTINGS_ROW_PATH)
+        return !zcfg_get_string(row.option)[0]       ? ""
+               : row.link == SETTINGS_LINK_FONT ? ui_text("launcher.options.default")
+                                                : ui_text("launcher.controls.clear");
+    if (row.kind == SETTINGS_ROW_LINK || row.link != SETTINGS_LINK_NONE)
         return "";
     const bool defaults = s->page.kind != SETTINGS_PAGE_SAVES && s->page.kind != SETTINGS_PAGE_LICENSES;
     return defaults ? ui_text("launcher.options.default") : "";
@@ -1092,6 +1108,9 @@ void launcher_settings_keep_focus(LauncherSettings *s) {
         Rml::Element *row = s->shown[static_cast<size_t>(s->focus)].element;
         if (!row->IsPseudoClassSet("focus"))
             row->Focus();
+    } else if (Rml::Context *ctx = s->document->GetContext()) {
+        if (Rml::Element *focused = ctx->GetFocusElement())
+            focused->Blur();
     }
 }
 
@@ -1148,8 +1167,12 @@ void launcher_settings_update(LauncherSettings *s, uint64_t now_ns) {
 }
 
 bool launcher_settings_moving(const LauncherSettings *s) {
-    return s->lists_wanted || s->rows.lists_fetching || s->stale || s->pressed >= 0 || s->listening >= 0 || launcher_list_scrolled(s->list) ||
-           s->ask == ASK_ACCOUNT_WAIT || s->account_checking; /* the answer arrives in a later frame */
+    if (s->ask == ASK_ACCOUNT_WAIT || s->account_checking)
+        return true; /* the answer arrives in a later frame */
+    if (!s->shown_category)
+        return false;
+    return s->lists_wanted || s->rows.lists_fetching || s->stale || s->pressed >= 0 || s->listening >= 0 ||
+           launcher_list_scrolled(s->list);
 }
 
 bool launcher_settings_capturing(const LauncherSettings *s) {

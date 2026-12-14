@@ -657,9 +657,9 @@ void zdbg_overlay_set_notices(ZdbgOverlay *o, const char *const *texts, int coun
 
 void zdbg_overlay_set_popups(ZdbgOverlay *o, const ZdbgPopup *popups, int count, int place) {
     decltype(o->popups) next;
-    for (int i = 0; i < count; i++)
+    for (int i = 0; popups && i < count; i++)
         next.push_back({popups[i].title ? popups[i].title : "", popups[i].text ? popups[i].text : "",
-                        popups[i].alpha, popups[i].icon ? popups[i].icon : ""});
+                        std::clamp(popups[i].alpha, 0.0f, 1.0f), popups[i].icon ? popups[i].icon : ""});
     place = std::clamp(place, 0, ZDBG_PLACES - 1);
     bool same = place == o->popup_place && next.size() == o->popups.size();
     for (size_t i = 0; same && i < next.size(); i++)
@@ -675,13 +675,14 @@ void zdbg_overlay_set_indicators(ZdbgOverlay *o, const char *const *icons, int c
                                  const char *progress_icon, int indicator_place, int progress_place) {
     decltype(o->challenge_icons) next;
     for (int i = 0; icons && i < count; i++)
-        if (icons[i])
+        if (icons[i] && icons[i][0])
             next.emplace_back(icons[i]);
     indicator_place = std::clamp(indicator_place, 0, ZDBG_PLACES - 1);
     progress_place = std::clamp(progress_place, 0, ZDBG_PLACES - 1);
     decltype(o->progress) card{};
     if (progress)
-        card = {progress->title ? progress->title : "", progress->text ? progress->text : "", progress->alpha, ""};
+        card = {progress->title ? progress->title : "", progress->text ? progress->text : "",
+                std::clamp(progress->alpha, 0.0f, 1.0f), ""};
     const std::string icon = progress_icon ? progress_icon : "";
     if (next == o->challenge_icons && indicator_place == o->indicator_place && progress_place == o->progress_place &&
         (progress != nullptr) == o->progress_shown &&
@@ -739,15 +740,24 @@ void overlay_window_sizes(const ZdbgOverlay *o, int *win_w, int *win_h, int *px_
     SDL_GetWindowSizeInPixels(sdl_win, px_w, px_h);
 }
 
-/* Whether what achievements show still changes: a popup or a progress card fades, and a challenge's
- * picture may not have loaded yet. Loaded challenge icons alone stand still. */
+bool icon_ready_to_try(const ZdbgOverlay *o, const std::string &path) {
+    if (path.empty() || o->icons.find(path) != o->icons.end())
+        return false;
+    const auto retry = o->icon_retry.find(path);
+    return retry == o->icon_retry.end() || SDL_GetTicks() >= retry->second;
+}
+
+/* Whether what achievements show still changes: a popup or a fading progress card moves, and an
+ * icon not yet loaded is retried once its cooldown ends. Loaded indicators alone stand still. */
 bool popups_moving(const ZdbgOverlay *o) {
     if (!popups_wanted(o))
         return false;
-    if (!o->popups.empty() || o->progress_shown)
+    if (!o->popups.empty())
+        return true;
+    if (o->progress_shown && (o->progress.alpha < 1.0f || icon_ready_to_try(o, o->progress_icon)))
         return true;
     for (const std::string &path : o->challenge_icons)
-        if (o->icons.find(path) == o->icons.end())
+        if (icon_ready_to_try(o, path))
             return true;
     return false;
 }
@@ -1117,6 +1127,8 @@ void draw_box(ImDrawList *draw, ImVec2 low, ImVec2 high, float scale, float alph
 
 /* The texture of an icon's file, null while the file cannot be read. */
 ZrGpuTexture *icon_texture(ZdbgOverlay *o, const std::string &path) {
+    if (path.empty())
+        return nullptr;
     const auto found = o->icons.find(path);
     if (found != o->icons.end())
         return found->second;
@@ -1125,7 +1137,7 @@ ZrGpuTexture *icon_texture(ZdbgOverlay *o, const std::string &path) {
     if (retry != o->icon_retry.end() && now < retry->second)
         return nullptr;
     size_t size = 0;
-    void *file = path.empty() ? nullptr : SDL_LoadFile(path.c_str(), &size);
+    void *file = SDL_LoadFile(path.c_str(), &size);
     if (!file) {
         o->icon_retry[path] = now + 2000;
         return nullptr;
@@ -1142,10 +1154,12 @@ ZrGpuTexture *icon_texture(ZdbgOverlay *o, const std::string &path) {
                                             ZR_GPU_USAGE_SAMPLED | ZR_GPU_USAGE_COPY_DEST);
     if (!t) {
         stbi_image_free(pixels);
+        o->icon_retry[path] = now + 2000;
         return nullptr;
     }
     zr_gpu_texture_write(o->gpu, t, 0, 0, width, height, pixels);
     stbi_image_free(pixels);
+    o->icon_retry.erase(path);
     o->icons[path] = t;
     return t;
 }
@@ -1232,6 +1246,8 @@ void draw_indicators(ZdbgOverlay *o, float *edges) {
 /* The popups, stacked from their place's edge, Orbitron over Saira. Sizes follow the picture's
  * height. */
 void draw_popups(ZdbgOverlay *o, float *edges) {
+    if (o->popups.empty())
+        return;
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
     const float scale = viewport->WorkSize.y / 720.0f;
     if (scale <= 0.0f)
@@ -1404,8 +1420,11 @@ const ZrGpuUiList *zdbg_overlay_build(ZdbgOverlay *o) {
     if (popups_wanted(o)) {
         float edges[ZDBG_PLACES];
         std::fill(edges, edges + ZDBG_PLACES, std::nanf(""));
-        if (notices_top > corner_top)
-            edges[2] = notices_top; /* the top right starts under the status line and the notices */
+        if (notices_top > corner_top) {
+            const float scale = std::max(0.0f, ImGui::GetMainViewport()->WorkSize.y / 720.0f);
+            /* The top right starts under the status line and the notices, clear of the box's glow. */
+            edges[2] = notices_top + 12.0f * scale;
+        }
         draw_popups(o, edges);
         draw_indicators(o, edges);
     }

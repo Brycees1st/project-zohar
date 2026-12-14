@@ -1,5 +1,6 @@
 /* The launcher: lists the games of the program, converts a disc into a game's data and
  * starts a session in a new process. */
+#include "achievement_account.h"
 #include "achievement_options.h"
 #include "app.h"
 #include "autosave.h"
@@ -2294,7 +2295,7 @@ void home_frame(Launcher *l) {
     }
 
     const int choice = home_take_dialog(l->home);
-    const std::string typed = home_dialog_text(l->home);
+    std::string typed = home_dialog_text(l->home);
     /* Dispatch the user's answer to the dialog that was on screen before polling async OS dialogs,
      * so a newly finished picker cannot hijack a button click meant for another dialog. */
     if (l->automatic) {
@@ -2320,6 +2321,7 @@ void home_frame(Launcher *l) {
         mods_answer(l, choice);
     else
         setup_button(l, choice);
+    wipe_secret(typed);
     mods_poll(l);
     saves_poll(l);
     path_pick_take(l->path_pick);

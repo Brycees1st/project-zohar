@@ -1,5 +1,6 @@
 #include "game_menu.h"
 
+#include "achievement_account.h"
 #include "launcher_home.h"
 #include "launcher_settings.h"
 #include "path_pick.h"
@@ -170,7 +171,9 @@ static void take_choices(GameMenu *m) {
         m->desktop = m->desktop || choice == BUTTON_DESKTOP;
         m->asks = choice == HOME_DIALOG_NONE;
     } else {
-        home_settings_answer(m->home, choice, home_dialog_text(m->home));
+        std::string typed = home_dialog_text(m->home);
+        home_settings_answer(m->home, choice, typed);
+        wipe_secret(typed);
     }
     SettingsRow row;
     const int link = home_take_link(m->home, &row);

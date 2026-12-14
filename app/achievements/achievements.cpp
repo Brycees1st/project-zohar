@@ -10,6 +10,7 @@
 #include <SDL3/SDL.h>
 
 #include <cctype>
+#include <cstring>
 #include <algorithm>
 #include <fstream>
 #include <memory>
@@ -34,6 +35,7 @@ struct AchievementsRun {
     bool at_title = false;
     /* Unlock popups held until the server has answered: none is shown for one it did not take. */
     struct Held {
+        uint32_t id = 0;
         std::string title, text, icon;
     };
     std::vector<Held> held;
@@ -135,7 +137,8 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
         if (e->achievement && e->achievement->id == kUnknownProgramNote)
             break;
         if (on(o.popups) && e->achievement && !g_run->offline) /* no popup while the server cannot be reached */
-            g_run->held.push_back({ui_format("achievements.unlocked", {e->achievement->title ? e->achievement->title : "",
+            g_run->held.push_back({e->achievement->id,
+                                   ui_format("achievements.unlocked", {e->achievement->title ? e->achievement->title : "",
                                                                        std::to_string(e->achievement->points)}),
                                    e->achievement->description ? e->achievement->description : "",
                                    badge_file(e->achievement->badge_name, true, e->achievement->badge_url)});
@@ -144,7 +147,7 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
         break;
     case RC_CLIENT_EVENT_GAME_COMPLETED:
         if (on(o.popups) && !g_run->offline)
-            g_run->held.push_back({ui_text("settings.group.achievements"), ui_text("achievements.mastered"), ""});
+            g_run->held.push_back({0, ui_text("settings.group.achievements"), ui_text("achievements.mastered"), ""});
         break;
     case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW:
         if (e->achievement)
@@ -178,6 +181,14 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
         zlog_write(g_run->log, ZLOG_WARN, "the server refused %s: %s",
                    e->server_error && e->server_error->api ? e->server_error->api : "a request",
                    e->server_error && e->server_error->error_message ? e->server_error->error_message : "");
+        if (!e->server_error || e->server_error->related_id == 0) {
+            g_run->held.clear();
+        } else if (!e->server_error->api || std::strcmp(e->server_error->api, "submit_lboard_entry") != 0) {
+            const uint32_t refused = e->server_error->related_id;
+            g_run->held.erase(std::remove_if(g_run->held.begin(), g_run->held.end(),
+                                             [refused](const AchievementsRun::Held &h) { return h.id == refused; }),
+                              g_run->held.end());
+        }
         break;
     default: break;
     }

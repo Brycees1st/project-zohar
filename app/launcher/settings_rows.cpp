@@ -1044,8 +1044,11 @@ std::vector<SettingsRow> settings_rows_list(SettingsRows *s, int category) {
         SettingsRow account = named_row(SETTINGS_ROW_ITEM, "launcher.achievements.account", SETTINGS_LINK_ACCOUNT);
         account.text = user && zcfg_get_string(user)[0] ? zcfg_get_string(user) : ui_text("launcher.achievements.signed_out");
         /* A running game holds the sign-in, so it is only changed from the launcher. */
-        if (s->in_game)
+        if (s->in_game) {
             account.link = SETTINGS_LINK_NONE;
+            account.off = true;
+            account.about = ui_text("launcher.achievements.account_in_game");
+        }
         rows.insert(rows.begin() + (rows.empty() ? 0 : 1), account);
         if (s->in_game)
             rows.push_back(named_row(SETTINGS_ROW_TEXT, "launcher.achievements.account_in_game"));

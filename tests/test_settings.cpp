@@ -209,6 +209,44 @@ int main(int argc, char **argv) {
     ZTEST_CHECK(!zsettings_enabled(r, autosave_options.minutes) && !zsettings_enabled(r, autosave_options.notice));
     zcfg_reset(autosave_options.enabled);
 
+    /* ---- Achievements: category, unlisted user, and chained enable rules ---- */
+    ZTEST_CHECK(!zcfg_get_bool(achievement_options.enabled));
+    ZTEST_CHECK_STR(place(achievement_options.enabled).c_str(), "achievements/");
+    ZTEST_CHECK(!zsettings_listed(achievement_options.user));
+    ZTEST_CHECK(zsettings_listed(achievement_options.enabled));
+    ZTEST_CHECK(!ui_option_description(achievement_options.enabled).empty());
+    for (ZcfgOption *o : {achievement_options.popups, achievement_options.position, achievement_options.indicators,
+                          achievement_options.indicator_position, achievement_options.progress,
+                          achievement_options.progress_position, achievement_options.sound}) {
+        ZTEST_CHECK(zsettings_listed(o));
+        ZTEST_CHECK_STR(place(o).c_str(), "achievements/show");
+        ZTEST_CHECK(!ui_option_description(o).empty());
+        ZTEST_CHECK(zsettings_dependent(o) && !zsettings_enabled(r, o));
+    }
+    zcfg_set_bool(achievement_options.enabled, true);
+    for (ZcfgOption *o : {achievement_options.popups, achievement_options.position, achievement_options.indicators,
+                          achievement_options.indicator_position, achievement_options.progress,
+                          achievement_options.progress_position, achievement_options.sound})
+        ZTEST_CHECK(zsettings_enabled(r, o));
+    /* Turning off popups disables both popup_position and sound; indicators and progress stay enabled. */
+    zcfg_set_bool(achievement_options.popups, false);
+    ZTEST_CHECK(!zsettings_enabled(r, achievement_options.position));
+    ZTEST_CHECK(!zsettings_enabled(r, achievement_options.sound));
+    ZTEST_CHECK(zsettings_enabled(r, achievement_options.indicator_position));
+    ZTEST_CHECK(zsettings_enabled(r, achievement_options.progress_position));
+    zcfg_set_bool(achievement_options.indicators, false);
+    ZTEST_CHECK(!zsettings_enabled(r, achievement_options.indicator_position));
+    zcfg_set_bool(achievement_options.progress, false);
+    ZTEST_CHECK(!zsettings_enabled(r, achievement_options.progress_position));
+    zcfg_reset(achievement_options.popups);
+    zcfg_reset(achievement_options.indicators);
+    zcfg_reset(achievement_options.progress);
+    zcfg_reset(achievement_options.enabled);
+    for (ZcfgOption *o : {achievement_options.popups, achievement_options.position, achievement_options.indicators,
+                          achievement_options.indicator_position, achievement_options.progress,
+                          achievement_options.progress_position, achievement_options.sound})
+        ZTEST_CHECK(!zsettings_enabled(r, o));
+
     /* ---- Labels, descriptions and choices in English ---- */
     ZTEST_CHECK_STR(ui_option_label(display.vsync).c_str(), "VSync");
     ZTEST_CHECK_STR(ui_option_label(game_bool).c_str(), "game.test.fix.a"); /* no label: the key */
@@ -365,9 +403,10 @@ int main(int argc, char **argv) {
                                    "debug/debug_wiring.cpp",       "debug/perf_stats.cpp",
                                    "launcher/settings_rows.cpp",   "launcher/launcher_settings.cpp",
                                    "launcher/launcher_home.cpp",   "mods/mods_rows.cpp",
-                                   "launcher/save_files.cpp"};
+                                   "launcher/save_files.cpp",      "achievements/achievements.cpp",
+                                   "achievements/achievement_account.cpp"};
     std::regex lookup(R"re((?:ui_text|ui_format|ui_label|zstr_get|text)\(\s*"([a-z0-9_.]+)")re");
-    std::regex choice(R"re(\?\s*"((?:launcher|settings|input)\.[a-z0-9_.]+)"\s*:)re");
+    std::regex choice(R"re(\?\s*"((?:launcher|settings|input|achievements)\.[a-z0-9_.]+)"\s*:)re");
     int looked_up = 0;
     for (const char *file : sources) {
         std::string code = read_file(source + "/app/" + file);

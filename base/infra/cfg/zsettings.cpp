@@ -145,7 +145,7 @@ const EnableRule kEnableRules[] = {
     {"achievements.indicator_position", "achievements.indicators", "true"},
     {"achievements.progress", "achievements.enabled", "true"},
     {"achievements.progress_position", "achievements.progress", "true"},
-    {"achievements.sound", "achievements.enabled", "true"},
+    {"achievements.sound", "achievements.popups", "true"},
 };
 
 /* Settings the lists leave out: the window's place and size and the display it was on, which the

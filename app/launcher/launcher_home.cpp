@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <random>
 
 namespace {
@@ -937,6 +938,7 @@ LauncherHome *home_create(ZrGpuDevice *gpu, int width, int height, int log, bool
 void home_destroy(LauncherHome *h) {
     if (!h)
         return;
+    forget_typed(h);
     h->document->RemoveEventListener(Rml::EventId::Mouseover, h->listener);
     h->document->RemoveEventListener(Rml::EventId::Click, h->listener);
     h->document->RemoveEventListener(Rml::EventId::Mousemove, h->listener);
@@ -1418,6 +1420,7 @@ void home_set_dialog(LauncherHome *h, const HomeDialog *dialog) {
     }
 
     /* The field keeps what is typed while the dialog asks for the same. */
+    const bool secret_changed = !opened && h->dialog.has_field && dialog->has_field && dialog->secret != h->dialog.secret;
     const bool field_shown = dialog->has_field && (opened || !h->dialog.has_field || dialog->field != h->dialog.field || dialog->secret != h->dialog.secret);
     show("dialog-field-box", dialog->has_field);
     /* A password has a field of its own: changing the type of a shown field leaves it blank. */
@@ -1466,9 +1469,14 @@ void home_set_dialog(LauncherHome *h, const HomeDialog *dialog) {
         Rml::ElementFormControlInput *field = dialog_field(h);
         field->SetValue(dialog->field);
         field->Focus();
-        /* The text can be selected only once it is laid out. */
+        /* The text can be selected only once it is laid out. Toggling show/hide keeps the caret at the end. */
         d->UpdateDocument();
-        field->Select();
+        if (secret_changed) {
+            const int end = std::numeric_limits<int>::max();
+            field->SetSelectionRange(end, end);
+        } else {
+            field->Select();
+        }
     }
 }
 
@@ -1589,7 +1597,7 @@ void home_pause_art(LauncherHome *h, bool paused) {
 bool home_moving(const LauncherHome *h) {
     return h->held != MOVE_NONE || h->pressed || h->sizes > 0 || h->art_reading || h->art_trim > 0 ||
            h->art_fade_end_ns != 0 || h->art_instant ||
-           (h->screen == SCREEN_SETTINGS && launcher_settings_moving(h->settings)) ||
+           (h->settings && launcher_settings_moving(h->settings)) ||
            (h->screen == SCREEN_MODS && launcher_mods_moving(h->mods)) || h->context->GetNextUpdateDelay() <= 0.0;
 }
 

@@ -1,5 +1,6 @@
 #include "achievement_lists.h"
 
+#include "achievement_account.h"
 #include "achievements_module.h"
 
 #include "zohar/zlog.h"
@@ -63,9 +64,7 @@ bool achievement_lists_fetch(int log) {
                                       nullptr);
         }
     }
-    volatile char *wipe = token;
-    for (size_t i = 0; i < sizeof(token); i++)
-        wipe[i] = 0;
+    wipe_secret(token, sizeof(token));
     return g_client != nullptr;
 }
 

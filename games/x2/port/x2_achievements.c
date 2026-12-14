@@ -79,7 +79,7 @@ static const Mapped kMapped[] = {
 #define UNIT_MODELS_ADDRESS 0x00804930 /* three halfwords: the models of the party's units in battle */
 #define UNIT_SLOTS_ADDRESS 0x00ABBDF0 /* nine unit objects */
 #define UNIT_SLOT_SIZE 0x1F0u
-#define MOVE_FLAG_ADDRESS 0x00ABDE0C
+/* 0x00ABDE0C (move flag) is untraced and intentionally left unmapped so rcheevos disables only that achievement. */
 #define MENU_CURSOR_ADDRESS 0x00AC109C /* the battle command menu: column, then row */
 #define PARTY_POOL_ADDRESS 0x00AC16A0
 #define ENEMY_POOL_ADDRESS 0x00AC1EE0
@@ -100,7 +100,7 @@ static int puzzle_reward_shown(void) {
         const MsgSlot *slot = &x2_msgWindow.slots[i];
 
         if (slot->slot_type == MSG_SLOT_TYPE_TEXT && (slot->flags & MSG_SLOT_ACTIVE) && slot->u.text.start != NULL &&
-            strstr(slot->u.text.start, "Class Upgrade") != NULL)
+            strstr(slot->u.text.start, "Class Upgrade C") != NULL)
             return 1;
     }
     return 0;
@@ -111,6 +111,8 @@ static void unit_models(uint16_t models[3]) {
     int count = 0;
 
     memset(models, 0, 3 * sizeof(models[0]));
+    if (x2_overlay_current() != 1)
+        return;
     for (int i = 0; i < 9 && count < 3; i++) {
         const BattleUnit *unit = x2_achUnitSlot(i);
 
@@ -125,13 +127,25 @@ static void unit_models(uint16_t models[3]) {
 
 /* One word of a unit object, which the port lays out otherwise. */
 static int unit_word(int index, uint32_t offset, uint32_t *word) {
+    switch (offset) {
+    case 0x134:
+    case 0x138:
+    case 0x140:
+        break;
+    default:
+        return 0; /* not kept: the bytes are unmapped, not zero */
+    }
+    if (x2_overlay_current() != 1) {
+        *word = 0;
+        return 1;
+    }
     const BattleUnit *unit = x2_achUnitSlot(index);
 
     switch (offset) {
     case 0x134: *word = (uint32_t)unit->commandQueue.lastIndex; return 1;
     case 0x138: *word = (uint32_t)unit->commandQueue.flag; return 1; /* the frames the command has waited */
     case 0x140: *word = (uint32_t)unit->commandCode; return 1;
-    default: return 0; /* not kept: the bytes are unmapped, not zero */
+    default: return 0;
     }
 }
 
@@ -169,27 +183,26 @@ static int read_byte(uint32_t address, uint8_t *out) {
         at = offset & 3;
         if (!unit_word((int)((address - UNIT_SLOTS_ADDRESS) / UNIT_SLOT_SIZE), offset - at, &word))
             return 0;
-    } else if (address == MOVE_FLAG_ADDRESS) {
-        /* Not traced. The set only resets a challenge while this is 1, so 1 cannot grant one. */
-        word = 1;
     } else if (address >= MENU_CURSOR_ADDRESS && address < MENU_CURSOR_ADDRESS + 8) {
         at = address - MENU_CURSOR_ADDRESS;
-        word = (uint32_t)(at < 4 ? x2_menuWepSpPanelCursorGet() : x2_menuWepSpPanelRowCountGet());
+        word = x2_overlay_current() == 1
+                   ? (uint32_t)(at < 4 ? x2_menuWepSpPanelCursorGet() : x2_menuWepSpPanelRowCountGet())
+                   : 0;
     } else if (address >= PARTY_POOL_ADDRESS && address < PARTY_POOL_ADDRESS + 8 * sizeof(StatBlock)) {
-        *out = ((const uint8_t *)x2_achBattlePool(0))[address - PARTY_POOL_ADDRESS];
+        *out = x2_overlay_current() == 1 ? ((const uint8_t *)x2_achBattlePool(0))[address - PARTY_POOL_ADDRESS] : 0;
         return 1;
     } else if (address >= ENEMY_POOL_ADDRESS && address < ENEMY_POOL_ADDRESS + 5 * sizeof(StatBlock)) {
-        *out = ((const uint8_t *)x2_achBattlePool(1))[address - ENEMY_POOL_ADDRESS];
+        *out = x2_overlay_current() == 1 ? ((const uint8_t *)x2_achBattlePool(1))[address - ENEMY_POOL_ADDRESS] : 0;
         return 1;
     } else if (address >= EVENT_SLOT_ADDRESS && address < EVENT_SLOT_ADDRESS + sizeof(struct EventSlot)) {
-        *out = ((const uint8_t *)x2_actStepCounterGet())[address - EVENT_SLOT_ADDRESS];
+        *out = x2_overlay_current() == 1 ? ((const uint8_t *)x2_actStepCounterGet())[address - EVENT_SLOT_ADDRESS] : 0;
         return 1;
     } else if (address >= SCENE_FRAMES_ADDRESS && address < SCENE_FRAMES_ADDRESS + 4) {
         at = address - SCENE_FRAMES_ADDRESS;
-        word = (uint32_t)x2_ov01SceneFrameCount();
+        word = x2_overlay_current() == 1 ? (uint32_t)x2_ov01SceneFrameCount() : 0;
     } else if (address >= SCRIPT_DEPTH_ADDRESS && address < SCRIPT_DEPTH_ADDRESS + 4) {
         at = address - SCRIPT_DEPTH_ADDRESS;
-        word = (uint32_t)x2_sbThreadTableGet()[0].sp;
+        word = x2_overlay_current() == 1 ? (uint32_t)x2_sbThreadTableGet()[0].sp : 0;
     } else if (address >= BATTLE_SCRIPT_ADDRESS && address < BATTLE_SCRIPT_ADDRESS + BATTLE_SCRIPT_SIZE) {
         /* Zero before the field has taken the block. */
         *out = x2_gameLinks.resBuffer != NULL

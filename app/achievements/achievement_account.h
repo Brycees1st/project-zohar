@@ -26,8 +26,6 @@ inline void wipe_secret(std::string &text) {
     text.clear();
 }
 
-#include <string>
-
 enum AccountState {
     ACCOUNT_IDLE = 0,    /* nothing asked */
     ACCOUNT_WORKING,     /* waiting for the server */

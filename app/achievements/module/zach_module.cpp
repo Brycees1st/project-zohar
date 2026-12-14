@@ -8,6 +8,7 @@
 #include <rc_client.h>
 
 #include <atomic>
+#include <cctype>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -29,8 +30,7 @@
 /* The largest response taken; a real answer from the server is far smaller. */
 constexpr size_t kMaxResponse = 16u * 1024u * 1024u;
 
-/* The request in flight, which closing the client ends at once rather than waiting out its time-out. */
-std::mutex g_live_lock;
+/* Set when closing the client so any request in flight ends at once rather than waiting out its time-out. */
 std::atomic<bool> g_cancel{false};
 
 #ifdef _WIN32
@@ -106,6 +106,10 @@ struct ListJob {
 };
 
 struct Module {
+    struct DownloadCallback {
+        ZachDownloadDone done = nullptr;
+        void *user = nullptr;
+    };
     std::vector<std::unique_ptr<ListJob>> lists; /* kept until the client goes */
     ZachSetup setup = {};
     std::string product, data_folder, dump_path, user_agent;
@@ -114,6 +118,8 @@ struct Module {
     std::condition_variable wake;
     std::deque<Request> waiting;
     std::deque<Answer> answered;
+    std::string active_path;
+    std::map<std::string, std::vector<DownloadCallback>> download_waiters;
     int in_flight = 0;
     int calls = 0; /* of those, the server calls, without the pictures */
     bool stopping = false;
@@ -212,15 +218,24 @@ bool http_open(const std::string &user_agent) {
         return false;
     g_cancel_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_cancel_event || WinHttpSetStatusCallback(g_http.session, &http_notify, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
-                                                    0) == WINHTTP_INVALID_STATUS_CALLBACK)
+                                                    0) == WINHTTP_INVALID_STATUS_CALLBACK) {
+        if (g_cancel_event) {
+            CloseHandle(g_cancel_event);
+            g_cancel_event = nullptr;
+        }
+        WinHttpCloseHandle(g_http.session);
+        g_http.session = nullptr;
         return false;
+    }
     WinHttpSetTimeouts(g_http.session, 10000, 10000, 30000, 30000);
     return true;
 }
 
 void http_close() {
-    if (g_http.session)
+    if (g_http.session) {
+        WinHttpSetStatusCallback(g_http.session, nullptr, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS, 0);
         WinHttpCloseHandle(g_http.session);
+    }
     g_http.session = nullptr;
     if (g_cancel_event)
         CloseHandle(g_cancel_event); /* the worker has ended */
@@ -261,11 +276,35 @@ int exchange(HINTERNET request, Wait &wait, const Request &r, std::string &body)
     }
 }
 
+void wipe_wide(wchar_t *p, size_t count) {
+    if (p && count)
+        SecureZeroMemory(p, count * sizeof(wchar_t));
+}
+
+void wipe_wide(std::wstring &text) {
+    if (!text.empty())
+        SecureZeroMemory(&text[0], text.size() * sizeof(wchar_t));
+    text.clear();
+}
+
 int http_send(const Request &r, std::string &body) {
+    if (!g_http.session || g_cancel.load())
+        return 0;
     std::wstring url = widen(r.url);
+    wchar_t host[256] = {}, path[4096] = {};
+    std::wstring object;
+    struct WipeBuffers {
+        std::wstring &url;
+        wchar_t (&path)[4096];
+        std::wstring &object;
+        ~WipeBuffers() {
+            wipe_wide(url);
+            wipe_wide(path, 4096);
+            wipe_wide(object);
+        }
+    } wipe_buffers{url, path, object};
     URL_COMPONENTS parts = {};
     parts.dwStructSize = sizeof(parts);
-    wchar_t host[256] = {}, path[4096] = {};
     parts.lpszHostName = host;
     parts.dwHostNameLength = 256;
     parts.lpszUrlPath = path;
@@ -273,7 +312,9 @@ int http_send(const Request &r, std::string &body) {
     parts.dwExtraInfoLength = static_cast<DWORD>(-1);
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts))
         return 0;
-    std::wstring object(parts.lpszUrlPath, parts.dwUrlPathLength);
+    const size_t extra_len = parts.lpszExtraInfo ? parts.dwExtraInfoLength : 0;
+    object.reserve(parts.dwUrlPathLength + extra_len);
+    object.assign(parts.lpszUrlPath, parts.dwUrlPathLength);
     if (parts.lpszExtraInfo)
         object.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
     const bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
@@ -294,14 +335,16 @@ int http_send(const Request &r, std::string &body) {
             WinHttpSetOption(request, WINHTTP_OPTION_CONTEXT_VALUE, &context, sizeof(context))) {
             status = exchange(request, wait, r, body);
             /* After this notification nothing writes the body or the wait any more. */
-            WinHttpCloseHandle(request);
-            WaitForSingleObject(wait.closed, INFINITE);
+            if (WinHttpCloseHandle(request))
+                WaitForSingleObject(wait.closed, INFINITE);
         } else {
             WinHttpCloseHandle(request);
         }
     }
-    if (status == 0)
+    if (status == 0) {
+        wipe_text(body);
         body.clear();
+    }
     if (wait.step)
         CloseHandle(wait.step);
     if (wait.closed)
@@ -346,6 +389,7 @@ constexpr long ZCURLPROTO_HTTPS = 2L;
 struct curl_slist;
 struct Curl {
     void *library = nullptr;
+    bool initialized = false;
     int (*global_init)(long) = nullptr;
     CURL *(*easy_init)(void) = nullptr;
     int (*easy_setopt)(CURL *, int, ...) = nullptr;
@@ -359,6 +403,10 @@ Curl g_curl;
 std::string g_user_agent;
 
 bool http_open(const std::string &user_agent) {
+    if (g_curl.initialized) {
+        g_user_agent = user_agent;
+        return true;
+    }
 #ifdef __APPLE__
     const char *names[] = {"libcurl.4.dylib", "libcurl.dylib"};
 #else
@@ -369,10 +417,16 @@ bool http_open(const std::string &user_agent) {
             break;
     if (!g_curl.library)
         return false;
+    auto fail = []() {
+        if (g_curl.library)
+            dlclose(g_curl.library);
+        g_curl = {};
+        return false;
+    };
 #define ZCURL_FIND(field, symbol)                                                                                     \
     *reinterpret_cast<void **>(&g_curl.field) = dlsym(g_curl.library, symbol);                                         \
     if (!g_curl.field)                                                                                                 \
-        return false;
+        return fail();
     ZCURL_FIND(global_init, "curl_global_init")
     ZCURL_FIND(easy_init, "curl_easy_init")
     ZCURL_FIND(easy_setopt, "curl_easy_setopt")
@@ -382,7 +436,9 @@ bool http_open(const std::string &user_agent) {
     ZCURL_FIND(slist_append, "curl_slist_append")
     ZCURL_FIND(slist_free_all, "curl_slist_free_all")
 #undef ZCURL_FIND
-    g_curl.global_init(ZCURL_GLOBAL_DEFAULT);
+    if (g_curl.global_init(ZCURL_GLOBAL_DEFAULT) != 0)
+        return fail();
+    g_curl.initialized = true;
     g_user_agent = user_agent;
     return true;
 }
@@ -445,7 +501,12 @@ int http_send(const Request &r, std::string &body) {
     if (headers)
         g_curl.slist_free_all(headers);
     g_curl.easy_cleanup(curl);
-    return result == 0 ? static_cast<int>(code) : 0;
+    const int status = result == 0 ? static_cast<int>(code) : 0;
+    if (status == 0) {
+        wipe_text(body);
+        body.clear();
+    }
+    return status;
 }
 
 #endif
@@ -460,17 +521,18 @@ void work(Module *m) {
                 return;
             r = std::move(m->waiting.front());
             m->waiting.pop_front();
+            m->active_path = r.path;
         }
         Answer a;
         a.status = http_send(r, a.body);
         a.request = std::move(r);
         std::lock_guard<std::mutex> hold(m->lock);
+        m->active_path.clear();
         m->answered.push_back(std::move(a));
     }
 }
 
-void queue(Module *m, Request r) {
-    std::lock_guard<std::mutex> hold(m->lock);
+void queue_locked(Module *m, Request r) {
     /* The server calls go ahead of the pictures, so a list's badges do not hold back an unlock. */
     const bool before_is_call = r.callback != nullptr; /* read before r is moved away */
     auto before = m->waiting.end();
@@ -484,6 +546,13 @@ void queue(Module *m, Request r) {
     if (before_is_call)
         m->calls++;
     m->wake.notify_one();
+}
+
+void queue(Module *m, Request r) {
+    std::lock_guard<std::mutex> hold(m->lock);
+    if (m->stopping)
+        return;
+    queue_locked(m, std::move(r));
 }
 
 void queue_request(const rc_api_request_t *request, rc_client_server_callback_t callback, void *callback_data) {
@@ -516,12 +585,29 @@ void RC_CCONV log_message(const char *message, const rc_client_t *) {
     log_line(0, message ? message : "");
 }
 
+void RC_CCONV ignore_event(const rc_client_event_t *, rc_client_t *) {}
+
 bool write_file(const std::string &path, const std::string &bytes) {
     FILE *f = std::fopen(path.c_str(), "wb");
     if (!f)
         return false;
-    const bool ok = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
-    return std::fclose(f) == 0 && ok;
+    const bool written = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+    const bool closed = std::fclose(f) == 0;
+    if (!written || !closed) {
+        std::remove(path.c_str());
+        return false;
+    }
+    return true;
+}
+
+/* A badge name from the server becomes a file name, so only plain letters, digits, '_' and '-' pass. */
+bool safe_badge_name(const std::string &name) {
+    if (name.empty() || name.size() > 64)
+        return false;
+    for (const char c : name)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-')
+            return false;
+    return true;
 }
 
 /* For developers (ZachSetup.dump_path): the answer that carries a game's set. Its request names the
@@ -563,8 +649,8 @@ void picture_done(int, const char *, void *data) {
 
 void RC_CCONV unlocks_fetched(const rc_api_server_response_t *server, void *data) {
     ListJob *job = static_cast<ListJob *>(data);
-    rc_api_fetch_user_unlocks_response_t response;
-    if (rc_api_process_fetch_user_unlocks_server_response(&response, server) != RC_OK) {
+    rc_api_fetch_user_unlocks_response_t response = {};
+    if (rc_api_process_fetch_user_unlocks_server_response(&response, server) != RC_OK || !response.response.succeeded) {
         rc_api_destroy_fetch_user_unlocks_response(&response);
         list_done(job, -1);
         return;
@@ -603,10 +689,11 @@ void RC_CCONV unlocks_fetched(const rc_api_server_response_t *server, void *data
     for (const ListJob::Entry &e : job->entries) {
         const bool done = unlocked.count(e.id) != 0;
         const std::string &url = done ? e.url : e.locked_url;
-        const std::string picture = folder + e.badge + (done ? ".png" : "_lock.png");
         /* A name that is not one of a file is no badge. */
-        if (url.empty() || e.badge.empty() || e.badge.find_first_of("./\\:") != std::string::npos ||
-            std::ifstream(picture).good())
+        if (url.empty() || !safe_badge_name(e.badge))
+            continue;
+        const std::string picture = folder + e.badge + (done ? ".png" : "_lock.png");
+        if (std::ifstream(picture).good())
             continue;
         job->pictures++;
         zach_download(g_module->client, url.c_str(), picture.c_str(), &picture_done, job);
@@ -616,9 +703,9 @@ void RC_CCONV unlocks_fetched(const rc_api_server_response_t *server, void *data
 
 void RC_CCONV set_fetched(const rc_api_server_response_t *server, void *data) {
     ListJob *job = static_cast<ListJob *>(data);
-    rc_api_fetch_game_sets_response_t response;
+    rc_api_fetch_game_sets_response_t response = {};
     uint32_t game = 0;
-    if (rc_api_process_fetch_game_sets_server_response(&response, server) == RC_OK)
+    if (rc_api_process_fetch_game_sets_server_response(&response, server) == RC_OK && response.response.succeeded)
         for (uint32_t i = 0; i < response.num_sets; i++) {
             const rc_api_achievement_set_definition_t &set = response.sets[i];
             if (set.type != RC_ACHIEVEMENT_SET_TYPE_CORE)
@@ -638,8 +725,11 @@ void RC_CCONV set_fetched(const rc_api_server_response_t *server, void *data) {
     params.username = job->user.c_str();
     params.api_token = job->token.c_str();
     params.game_id = game;
-    rc_api_request_t request;
-    if (!game || !g_module || rc_api_init_fetch_user_unlocks_request(&request, &params) != RC_OK) {
+    rc_api_request_t request = {};
+    const bool ready = game && g_module && rc_api_init_fetch_user_unlocks_request(&request, &params) == RC_OK;
+    wipe_text(job->token);
+    job->token.clear();
+    if (!ready) {
         list_done(job, -1);
         return;
     }
@@ -706,19 +796,23 @@ ZACH_API void zach_client_destroy(rc_client_t *client) {
         std::lock_guard<std::mutex> hold(m->lock);
         m->stopping = true;
         m->waiting.clear();
+        m->download_waiters.clear();
         m->wake.notify_all();
     }
     /* A request being sent ends now: its handle is closed, or its transfer is cancelled. */
-    {
-        std::lock_guard<std::mutex> hold(g_live_lock);
-        g_cancel = true;
+    g_cancel = true;
 #ifdef _WIN32
-        if (g_cancel_event)
-            SetEvent(g_cancel_event);
+    if (g_cancel_event)
+        SetEvent(g_cancel_event);
 #endif
-    }
     if (m->worker.joinable())
         m->worker.join();
+    /* Silence callbacks before teardown; pending rcheevos server callbacks (e.g., award/ping) are
+     * intentionally not invoked after/during destroy because they dereference client without checking
+     * RC_CLIENT_ASYNC_DESTROYED. */
+    rc_client_set_event_handler(m->client, &ignore_event);
+    rc_client_enable_logging(m->client, RC_CLIENT_LOG_LEVEL_NONE, nullptr);
+    m->answered.clear();
     rc_client_destroy(m->client);
     http_close();
     g_module = nullptr;
@@ -730,15 +824,27 @@ ZACH_API void zach_pump(rc_client_t *client) {
     if (!m || client != m->client)
         return;
     std::deque<Answer> answers;
+    std::vector<std::vector<Module::DownloadCallback>> extra_waiters;
     {
         std::lock_guard<std::mutex> hold(m->lock);
         answers.swap(m->answered);
+        extra_waiters.resize(answers.size());
         m->in_flight -= static_cast<int>(answers.size());
-        for (const Answer &a : answers)
+        for (size_t i = 0; i < answers.size(); i++) {
+            const Answer &a = answers[i];
             if (a.request.callback)
                 m->calls--;
+            else if (!a.request.path.empty()) {
+                auto it = m->download_waiters.find(a.request.path);
+                if (it != m->download_waiters.end()) {
+                    extra_waiters[i] = std::move(it->second);
+                    m->download_waiters.erase(it);
+                }
+            }
+        }
     }
-    for (Answer &a : answers) {
+    for (size_t i = 0; i < answers.size(); i++) {
+        Answer &a = answers[i];
         if (a.request.callback) {
             dump_answer(m, a);
             rc_api_server_response_t response = {};
@@ -752,6 +858,9 @@ ZACH_API void zach_pump(rc_client_t *client) {
             const bool ok = a.status == 200 && !a.body.empty() && write_file(a.request.path, a.body);
             if (a.request.done)
                 a.request.done(ok ? 0 : -1, a.request.path.c_str(), a.request.done_user);
+            for (const Module::DownloadCallback &w : extra_waiters[i])
+                if (w.done)
+                    w.done(ok ? 0 : -1, a.request.path.c_str(), w.user);
         }
     }
 }
@@ -775,20 +884,35 @@ ZACH_API int zach_calls_pending(rc_client_t *client) {
 ZACH_API void zach_download(rc_client_t *client, const char *url, const char *path, ZachDownloadDone done,
                             void *user) {
     Module *m = g_module;
-    if (!m || client != m->client || !url || !path)
+    if (!m || client != m->client || !url || !*url || !path || !*path)
         return;
-    if (!done) { /* a picture already waiting is not asked for twice */
-        std::lock_guard<std::mutex> hold(m->lock);
+    std::lock_guard<std::mutex> hold(m->lock);
+    if (m->stopping)
+        return;
+    bool duplicate = (!m->active_path.empty() && m->active_path == path);
+    if (!duplicate)
         for (const Request &waiting : m->waiting)
-            if (waiting.path == path)
-                return;
+            if (waiting.path == path) {
+                duplicate = true;
+                break;
+            }
+    if (!duplicate)
+        for (const Answer &answered : m->answered)
+            if (answered.request.path == path) {
+                duplicate = true;
+                break;
+            }
+    if (duplicate) {
+        if (done)
+            m->download_waiters[path].push_back({done, user});
+        return;
     }
     Request r;
     r.url = url;
     r.path = path;
     r.done = done;
     r.done_user = user;
-    queue(m, std::move(r));
+    queue_locked(m, std::move(r));
 }
 
 ZACH_API void zach_fetch_list(rc_client_t *client, const char *user, const char *token, const char *hash,
@@ -807,8 +931,10 @@ ZACH_API void zach_fetch_list(rc_client_t *client, const char *user, const char 
     params.username = job->user.c_str();
     params.api_token = job->token.c_str();
     params.game_hash = hash;
-    rc_api_request_t request;
+    rc_api_request_t request = {};
     if (rc_api_init_fetch_game_sets_request(&request, &params) != RC_OK) {
+        wipe_text(job->token);
+        job->token.clear();
         list_done(job, -1);
         return;
     }
@@ -836,19 +962,21 @@ ZACH_API int zach_token_store(const char *, const char *user, const char *token)
 
 ZACH_API int zach_token_load(const char *, char *user, size_t user_size, char *token, size_t token_size) {
     PCREDENTIALW c = nullptr;
-    if (!user || !token || !CredReadW(kVaultTarget, CRED_TYPE_GENERIC, 0, &c))
+    if (!user || !token || user_size == 0 || token_size == 0 ||
+        !CredReadW(kVaultTarget, CRED_TYPE_GENERIC, 0, &c))
         return -1;
     int result = -1;
-    if (c->UserName && c->CredentialBlobSize < token_size) {
+    if (c->UserName && c->CredentialBlob && c->CredentialBlobSize > 0 && c->CredentialBlobSize < token_size) {
         const int n = WideCharToMultiByte(CP_UTF8, 0, c->UserName, -1, user, static_cast<int>(user_size), nullptr,
                                           nullptr);
-        if (n > 0) {
+        if (n > 1) {
             std::memcpy(token, c->CredentialBlob, c->CredentialBlobSize);
             token[c->CredentialBlobSize] = '\0';
             result = 0;
         }
     }
-    SecureZeroMemory(c->CredentialBlob, c->CredentialBlobSize);
+    if (c->CredentialBlob && c->CredentialBlobSize > 0)
+        SecureZeroMemory(c->CredentialBlob, c->CredentialBlobSize);
     CredFree(c);
     return result;
 }
@@ -870,7 +998,14 @@ ZACH_API int zach_token_store(const char *data_folder, const char *user, const c
     if (fd < 0)
         return -1;
     fchmod(fd, S_IRUSR | S_IWUSR);
-    std::string text = std::string(user) + "\n" + token + "\n";
+    const size_t user_len = std::strlen(user);
+    const size_t token_len = std::strlen(token);
+    std::string text;
+    text.reserve(user_len + token_len + 2);
+    text.append(user, user_len);
+    text.push_back('\n');
+    text.append(token, token_len);
+    text.push_back('\n');
     size_t done = 0;
     while (done < text.size()) {
         const ssize_t w = write(fd, text.data() + done, text.size() - done);
@@ -886,12 +1021,11 @@ ZACH_API int zach_token_store(const char *data_folder, const char *user, const c
 }
 
 ZACH_API int zach_token_load(const char *data_folder, char *user, size_t user_size, char *token, size_t token_size) {
-    FILE *f = std::fopen(token_path(data_folder).c_str(), "rb");
-    if (!f || !user || !token) {
-        if (f)
-            std::fclose(f);
+    if (!user || !token || user_size == 0 || token_size == 0)
         return -1;
-    }
+    const int fd = open(token_path(data_folder).c_str(), O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
+        return -1;
     char text[512] = {};
     struct Wipe { /* the user name and the token are overwritten when the function leaves */
         char *p;
@@ -901,8 +1035,20 @@ ZACH_API int zach_token_load(const char *data_folder, char *user, size_t user_si
                 v[i] = 0;
         }
     } wipe{text};
-    const size_t n = std::fread(text, 1, sizeof(text) - 1, f);
-    std::fclose(f);
+    size_t n = 0;
+    while (n < sizeof(text) - 1) {
+        const ssize_t r = read(fd, text + n, sizeof(text) - 1 - n);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r < 0) {
+            close(fd);
+            return -1;
+        }
+        if (r == 0)
+            break;
+        n += static_cast<size_t>(r);
+    }
+    close(fd);
     text[n] = '\0';
     char *line = std::strchr(text, '\n');
     if (!line)

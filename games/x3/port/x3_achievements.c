@@ -59,22 +59,23 @@ _Static_assert(offsetof(SlotRecord, stepEnd) - offsetof(SlotRecord, wordE) == 0x
 typedef struct Mapped {
     uint32_t address, size;
     const void *start;
+    int overlay; /* owning overlay number, or 0 for main program memory */
 } Mapped;
 
 static const Mapped kMapped[] = {
-    {0x004CC350, sizeof(x3_gBattleCounters), &x3_gBattleCounters}, /* how often each attack was used */
-    {0x003E46B0, 0x100, &x3_gGameLoopRuntimeStorage},          /* the loop's flags and the place */
-    {0x003E48B0, sizeof(x3_gSaveBitmapA), x3_gSaveBitmapA},    /* the saved flags */
-    {0x003E4930, sizeof(x3_gSaveFlagBytes), x3_gSaveFlagBytes},
-    {0x003E4950, sizeof(x3_gSaveWordTable), x3_gSaveWordTable},
-    {0x003E4B50, sizeof(x3_gSaveBitmapB), x3_gSaveBitmapB},
-    {0x003E4BD0, sizeof(x3_gInventoryTable), x3_gInventoryTable}, /* the items held */
-    {0x003E6B80, sizeof(x3_gBattleRosterTable), &x3_gBattleRosterTable}, /* the party and its skill boards */
-    {0x00550960, sizeof(x3_gStoryProgress), &x3_gStoryProgress},
-    {0x00550964, sizeof(x3_gInventoryMoney), &x3_gInventoryMoney},
-    {0x00550C30, sizeof(x3_gSceneListChoice), &x3_gSceneListChoice},
-    {0x0055CC00, 0x830, &x3_gGameStateBlockStorage}, /* the place being loaded and the one entered */
-    {0x00AAD620, sizeof(OptionState), &x3_gOptionWords}, /* HaKox */
+    {0x004CC350, sizeof(x3_gBattleCounters), &x3_gBattleCounters, 0}, /* how often each attack was used */
+    {0x003E46B0, 0x100, &x3_gGameLoopRuntimeStorage, 0},              /* the loop's flags and the place */
+    {0x003E48B0, sizeof(x3_gSaveBitmapA), x3_gSaveBitmapA, 0},        /* the saved flags */
+    {0x003E4930, sizeof(x3_gSaveFlagBytes), x3_gSaveFlagBytes, 0},
+    {0x003E4950, sizeof(x3_gSaveWordTable), x3_gSaveWordTable, 0},
+    {0x003E4B50, sizeof(x3_gSaveBitmapB), x3_gSaveBitmapB, 0},
+    {0x003E4BD0, sizeof(x3_gInventoryTable), x3_gInventoryTable, 0},  /* the items held */
+    {0x003E6B80, sizeof(x3_gBattleRosterTable), &x3_gBattleRosterTable, 0}, /* the party and its skill boards */
+    {0x00550960, sizeof(x3_gStoryProgress), &x3_gStoryProgress, 0},
+    {0x00550964, sizeof(x3_gInventoryMoney), &x3_gInventoryMoney, 0},
+    {0x00550C30, sizeof(x3_gSceneListChoice), &x3_gSceneListChoice, 0},
+    {0x0055CC00, 0x830, &x3_gGameStateBlockStorage, 0},               /* the place being loaded and the one entered */
+    {0x00AAD620, sizeof(OptionState), &x3_gOptionWords, 4},           /* HaKox (ov04) */
 };
 
 /* The original's addresses of what needs more than a copy. */
@@ -104,7 +105,7 @@ static int stats_byte(const BattleStats *pool, uint32_t offset, uint8_t *out) {
 
     if (within >= STATS_PLAIN)
         return 0;
-    *out = ((const uint8_t *)&pool[offset / STATS_SIZE])[within];
+    *out = pool != NULL ? ((const uint8_t *)&pool[offset / STATS_SIZE])[within] : 0;
     return 1;
 }
 
@@ -146,7 +147,9 @@ static int read_byte(uint32_t address, uint8_t *out) {
         const Mapped *m = &kMapped[i];
 
         if (address >= m->address && address - m->address < m->size) {
-            *out = ((const uint8_t *)m->start)[address - m->address];
+            *out = (m->overlay == 0 || x3_overlay_current() == m->overlay)
+                       ? ((const uint8_t *)m->start)[address - m->address]
+                       : 0;
             return 1;
         }
     }
@@ -156,9 +159,9 @@ static int read_byte(uint32_t address, uint8_t *out) {
     if (address >= KEY_SLOTS_ADDRESS && address < KEY_SLOTS_ADDRESS + 18 * STATS_SIZE)
         return stats_byte(x3_gBattleKeySlots, address - KEY_SLOTS_ADDRESS, out);
     if (address >= POOL_A_ADDRESS && address < POOL_A_ADDRESS + 10 * STATS_SIZE)
-        return stats_byte(x3_gBattlePoolA, address - POOL_A_ADDRESS, out);
+        return stats_byte(x3_overlay_current() == 2 ? x3_gBattlePoolA : NULL, address - POOL_A_ADDRESS, out);
     if (address >= POOL_B_ADDRESS && address < POOL_B_ADDRESS + 5 * STATS_SIZE)
-        return stats_byte(x3_gBattlePoolB, address - POOL_B_ADDRESS, out);
+        return stats_byte(x3_overlay_current() == 2 ? x3_gBattlePoolB : NULL, address - POOL_B_ADDRESS, out);
     if (address >= PANELS_ADDRESS && address < PANELS_ADDRESS + 3 * PANEL_SIZE) {
         const SlotRecord *panel = &x3_gLayoutSlotRecords[(address - PANELS_ADDRESS) / PANEL_SIZE];
         const uint32_t within = (address - PANELS_ADDRESS) % PANEL_SIZE;
@@ -169,7 +172,7 @@ static int read_byte(uint32_t address, uint8_t *out) {
         return 1;
     }
     if (address >= SPOILS_ADDRESS && address < SPOILS_ADDRESS + 0x6C) {
-        *out = ((const uint8_t *)x3_battleSpoilsGet())[address - SPOILS_ADDRESS];
+        *out = x3_overlay_current() == 2 ? ((const uint8_t *)x3_battleSpoilsGet())[address - SPOILS_ADDRESS] : 0;
         return 1;
     }
     if (address >= EARLIER_CLEAR_ADDRESS && address < EARLIER_CLEAR_ADDRESS + 6) {
@@ -200,13 +203,13 @@ static int read_byte(uint32_t address, uint8_t *out) {
         word = (uint32_t)x3_gGameLoopRuntimeStorage.waitFrames;
     } else if (address >= SCENE_FRAMES_ADDRESS && address < SCENE_FRAMES_ADDRESS + 4) {
         at = address - SCENE_FRAMES_ADDRESS;
-        word = (uint32_t)x3_battleSceneFrameCountGet();
+        word = x3_overlay_current() == 2 ? (uint32_t)x3_battleSceneFrameCountGet() : 0;
     } else if (address >= ES_FRAMES_ADDRESS && address < ES_FRAMES_ADDRESS + 4) {
         at = address - ES_FRAMES_ADDRESS;
-        word = (uint32_t)x3_gRoboBattleTable.frameCounter;
+        word = x3_overlay_current() == 2 ? (uint32_t)x3_gRoboBattleTable.frameCounter : 0;
     } else if (address >= EFFECT_KEY_ADDRESS && address < EFFECT_KEY_ADDRESS + 4) {
         at = address - EFFECT_KEY_ADDRESS;
-        word = (uint32_t)x3_battleRecordBlockGet()->unk_428;
+        word = x3_overlay_current() == 2 ? (uint32_t)x3_battleRecordBlockGet()->unk_428 : 0;
     } else if (address >= LOADED_EFFECT_ADDRESS && address < LOADED_EFFECT_ADDRESS + 4) {
         at = address - LOADED_EFFECT_ADDRESS;
         word = (uint32_t)x3_svResourceTypeLists[8].effectKey;
@@ -219,7 +222,8 @@ static int read_byte(uint32_t address, uint8_t *out) {
 
 /* A read that leaves what the port knows reads as nothing, as a whole. */
 static uint32_t read_mapped(uint32_t address, uint8_t *buffer, uint32_t num_bytes) {
-    if (address >= MUSIC_SECTORS_ADDRESS && address + num_bytes <= MUSIC_SECTORS_ADDRESS + 4) {
+    if (address >= MUSIC_SECTORS_ADDRESS && address - MUSIC_SECTORS_ADDRESS < 4 &&
+        num_bytes <= 4 - (address - MUSIC_SECTORS_ADDRESS)) {
         const uint32_t sectors = music_sectors(), at = address - MUSIC_SECTORS_ADDRESS;
 
         for (uint32_t i = 0; i < num_bytes; i++)

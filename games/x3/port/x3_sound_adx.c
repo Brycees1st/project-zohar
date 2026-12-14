@@ -461,7 +461,7 @@ static void state_advance(X3SndStream *s) {
         s->info_ready = true;
         /* A looped stream is read to its loop end, which its header gives in bytes at 0x34. */
         /* The loop end is at 0x34 of the header, which may not be in yet: the whole file then counts. */
-        const bool loop_end_here = s->info.has_loop && s->loop && s->available >= 0x38;
+        const bool loop_end_here = s->info.has_loop && s->loop && !s->fed && !s->seamless && s->available >= 0x38;
         const size_t bytes = loop_end_here ? x3_snd_be32(s->data + 0x34) : s->size;
         /* A fed stream of no known size has SIZE_MAX, which would wrap when rounded up. */
         s->sectors = bytes > SIZE_MAX - 2047 ? X3_SND_STREAM_SECTORS_UNKNOWN : (uint32_t)((bytes + 2047) / 2048);
@@ -917,8 +917,14 @@ int x3_snd_stream_start_file(X3SndStream *s, const char *path) {
 uint32_t x3_snd_stream_file_sectors(X3SndStream *s, uint32_t *starts) {
     uint32_t sectors;
 
+    if (s == NULL) {
+        if (starts != NULL)
+            *starts = 0;
+        return X3_SND_STREAM_SECTORS_UNKNOWN;
+    }
     x3_snd_lock();
-    *starts = s->starts;
+    if (starts != NULL)
+        *starts = s->starts;
     sectors = s->sectors;
     x3_snd_unlock();
     return sectors;

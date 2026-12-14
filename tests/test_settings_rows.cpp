@@ -440,6 +440,66 @@ int main(int argc, char **argv) {
         ZTEST_CHECK(settings_row_can_clear(&s, action_row));
     }
 
+    /* ---- Achievements: dependent rows step cleanly once enabled, and account row is disabled in-game ---- */
+    {
+        const SettingsRow ach_enabled = row_of(&s, "achievements.enabled");
+        const SettingsRow ach_popups = row_of(&s, "achievements.popups");
+        const SettingsRow ach_pos = row_of(&s, "achievements.popup_position");
+        const SettingsRow ach_sound = row_of(&s, "achievements.sound");
+        ZTEST_CHECK(!settings_row_enabled(&s, ach_popups));
+        ZTEST_CHECK(!settings_row_enabled(&s, ach_pos));
+        ZTEST_CHECK(!settings_row_enabled(&s, ach_sound));
+        settings_row_step(&s, ach_enabled, 1);
+        ZTEST_CHECK(zcfg_get_bool(achievements.enabled));
+        int ach_category = -1;
+        for (int c = 0; settings_rows_category(c); c++)
+            if (!std::strcmp(settings_rows_category(c), "achievements"))
+                ach_category = c;
+        ZTEST_CHECK(ach_category >= 0);
+        int stepped_rows = 0;
+        for (const SettingsRow &row : settings_rows_list(&s, ach_category)) {
+            if (row.kind != SETTINGS_ROW_VALUE || !row.option || row.option == achievements.enabled)
+                continue;
+            ZTEST_CHECK(settings_row_enabled(&s, row));
+            stepped_rows++;
+            for (int direction : {-1, 1}) {
+                int steps = 0;
+                for (; steps < 100; steps++) {
+                    const std::string value = settings_row_value(&s, row);
+                    const bool lit = settings_row_can_step(&s, row, direction);
+                    settings_row_step(&s, row, direction);
+                    ZTEST_CHECK_EQ(lit, settings_row_value(&s, row) != value);
+                    if (!lit)
+                        break;
+                }
+                ZTEST_CHECK(steps < 100);
+            }
+            settings_row_reset(&s, row);
+        }
+        ZTEST_CHECK_EQ(stepped_rows, 7);
+        settings_row_step(&s, ach_popups, -1);
+        ZTEST_CHECK(!settings_row_enabled(&s, ach_pos));
+        ZTEST_CHECK(!settings_row_enabled(&s, ach_sound));
+        settings_row_reset(&s, ach_popups);
+        ZTEST_CHECK(settings_row_enabled(&s, ach_pos));
+        ZTEST_CHECK(settings_row_enabled(&s, ach_sound));
+        settings_row_reset(&s, ach_enabled);
+        ZTEST_CHECK(!zcfg_get_bool(achievements.enabled));
+        /* In-game, the RetroAchievements account row is non-activatable and disabled. */
+        s.in_game = true;
+        bool found_account = false;
+        for (const SettingsRow &row : settings_rows_list(&s, ach_category)) {
+            if (row.name == "launcher.achievements.account") {
+                found_account = true;
+                ZTEST_CHECK(!settings_row_enabled(&s, row));
+                ZTEST_CHECK_EQ(row.link, SETTINGS_LINK_NONE);
+                ZTEST_CHECK(!settings_row_description(row).empty());
+            }
+        }
+        ZTEST_CHECK(found_account);
+        s.in_game = false;
+    }
+
     /* ---- Every real option row carries its help text beside the list ---- */
     int options = 0, described = 0;
     for (int c = 0; settings_rows_category(c); c++) {

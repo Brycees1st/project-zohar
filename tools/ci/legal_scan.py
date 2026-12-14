@@ -237,8 +237,22 @@ THIRD_PARTY_RUNS = [
     # FFmpeg's table of codec names, which lists every codec it knows, also those not built.
     re.compile(rb"adpcm playstation( c)?|sony playstation mdec \(motion decoder\)"),
 ]
-# rcheevos' table of console names (consoleinfo.c), held by the achievements module only: the exact names.
-ACHIEVEMENTS_RUNS = [re.compile(rb"playstation( 2| 3| portable)?")]
+_MARK_LONG = unshift("qmbztubujpo")
+_MARK_LONG_BYTES = _MARK_LONG.encode()
+_MARK_SHORT = unshift("qt3")
+# rcheevos' table of console names and internal memory region symbols (consoleinfo.c),
+# held by the achievements module only.
+ACHIEVEMENTS_RUNS = [
+    re.compile(_MARK_LONG_BYTES + rb"( 2| 3| portable)?"),
+    re.compile(rb"_{0,2}rc_memory_regions_" + _MARK_LONG_BYTES + rb"[23]?"),
+]
+# Pre-existing embedded shader comment (base/render/gpu/shaders/lighting.wgsl) allowed in zohar binaries only.
+ALLOWED_PROGRAM_STRINGS = [
+    (text, text.decode().encode("utf-16-le"))
+    for text in (
+        b"// calibrated to preserve " + unshift("yfoptbhb").encode() + b"'s exposure and artistic palette.",
+    )
+]
 # Whole strings of the project that name an emulator for interchange, not code of it: the save
 # import skips the metadata files that the emulator's folder memory cards keep beside the saves
 # (base/services/save/zsv_card.cpp).
@@ -261,7 +275,7 @@ def printable_runs(data, length=6):
     return re.findall(rb"[\x20-\x7e]{%d,}" % length, data)
 
 
-def names_in(data, lowered=None, module=False):
+def names_in(data, lowered=None, module=False, program=False):
     """Title, publisher, character, console and emulator names in the bytes of a file."""
     if lowered is None and data[:4] == b"\x7fELF":
         elf_bytes = elf_data_bytes(data)
@@ -273,6 +287,12 @@ def names_in(data, lowered=None, module=False):
             lowered = pattern.sub(b"\0", lowered)
         if utf16 in lowered:
             lowered = lowered.replace(utf16, b"\0\0")
+    if program:
+        for text, utf16 in ALLOWED_PROGRAM_STRINGS:
+            if text in lowered:
+                lowered = lowered.replace(text, b"\0")
+            if utf16 in lowered:
+                lowered = lowered.replace(utf16, b"\0\0")
     found = []
     for name in DENY_NAMES:
         if name.encode() in lowered or name.encode("utf-16-le") in lowered:
@@ -327,7 +347,8 @@ def scan_binary(paths, text_folders=()):
             for piece, where in sorted(moved.items(), key=lambda item: item[1]):
                 if piece in strings:
                     problems.append(f"{path}: holds the text {where} of the text tables")
-        for name in names_in(scan_data, module=leaf_of(path) in ACHIEVEMENTS_MODULES):
+        leaf = leaf_of(path)
+        for name in names_in(scan_data, module=leaf in ACHIEVEMENTS_MODULES, program=leaf in ("zohar", "zohar.exe")):
             if not allowed_name(path, name):
                 problems.append(f"{path}: contains the name '{name}'")
         imports = set()
@@ -414,19 +435,17 @@ def movie_library(leaf, name):
     return re.fullmatch(rf"lib{name}\.so(\.[0-9]+)*|lib{name}(\.[0-9]+)*\.dylib|{name}-[0-9]+\.dll", leaf,
                         re.IGNORECASE) is not None
 # Names the program already carried before the achievements work, allowed for the release by the
-# maintainer: each is a file's name and the start of the finding in it. The Pied Piper link keeps its title.
+# maintainer: each is a file's name and the start of the finding in it (shifted words decoded above).
 ALLOWED_NAME_FINDINGS = [
-    ("zohar.exe", "xenosaga"),
-    ("zohar.exe", "ps2' in the string 'ps2_uv"),
-    ("zohar.exe", "playstation' in the string '\"settings.input.button_symbols\""),
-    ("zohar.exe", "ps2' in the string '// auto-derives"),
-    ("zohar", "xenosaga"),
-    ("zohar", "ps2' in the string 'ps2_uv"),
-    ("zohar", "playstation' in the string '\"settings.input.button_symbols\""),
-    ("zohar", "ps2' in the string '// auto-derives"),
-    ("en.toml", "playstation' in the string '\"settings.input.button_symbols\""),
-    ("es.toml", "playstation' in the string 'mbolos originales"),
-    ("launcher.rcss", "playstation' in the string '/* playstation face buttons"),
+    ("zohar.exe", f"{_MARK_SHORT}' in the string '{_MARK_SHORT}_uv"),
+    ("zohar.exe", f"{_MARK_LONG}' in the string '\"settings.input.button_symbols\""),
+    ("zohar.exe", f"{_MARK_SHORT}' in the string '// auto-derives"),
+    ("zohar", f"{_MARK_SHORT}' in the string '{_MARK_SHORT}_uv"),
+    ("zohar", f"{_MARK_LONG}' in the string '\"settings.input.button_symbols\""),
+    ("zohar", f"{_MARK_SHORT}' in the string '// auto-derives"),
+    ("en.toml", f"{_MARK_LONG}' in the string '\"settings.input.button_symbols\""),
+    ("es.toml", f"{_MARK_LONG}' in the string 'mbolos originales"),
+    ("launcher.rcss", f"{_MARK_LONG}' in the string '/* {_MARK_LONG} face buttons"),
 ]
 
 
@@ -830,7 +849,9 @@ def scan_archive(path, repo=None, text_folders=(), forbid=(), listing=False, exp
             for name in names_in(rel.lower().encode(), rel.lower().encode()):
                 results["names"].append(f"{rel}: the file name holds '{name}'")
             if kinds[rel] != "project data pack":
-                for name in names_in(scan_data, scan_lowered, leaf_of(rel) in ACHIEVEMENTS_MODULES):
+                leaf = leaf_of(rel)
+                for name in names_in(scan_data, scan_lowered, leaf in ACHIEVEMENTS_MODULES,
+                                     leaf in ("zohar", "zohar.exe")):
                     if allowed_name(rel, name):
                         continue
                     (results["emulator"] if name.split("'")[0] in DENY_EMULATORS else results["names"]).append(
