@@ -110,14 +110,14 @@ static void unit_models(uint16_t models[3]) {
 }
 
 /* One word of a unit object, which the port lays out otherwise. */
-static uint32_t unit_word(int index, uint32_t offset) {
+static int unit_word(int index, uint32_t offset, uint32_t *word) {
     const BattleUnit *unit = x2_achUnitSlot(index);
 
     switch (offset) {
-    case 0x134: return (uint32_t)unit->commandQueue.lastIndex;
-    case 0x138: return (uint32_t)unit->commandQueue.flag; /* the frames the command has waited */
-    case 0x140: return (uint32_t)unit->commandCode;
-    default: return 0;
+    case 0x134: *word = (uint32_t)unit->commandQueue.lastIndex; return 1;
+    case 0x138: *word = (uint32_t)unit->commandQueue.flag; return 1; /* the frames the command has waited */
+    case 0x140: *word = (uint32_t)unit->commandCode; return 1;
+    default: return 0; /* not kept: the bytes are unmapped, not zero */
     }
 }
 
@@ -159,7 +159,8 @@ static int read_byte(uint32_t address, uint8_t *out) {
         const uint32_t offset = (address - UNIT_SLOTS_ADDRESS) % UNIT_SLOT_SIZE;
 
         at = offset & 3;
-        word = unit_word((int)((address - UNIT_SLOTS_ADDRESS) / UNIT_SLOT_SIZE), offset - at);
+        if (!unit_word((int)((address - UNIT_SLOTS_ADDRESS) / UNIT_SLOT_SIZE), offset - at, &word))
+            return 0;
     } else if (address == MOVE_FLAG_ADDRESS) {
         /* Not traced. The set only resets a challenge while this is 1, so 1 cannot grant one. */
         word = 1;

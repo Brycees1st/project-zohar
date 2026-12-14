@@ -67,7 +67,8 @@ add_executable(test_settings test_settings.cpp ${PROJECT_SOURCE_DIR}/app/setting
                ${PROJECT_SOURCE_DIR}/app/mods/mods.cpp ${PROJECT_SOURCE_DIR}/app/debug/debug_wiring.cpp ${PROJECT_SOURCE_DIR}/app/debug/float_trap.cpp
                ${PROJECT_SOURCE_DIR}/app/settings/speed_control.cpp
                ${PROJECT_SOURCE_DIR}/app/debug/perf_stats.cpp ${PROJECT_SOURCE_DIR}/app/debug/problem_report.cpp
-               ${PROJECT_SOURCE_DIR}/app/settings/autosave.cpp ${PROJECT_SOURCE_DIR}/app/settings/field_options.cpp)
+               ${PROJECT_SOURCE_DIR}/app/settings/autosave.cpp ${PROJECT_SOURCE_DIR}/app/settings/field_options.cpp
+               ${PROJECT_SOURCE_DIR}/app/settings/achievement_options.cpp)
 target_link_libraries(test_settings PRIVATE zohar_app_headers zohar_base zohar_lang zohar_imgui zohar_stb zohar_warnings)
 target_include_directories(test_settings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME test_settings COMMAND test_settings ${CMAKE_CURRENT_BINARY_DIR} ${PROJECT_SOURCE_DIR})
@@ -80,7 +81,8 @@ add_executable(test_settings_rows test_settings_rows.cpp ${PROJECT_SOURCE_DIR}/a
                ${PROJECT_SOURCE_DIR}/app/settings/speed_control.cpp
                ${PROJECT_SOURCE_DIR}/app/debug/perf_stats.cpp ${PROJECT_SOURCE_DIR}/app/debug/problem_report.cpp
                ${PROJECT_SOURCE_DIR}/app/settings/autosave.cpp ${PROJECT_SOURCE_DIR}/app/settings/data_folder.cpp ${PROJECT_SOURCE_DIR}/app/settings/field_options.cpp
-               ${PROJECT_SOURCE_DIR}/app/achievements/achievement_lists.cpp ${PROJECT_SOURCE_DIR}/app/achievements/achievements_module.cpp)
+               ${PROJECT_SOURCE_DIR}/app/achievements/achievement_lists.cpp ${PROJECT_SOURCE_DIR}/app/achievements/achievements_module.cpp
+               ${PROJECT_SOURCE_DIR}/app/settings/achievement_options.cpp)
 target_link_libraries(test_settings_rows PRIVATE zohar_app_headers zohar_app_convert zohar_base zohar_lang zohar_imgui zohar_stb zohar_warnings)
 target_include_directories(test_settings_rows PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(test_settings_rows SYSTEM PRIVATE "${ZOHAR_RCHEEVOS_INCLUDE}")

@@ -50,19 +50,41 @@ namespace {
 
 /* ---- Requests ---- */
 
+/* Overwrites a string that held a password or a token, before its memory is given back. */
+void wipe_text(std::string &text) {
+    volatile char *p = text.empty() ? nullptr : &text[0];
+    for (size_t i = 0; p && i < text.size(); i++)
+        p[i] = 0;
+}
+
 struct Request {
+    Request() = default;
+    Request(const Request &) = default;
+    Request(Request &&) = default;
+    Request &operator=(const Request &) = default;
+    Request &operator=(Request &&) = default;
+    ~Request() { /* the query and the body can hold the password or the token */
+        wipe_text(url);
+        wipe_text(post);
+    }
+
     std::string url, post, content_type;
     /* One of the two: an answer for rc_client, or a file to write. */
     rc_client_server_callback_t callback = nullptr;
     void *callback_data = nullptr;
-    /* Frees what the callback owns when the request is dropped unanswered at close; null if nothing. */
-    void (*discard)(void *) = nullptr;
     std::string path;
     ZachDownloadDone done = nullptr;
     void *done_user = nullptr;
 };
 
 struct Answer {
+    Answer() = default;
+    Answer(const Answer &) = default;
+    Answer(Answer &&) = default;
+    Answer &operator=(const Answer &) = default;
+    Answer &operator=(Answer &&) = default;
+    ~Answer() { wipe_text(body); } /* a sign-in's answer holds the token */
+
     Request request;
     int status = 0; /* the HTTP status, or 0 when nothing came back */
     std::string body;
@@ -80,11 +102,7 @@ struct ListJob {
     ZachDownloadDone done = nullptr;
     void *done_user = nullptr;
     int pictures = 0; /* still on their way */
-    ~ListJob() { /* the token is wiped, not left in the freed memory */
-        volatile char *p = token.empty() ? nullptr : &token[0];
-        for (size_t i = 0; p && i < token.size(); i++)
-            p[i] = 0;
-    }
+    ~ListJob() { wipe_text(token); }
 };
 
 struct Module {
@@ -416,13 +434,19 @@ void work(Module *m) {
 
 void queue(Module *m, Request r) {
     std::lock_guard<std::mutex> hold(m->lock);
-    m->waiting.push_back(std::move(r));
+    /* The server calls go ahead of the pictures, so a list's badges do not hold back an unlock. */
+    auto before = m->waiting.end();
+    if (r.callback) {
+        before = m->waiting.begin();
+        while (before != m->waiting.end() && before->callback)
+            ++before;
+    }
+    m->waiting.insert(before, std::move(r));
     m->in_flight++;
     m->wake.notify_one();
 }
 
-void queue_request(const rc_api_request_t *request, rc_client_server_callback_t callback, void *callback_data,
-                   void (*discard)(void *)) {
+void queue_request(const rc_api_request_t *request, rc_client_server_callback_t callback, void *callback_data) {
     Module *m = g_module;
     if (!m) {
         rc_api_server_response_t none = {};
@@ -436,13 +460,12 @@ void queue_request(const rc_api_request_t *request, rc_client_server_callback_t 
     r.content_type = request->content_type ? request->content_type : "";
     r.callback = callback;
     r.callback_data = callback_data;
-    r.discard = discard;
     queue(m, std::move(r));
 }
 
 void RC_CCONV server_call(const rc_api_request_t *request, rc_client_server_callback_t callback, void *callback_data,
                           rc_client_t *) {
-    queue_request(request, callback, callback_data, nullptr);
+    queue_request(request, callback, callback_data);
 }
 
 uint32_t RC_CCONV read_memory(uint32_t address, uint8_t *buffer, uint32_t size, rc_client_t *) {
@@ -642,9 +665,6 @@ ZACH_API void zach_client_destroy(rc_client_t *client) {
     {
         std::lock_guard<std::mutex> hold(m->lock);
         m->stopping = true;
-        for (Request &r : m->waiting)
-            if (r.discard)
-                r.discard(r.callback_data);
         m->waiting.clear();
         m->wake.notify_all();
     }
@@ -661,14 +681,6 @@ ZACH_API void zach_client_destroy(rc_client_t *client) {
     }
     if (m->worker.joinable())
         m->worker.join();
-    /* Answers that came too late to be handed over are discarded, which frees what they own. */
-    {
-        std::lock_guard<std::mutex> hold(m->lock);
-        for (Answer &a : m->answered)
-            if (a.request.discard)
-                a.request.discard(a.request.callback_data);
-        m->answered.clear();
-    }
     rc_client_destroy(m->client);
     http_close();
     g_module = nullptr;
@@ -716,6 +728,12 @@ ZACH_API void zach_download(rc_client_t *client, const char *url, const char *pa
     Module *m = g_module;
     if (!m || client != m->client || !url || !path)
         return;
+    if (!done) { /* a picture already waiting is not asked for twice */
+        std::lock_guard<std::mutex> hold(m->lock);
+        for (const Request &waiting : m->waiting)
+            if (waiting.path == path)
+                return;
+    }
     Request r;
     r.url = url;
     r.path = path;
@@ -746,52 +764,6 @@ ZACH_API void zach_fetch_list(rc_client_t *client, const char *user, const char 
         return;
     }
     server_call(&request, &set_fetched, job, client);
-    rc_api_destroy_request(&request);
-}
-
-/* One award being sent (zach_award): done is called with its result, from zach_pump. */
-struct AwardJob {
-    ZachAwardDone done = nullptr;
-    void *done_user = nullptr;
-};
-
-void RC_CCONV award_answered(const rc_api_server_response_t *server, void *data) {
-    std::unique_ptr<AwardJob> job(static_cast<AwardJob *>(data));
-    rc_api_award_achievement_response_t response;
-    const int result = rc_api_process_award_achievement_server_response(&response, server);
-    rc_api_destroy_award_achievement_response(&response);
-    if (job->done)
-        job->done(result == RC_OK ? 0 : -1, job->done_user);
-}
-
-/* An award dropped at close: its caller hears that it failed, and the job is freed. */
-void discard_award(void *data) {
-    std::unique_ptr<AwardJob> job(static_cast<AwardJob *>(data));
-    if (job->done)
-        job->done(-1, job->done_user);
-}
-
-ZACH_API void zach_award(rc_client_t *client, const char *user, const char *token, uint32_t achievement,
-                         ZachAwardDone done, void *done_user) {
-    Module *m = g_module;
-    if (!m || client != m->client || !user || !token) {
-        if (done)
-            done(-1, done_user);
-        return;
-    }
-    rc_api_award_achievement_request_t params = {};
-    params.username = user;
-    params.api_token = token;
-    params.achievement_id = achievement;
-    params.hardcore = 0;
-    rc_api_request_t request;
-    if (rc_api_init_award_achievement_request(&request, &params) != RC_OK) {
-        if (done)
-            done(-1, done_user);
-        return;
-    }
-    auto *job = new AwardJob{done, done_user};
-    queue_request(&request, &award_answered, job, &discard_award);
     rc_api_destroy_request(&request);
 }
 
@@ -849,7 +821,7 @@ ZACH_API int zach_token_store(const char *data_folder, const char *user, const c
     if (fd < 0)
         return -1;
     fchmod(fd, S_IRUSR | S_IWUSR);
-    const std::string text = std::string(user) + "\n" + token + "\n";
+    std::string text = std::string(user) + "\n" + token + "\n";
     size_t done = 0;
     while (done < text.size()) {
         const ssize_t w = write(fd, text.data() + done, text.size() - done);
@@ -860,6 +832,7 @@ ZACH_API int zach_token_store(const char *data_folder, const char *user, const c
         done += static_cast<size_t>(w);
     }
     const bool ok = done == text.size();
+    wipe_text(text);
     return close(fd) == 0 && ok ? 0 : -1;
 }
 

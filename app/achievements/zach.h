@@ -26,7 +26,7 @@ extern "C" {
 #endif
 
 /* The version of this interface. The program refuses a module of another version. */
-#define ZACH_INTERFACE_VERSION 2
+#define ZACH_INTERFACE_VERSION 3
 
 typedef struct rc_client_t rc_client_t;
 
@@ -83,13 +83,6 @@ ZACH_API void zach_download(rc_client_t *client, const char *url, const char *pa
  * on success or -1. */
 ZACH_API void zach_fetch_list(rc_client_t *client, const char *user, const char *token, const char *hash,
                               const char *path, ZachDownloadDone done, void *done_user);
-
-/* Sends an unlock to the server again, for one that could not be sent when it was earned. The
- * server answers success for one it has already, so that counts as sent. done is called from
- * zach_pump with 0 when the server has it, and -1 when it did not answer, to be tried again. */
-typedef void (*ZachAwardDone)(int result, void *user);
-ZACH_API void zach_award(rc_client_t *client, const char *user, const char *token, uint32_t achievement,
-                         ZachAwardDone done, void *done_user);
 
 #ifdef __cplusplus
 }

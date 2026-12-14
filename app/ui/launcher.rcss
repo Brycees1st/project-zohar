@@ -325,6 +325,7 @@ body {
 #prompt-clear-box { cursor: pointer; }
 #prompt-clear-box.is-hidden { display: none; }
 #prompt-reset-box.is-hidden { display: none; }   /* a list of files has no defaults */
+.prompts span.is-hidden { display: none; }
 .key {
   font-family: Orbitron;
   font-weight: 700;

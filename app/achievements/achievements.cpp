@@ -30,8 +30,6 @@ struct AchievementsRun {
     std::vector<AchievementPopup> popups;
     std::vector<std::pair<uint32_t, std::string>> challenges; /* the running ones: id and icon file */
     AchievementIndicators progress;                           /* only its progress fields */
-    std::string user, token;                                  /* who is signed in, for an unlock sent again */
-    std::string game_id;                                      /* the game, for the same */
     bool offline = false;                                     /* the server cannot be reached right now */
 };
 
@@ -138,7 +136,7 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
         write_list();
         break;
     case RC_CLIENT_EVENT_GAME_COMPLETED:
-        if (on(o.popups))
+        if (on(o.popups) && !g_run->offline)
             show(ui_text("settings.group.achievements"), ui_text("achievements.mastered"), ACHIEVEMENT_SOUND_UNLOCK);
         break;
     case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW:
@@ -226,7 +224,6 @@ AchievementsRun *achievements_start(const AchievementsStart &start) {
         a->data_folder = data;
     /* The list of the achievements for the launcher is written from the run (write_list). The set as
      * the server sent it is written only when a developer asks for it (--achievements-dump). */
-    a->game_id = start.game->id;
     if (!a->data_folder.empty())
         a->list_path = a->data_folder + "achievements/" + start.game->id + ".list";
     g_run = a;
@@ -258,10 +255,9 @@ AchievementsRun *achievements_start(const AchievementsStart &start) {
     a->client = a->m->zach_client_create(&setup);
     if (!a->client) {
         tell(ui_text("achievements.offline"));
+        wipe_secret(token, sizeof(token));
         return a;
     }
-    a->user = user;
-    a->token = token;
     a->m->rc_client_set_event_handler(a->client, &event);
     a->m->rc_client_begin_login_with_token(a->client, user, token, &signed_in, nullptr);
     wipe_secret(token, sizeof(token));
@@ -271,7 +267,6 @@ AchievementsRun *achievements_start(const AchievementsStart &start) {
 void achievements_stop(AchievementsRun *a) {
     if (!a)
         return;
-    wipe_secret(a->token);
     if (a->client) {
         if (a->loaded)
             a->m->rc_client_unload_game(a->client);

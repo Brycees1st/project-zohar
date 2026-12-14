@@ -518,7 +518,7 @@ void move_in_settings(LauncherHome *h, Move move, int size = 1) {
             keep_screen_focus(h);
         }
         if (move == MOVE_UP || move == MOVE_PAGE_UP) {
-            h->on_quit = false;
+            set_on_quit(h, false); /* also when the list is empty and takes no focus */
             launcher_settings_to_end(s);
             if (move == MOVE_PAGE_UP)
                 launcher_settings_move(s, move, size);
@@ -1293,14 +1293,19 @@ void home_update(LauncherHome *h, const std::vector<HomeEpisode> &episodes, cons
         set_text(h->document, "next-key", category_key(h->pad_family, true));
         const std::string clear = launcher_settings_clear_text(h->settings);
         const std::string reset = launcher_settings_reset_text(h->settings);
-        set_text(h->document, "prompt-select-2", launcher_settings_select_text(h->settings));
+        const std::string select = launcher_settings_select_text(h->settings);
+        set_text(h->document, "prompt-select-2", select);
+        /* Nothing to choose, as on an achievement: no key stands alone. */
+        h->document->GetElementById("prompt-select-2")->GetParentNode()->SetClass("is-hidden", select.empty());
         if (!clear.empty())
             set_text(h->document, "prompt-clear", clear);
         h->document->GetElementById("prompt-clear-box")->SetClass("is-hidden", clear.empty());
         if (!reset.empty())
             set_text(h->document, "prompt-reset", reset);
         h->document->GetElementById("prompt-reset-box")->SetClass("is-hidden", reset.empty());
-        const bool resumes = h->in_game && !launcher_settings_on_page(h->settings);
+        /* From the Achievements tabs, Back goes to the settings first. */
+        const bool resumes = h->in_game && !launcher_settings_on_page(h->settings) &&
+                             launcher_settings_category(h->settings) < settings_rows_achievements();
         set_text(h->document, "prompt-back", ui_text(resumes ? "launcher.game.resume" : "launcher.options.back"));
         if (h->in_game) {
             std::string name, value;

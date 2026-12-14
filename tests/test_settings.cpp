@@ -5,6 +5,7 @@
 #include "autosave.h"
 #include "debug_wiring.h"
 #include "display.h"
+#include "achievement_options.h"
 #include "field_options.h"
 #include "input_options.h"
 #include "mods.h"
@@ -90,6 +91,8 @@ int main(int argc, char **argv) {
     autosave_register_options(r, &autosave_options);
     FieldOptions field_options;
     field_register_options(r, &field_options);
+    AchievementOptions achievement_options;
+    achievement_register_options(r, &achievement_options);
     ZTEST_CHECK(!zcfg_get_bool(debug.tester_tools)); /* the tools that change the game are off at first */
     /* Options of the kinds a game registers. */
     ZcfgMeta now = {"settings.game.test.fix.a", ZCFG_APPLY_NEXT_SCENE};

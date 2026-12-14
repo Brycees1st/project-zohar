@@ -662,7 +662,10 @@ void zdbg_overlay_set_popups(ZdbgOverlay *o, const ZdbgPopup *popups, int count,
 
 void zdbg_overlay_set_indicators(ZdbgOverlay *o, const char *const *icons, int count, const ZdbgPopup *progress,
                                  const char *progress_icon, int indicator_place, int progress_place) {
-    o->challenge_icons.assign(icons, icons + count);
+    o->challenge_icons.clear();
+    for (int i = 0; icons && i < count; i++)
+        if (icons[i])
+            o->challenge_icons.emplace_back(icons[i]);
     o->indicator_place = std::clamp(indicator_place, 0, ZDBG_PLACES - 1);
     o->progress_place = std::clamp(progress_place, 0, ZDBG_PLACES - 1);
     o->progress_shown = progress != nullptr;
@@ -1137,6 +1140,8 @@ float column_left(const ImGuiViewport *v, int place, float width, float margin) 
 void draw_indicators(ZdbgOverlay *o, float *edges) {
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
     const float scale = viewport->WorkSize.y / 720.0f;
+    if (scale <= 0.0f)
+        return; /* minimized */
     /* Close to the corner, but clear of the border. */
     const float margin = 12.0f * scale, gap = 8.0f * scale, pad = 5.0f * scale;
     const float side = 40.0f * scale;
@@ -1193,6 +1198,8 @@ void draw_indicators(ZdbgOverlay *o, float *edges) {
 void draw_popups(ZdbgOverlay *o, float *edges) {
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
     const float scale = viewport->WorkSize.y / 720.0f;
+    if (scale <= 0.0f)
+        return; /* minimized */
     const float margin = 24.0f * scale, pad_x = 18.0f * scale, pad_y = 13.0f * scale, gap = 14.0f * scale;
     const float widest = 420.0f * scale;
     const float title_size = 18.0f * scale, text_size = 18.0f * scale, between = 6.0f * scale;
