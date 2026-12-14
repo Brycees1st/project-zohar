@@ -43,6 +43,7 @@ void job_start(ZGameConvertJob &job, const std::string &folder, const ConvertCon
     job = ZGameConvertJob{};
     job.folder = folder.c_str();
     job.skip_checks = control.skip_checks;
+    job.compression_level = control.compression_level;
     job.progress = job_progress;
     job.stop_requested = job_stop_requested;
     job.user = const_cast<ConvertControl *>(&control);

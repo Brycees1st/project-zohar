@@ -95,6 +95,9 @@ typedef struct ZGameConvertJob {
     /* Converts a disc of the game that is not complete (ZGameDiscIdentity.complete) as far as its
      * archives can be read: for an expert's study of a damaged or reworked disc. */
     bool skip_checks;
+    /* The zstd level of the packs written, 0 for the converter's own (3). Higher levels make smaller
+     * packs at the same reading speed and a slower conversion. */
+    int compression_level;
     /* Called on the converting thread, between files. Both may be null. A stop request leaves
      * what was written for the next run to continue from. */
     void (*progress)(void *user, const ZGameConvertProgress *progress);
