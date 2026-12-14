@@ -237,6 +237,8 @@ THIRD_PARTY_RUNS = [
     # FFmpeg's table of codec names, which lists every codec it knows, also those not built.
     re.compile(rb"adpcm playstation( c)?|sony playstation mdec \(motion decoder\)"),
 ]
+# rcheevos' table of console names (consoleinfo.c), held by the achievements module only: the exact names.
+ACHIEVEMENTS_RUNS = [re.compile(rb"playstation( 2| 3| portable)?")]
 # Whole strings of the project that name an emulator for interchange, not code of it: the save
 # import skips the metadata files that the emulator's folder memory cards keep beside the saves
 # (base/services/save/zsv_card.cpp).
@@ -262,7 +264,7 @@ def printable_runs(data, length=6):
     return re.findall(rb"[\x20-\x7e]{%d,}" % length, data)
 
 
-def names_in(data, lowered=None):
+def names_in(data, lowered=None, module=False):
     """Title, publisher, character, console and emulator names in the bytes of a file."""
     if lowered is None and data[:4] == b"\x7fELF":
         elf_bytes = elf_data_bytes(data)
@@ -284,7 +286,7 @@ def names_in(data, lowered=None):
     for run in printable_runs(lowered):
         if run.startswith(b"_z"):
             continue  # a mangled symbol name of the toolchain
-        if any(pattern.fullmatch(run) for pattern in THIRD_PARTY_RUNS):
+        if any(pattern.fullmatch(run) for pattern in THIRD_PARTY_RUNS + (ACHIEVEMENTS_RUNS if module else [])):
             continue
         for name in DENY_LONG_MARKS:
             if name.encode() in run:
@@ -328,8 +330,9 @@ def scan_binary(paths, text_folders=()):
             for piece, where in sorted(moved.items(), key=lambda item: item[1]):
                 if piece in strings:
                     problems.append(f"{path}: holds the text {where} of the text tables")
-        for name in names_in(scan_data):
-            problems.append(f"{path}: contains the name '{name}'")
+        for name in names_in(scan_data, module=leaf_of(path) in ACHIEVEMENTS_MODULES):
+            if not allowed_name(path, name):
+                problems.append(f"{path}: contains the name '{name}'")
         imports = set()
         # Parse ELF and PE headers directly so network import checks work even on stripped binaries
         # or without nm (and on Windows, where ws2_32 imports are mostly by ordinal).
@@ -339,12 +342,12 @@ def scan_binary(paths, text_folders=()):
             imports |= elf["imports"]
             for needed in elf["needed"]:
                 leaf = re.split(r"[\\/]", needed)[-1]
-                if NETWORK_LIBRARIES.match(leaf):
+                if NETWORK_LIBRARIES.match(leaf) and leaf_of(path) not in ACHIEVEMENTS_MODULES:
                     problems.append(f"{path}: needs the network library '{needed}'")
         if pe is not None:
             imports |= pe["imports"]
             for needed in pe["needed"]:
-                if NETWORK_LIBRARIES.match(needed):
+                if NETWORK_LIBRARIES.match(needed) and leaf_of(path) not in ACHIEVEMENTS_MODULES:
                     problems.append(f"{path}: needs the network library '{needed}'")
         for tool in ([] if pe is not None else [["nm", "-D", "--undefined-only", path], ["nm", "--undefined-only", path]]):
             try:
@@ -374,12 +377,16 @@ ALLOWED_FILES = [
     (re.compile(r"lang/[A-Za-z0-9_-]+\.toml"), "language file"),
     (re.compile(r"ui/[A-Za-z0-9_-]+\.(rml|rcss)"), "interface document"),
     (re.compile(r"ui/fonts/[A-Za-z0-9_-]+\.ttf"), "font"),
+    (re.compile(r"ui/sounds/[A-Za-z0-9_-]+\.wav"), "sound"),
+    (re.compile(r"zohar-achievements\.(so|dylib)"), "shared library"),
     (re.compile(r"lib/[A-Za-z0-9_.+-]+\.(so(\.[0-9]+)*|dylib)"), "shared library"),
     (re.compile(r"[A-Za-z0-9_.+-]+\.dll"), "shared library"),
     (re.compile(r"(LICENSE|README)\.txt"), "text"),
     (re.compile(r"licenses/README\.md"), "license index"),
     (re.compile(r"licenses/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.txt"), "license text"),
 ]
+# The achievements module, by the name each platform gives it. It is the one library that may speak to the network.
+ACHIEVEMENTS_MODULES = ("zohar-achievements.dll", "zohar-achievements.so", "zohar-achievements.dylib")
 # Extensions of disc images, pictures, sounds, movies, saves and recordings.
 DATA_EXT = (".iso", ".chd", ".cso", ".zso", ".img", ".bin", ".mdf", ".pss", ".ipu", ".png", ".jpg", ".jpeg", ".bmp",
             ".tga", ".ppm", ".gif", ".dds", ".ktx2", ".wav", ".ogg", ".mp3", ".flac", ".opus", ".vag", ".mp4", ".mkv",
@@ -395,15 +402,42 @@ LIBRARY_COMPONENTS = [
     (re.compile(r"^(lib)?SDL3\b"), "sdl"),
     (re.compile(r"^(vcruntime140|vcruntime140_1|msvcp140)\.dll$", re.IGNORECASE), "msvc-runtime"),
     (re.compile(r"^dxcompiler\.dll$", re.IGNORECASE), "dxc"),
+    (re.compile(r"^zohar-achievements\.(dll|so|dylib)$", re.IGNORECASE), "rcheevos"),
 ]
 # The movie decoding libraries of every release (--expect-movies).
 MOVIE_LIBRARIES = ("avformat", "avcodec", "avutil", "swresample")
+
+
+def leaf_of(path):
+    return re.split(r"[\\/]", str(path))[-1]
 
 
 def movie_library(leaf, name):
     """Whether the file name is a shared library of the movie decoding library name."""
     return re.fullmatch(rf"lib{name}\.so(\.[0-9]+)*|lib{name}(\.[0-9]+)*\.dylib|{name}-[0-9]+\.dll", leaf,
                         re.IGNORECASE) is not None
+# Names the program already carried before the achievements work, allowed for the release by the
+# maintainer: each is a file's name and the start of the finding in it. The Pied Piper link keeps its title.
+ALLOWED_NAME_FINDINGS = [
+    ("zohar.exe", "xenosaga"),
+    ("zohar.exe", "ps2' in the string 'ps2_uv"),
+    ("zohar.exe", "playstation' in the string '\"settings.input.button_symbols\""),
+    ("zohar.exe", "ps2' in the string '// auto-derives"),
+    ("zohar", "xenosaga"),
+    ("zohar", "ps2' in the string 'ps2_uv"),
+    ("zohar", "playstation' in the string '\"settings.input.button_symbols\""),
+    ("zohar", "ps2' in the string '// auto-derives"),
+    ("en.toml", "playstation' in the string '\"settings.input.button_symbols\""),
+    ("es.toml", "playstation' in the string 'mbolos originales"),
+    ("launcher.rcss", "playstation' in the string '/* playstation face buttons"),
+]
+
+
+def allowed_name(rel, name):
+    leaf = leaf_of(rel)
+    return any(leaf == file and name.startswith(start) for file, start in ALLOWED_NAME_FINDINGS)
+
+
 # Libraries of the operating system that a program may need without the archive carrying them.
 SYSTEM_LIBRARIES = re.compile(
     r"^(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|"
@@ -411,7 +445,7 @@ SYSTEM_LIBRARIES = re.compile(
     r"/usr/lib/.*|/System/Library/.*|"
     r"(kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|ntdll|bcrypt|bcryptprimitives|combase|userenv|d3dcompiler_47|opengl32|propsys|"
     r"runtimeobject|imm32|setupapi|version|winmm|dwmapi|uxtheme|hid|cfgmgr32|dxgi|d3d12|d3d11|dbghelp|comdlg32|"
-    r"shlwapi|vcruntime140|vcruntime140_1|msvcp140|msvcrt|ucrtbase|winspool|dinput8|xinput1_4|powrprof|"
+    r"shlwapi|winhttp|vcruntime140|vcruntime140_1|msvcp140|msvcrt|ucrtbase|winspool|dinput8|xinput1_4|powrprof|"
     r"api-ms-win-[a-z0-9-]+|ext-ms-win-[a-z0-9-]+)\.dll)$", re.IGNORECASE)
 NETWORK_LIBRARIES = re.compile(r"^(ws2_32|wsock32|winhttp|wininet|libcurl|libssl|libcrypto|libsocket)\b",
                                re.IGNORECASE)
@@ -769,7 +803,8 @@ def scan_archive(path, repo=None, text_folders=(), forbid=(), listing=False, exp
             for magic, what in MAGIC:
                 if data.startswith(magic):
                     results["disc data"].append(f"{rel}: looks like disc data ({what})")
-            if base.endswith(DATA_EXT) or len(data) == 0x163B0:
+            # The one sound the program ships (ALLOWED_FILES) is the exception to the extension rule.
+            if (base.endswith(DATA_EXT) and rel != "ui/sounds/achievement_unlock.wav") or len(data) == 0x163B0:
                 results["disc data"].append(f"{rel}: has the extension or size of disc, picture, sound, movie or "
                                             "save data")
             if data.startswith(ZPK_MAGIC):
@@ -798,7 +833,9 @@ def scan_archive(path, repo=None, text_folders=(), forbid=(), listing=False, exp
             for name in names_in(rel.lower().encode(), rel.lower().encode()):
                 results["names"].append(f"{rel}: the file name holds '{name}'")
             if kinds[rel] != "project data pack":
-                for name in names_in(scan_data, scan_lowered):
+                for name in names_in(scan_data, scan_lowered, leaf_of(rel) in ACHIEVEMENTS_MODULES):
+                    if allowed_name(rel, name):
+                        continue
                     (results["emulator"] if name.split("'")[0] in DENY_EMULATORS else results["names"]).append(
                         f"{rel}: contains the name '{name}'")
                 # Whole strings only (text files, and the zero-ended strings and symbol names of
@@ -835,7 +872,7 @@ def scan_archive(path, repo=None, text_folders=(), forbid=(), listing=False, exp
                 leaf = re.split(r"[\\/]", needed)[-1]
                 if kinds[rel] == "program":
                     program_needs.add(leaf)
-                if NETWORK_LIBRARIES.match(leaf):
+                if NETWORK_LIBRARIES.match(leaf) and leaf_of(rel) not in ACHIEVEMENTS_MODULES:
                     results["network"].append(f"{rel}: needs the network library '{needed}'")
                 if leaf not in present and not SYSTEM_LIBRARIES.match(needed) and not SYSTEM_LIBRARIES.match(leaf):
                     results["libraries"].append(f"{rel}: needs '{needed}', which is neither in the archive nor a "

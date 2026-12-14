@@ -4003,3 +4003,11 @@ const char x1_unitOrgDataUnitFileLoad2SubMdlPackText[40] = "** dataUnitFileLoad2
 const char x1_unitOrgDataUnitFileLoad2SubWpnPackText[40] = "** dataUnitFileLoad2Sub: Wpn Pack\n";
 
 const char x1_unitOrgMTDIdFrameText[32] = "** MTD id=%d frame=%d **\n";
+
+/* For the achievements (port/x1_achievements.c): the records of the party (0) and of the enemies (1),
+ * how many there are and how far apart they lie here. */
+const void *x1_achUnitRecords(int enemies, int *count, unsigned int *stride) {
+    *count = enemies ? 5 : 7;
+    *stride = sizeof(BattleUnitSlot);
+    return enemies ? enemyData : playerData;
+}

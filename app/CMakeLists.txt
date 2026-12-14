@@ -9,6 +9,7 @@ add_library(zohar_app_headers INTERFACE)
 target_include_directories(zohar_app_headers INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/convert
+    ${CMAKE_CURRENT_SOURCE_DIR}/achievements
     ${CMAKE_CURRENT_SOURCE_DIR}/debug
     ${CMAKE_CURRENT_SOURCE_DIR}/launcher
     ${CMAKE_CURRENT_SOURCE_DIR}/mods
@@ -42,6 +43,11 @@ endif()
 add_executable(zohar
     main.cpp
     session.cpp
+    achievements/achievement_account.cpp
+    achievements/achievement_lists.cpp
+    achievements/achievement_popup.cpp
+    achievements/achievements.cpp
+    achievements/achievements_module.cpp
     debug/camera_shots.cpp
     debug/debug_wiring.cpp
     debug/detector_wiring.cpp
@@ -66,6 +72,7 @@ add_executable(zohar
     mods/mods.cpp
     mods/mods_rows.cpp
     settings/audio_options.cpp
+    settings/achievement_options.cpp
     settings/autosave.cpp
     settings/data_folder.cpp
     settings/display.cpp
@@ -76,6 +83,25 @@ add_executable(zohar
     settings/speed_control.cpp
     settings/texture_dump.cpp
     settings/ui_strings.cpp)
+# The achievements module (achievements/zach.h): RetroAchievements' rcheevos and the HTTPS requests,
+# the one part of the program that talks to the network. A shared library beside the program, which
+# loads it only while the player has achievements on; the program itself links no network library.
+find_package(Threads REQUIRED)
+add_library(zohar_achievements SHARED achievements/module/zach_module.cpp ${ZOHAR_RCHEEVOS_SOURCES})
+set_target_properties(zohar_achievements PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME zohar-achievements
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden)
+target_compile_definitions(zohar_achievements PRIVATE ZACH_BUILD RC_SHARED)
+target_include_directories(zohar_achievements PRIVATE achievements)
+target_include_directories(zohar_achievements SYSTEM PRIVATE "${ZOHAR_RCHEEVOS_INCLUDE}")
+if(WIN32)
+    target_link_libraries(zohar_achievements PRIVATE winhttp advapi32)
+else()
+    target_link_libraries(zohar_achievements PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+endif()
+
 # A program with windows of its own: Windows opens no console beside it. It starts at main all the
 # same, and writes to the terminal it was started from (zp_attach_console).
 if(WIN32)
@@ -162,3 +188,6 @@ add_custom_target(zohar_ui ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/ui $<TARGET_FILE_DIR:zohar>/ui
     VERBATIM)
 add_dependencies(zohar zohar_ui)
+# The program finds the module's functions by name: it needs rcheevos' headers, never its code.
+target_include_directories(zohar SYSTEM PRIVATE "${ZOHAR_RCHEEVOS_INCLUDE}")
+add_dependencies(zohar zohar_achievements)

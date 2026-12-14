@@ -22,6 +22,7 @@ struct AppArgs {
     std::string launcher_open;   /* the launcher's screen at the start, by name (--launcher-open) */
     bool settings_page = false;    /* open the settings over the game at the start (--overlay-settings) */
     std::string settings_category; /* at this category */
+    std::string achievements_dump;     /* the achievement set's definitions are written to this file (--achievements-dump) */
     bool from_launcher = false;    /* the launcher started this session (--from-launcher) */
     /* Captures of the game target, PPM or PNG by the extension. A %d in the path (or %05d and
      * the like) becomes the frame number. */

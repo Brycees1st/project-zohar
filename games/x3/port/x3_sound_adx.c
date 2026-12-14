@@ -55,6 +55,7 @@
 #define PLAYLIST_PATH_BYTES 64
 
 struct X3SndStream {
+    uint32_t starts, sectors; /* for the achievements: the files started, and the sectors the one that plays is read up to */
     int index; /* the bank's PCM stream it feeds */
     bool taken;
     bool loop;
@@ -365,6 +366,8 @@ static SourceResult seamless_advance(X3SndStream *s) {
     s->playlist_index = s->next_index;
     s->info = info;
     s->info_ready = true;
+    s->starts++; /* the next file of the list, for the achievements */
+    s->sectors = (uint32_t)((s->size + 2047) / 2048);
     decode_reset(s);
     volume_apply(s);
     return SOURCE_SAMPLE;
@@ -456,6 +459,12 @@ static void state_advance(X3SndStream *s) {
             return;
         }
         s->info_ready = true;
+        /* A looped stream is read to its loop end, which its header gives in bytes at 0x34. */
+        /* The loop end is at 0x34 of the header, which may not be in yet: the whole file then counts. */
+        const bool loop_end_here = s->info.has_loop && s->loop && s->available >= 0x38;
+        const size_t bytes = loop_end_here ? x3_snd_be32(s->data + 0x34) : s->size;
+        /* A fed stream of no known size has SIZE_MAX, which would wrap when rounded up. */
+        s->sectors = bytes > SIZE_MAX - 2047 ? X3_SND_STREAM_SECTORS_UNKNOWN : (uint32_t)((bytes + 2047) / 2048);
         decode_reset(s);
         volume_apply(s);
         s->state = X3_SND_STREAM_PREP;
@@ -650,6 +659,7 @@ X3SndStream *x3_snd_stream_create(void) {
         s->taken = true;
         s->state = X3_SND_STREAM_STOP;
         s->buffered_frame = UINT32_MAX;
+        s->sectors = X3_SND_STREAM_SECTORS_UNKNOWN;
         volume_apply(s);
         za_pcm_stream_set_group(x3_snd.bank, i, ZA_GROUP_NONE);
         za_pcm_stream_set_pull(x3_snd.bank, i, stream_pull, s);
@@ -688,6 +698,7 @@ void x3_snd_stream_stop(X3SndStream *s) {
     s->retired = NULL;
     s->seamless = false;
     s->playlist_index = 0;
+    s->sectors = X3_SND_STREAM_SECTORS_UNKNOWN;
     s->played_frames = 0;
     s->tap_count = 0;
     s->job = NULL;
@@ -800,6 +811,8 @@ int x3_snd_stream_start_memory(X3SndStream *s, const void *adx, size_t size) {
         x3_snd_unlock();
         return Z_ERROR_INVALID_ARGUMENT;
     }
+    s->starts++;
+    s->sectors = X3_SND_STREAM_SECTORS_UNKNOWN;
     s->data = adx;
     s->size = size;
     s->available = size;
@@ -829,6 +842,10 @@ static int stream_start_file(X3SndStream *s, const char *path, bool seamless) {
     if (!taken)
         return Z_ERROR_INVALID_ARGUMENT;
     x3_snd_stream_stop(s);
+    x3_snd_lock();
+    s->starts++;
+    s->sectors = X3_SND_STREAM_SECTORS_UNKNOWN;
+    x3_snd_unlock();
     file = x3_snd_open_file(path);
     bytes = file != NULL ? zfs_size(file) : -1;
     buffer = bytes > 0 && x3_snd.scope != NULL ? zmem_alloc(x3_snd.scope, (size_t)bytes, 16, "stream") : NULL;
@@ -895,6 +912,16 @@ static int stream_start_file(X3SndStream *s, const char *path, bool seamless) {
 
 int x3_snd_stream_start_file(X3SndStream *s, const char *path) {
     return stream_start_file(s, path, false);
+}
+
+uint32_t x3_snd_stream_file_sectors(X3SndStream *s, uint32_t *starts) {
+    uint32_t sectors;
+
+    x3_snd_lock();
+    *starts = s->starts;
+    sectors = s->sectors;
+    x3_snd_unlock();
+    return sectors;
 }
 
 int x3_snd_stream_start_fed(X3SndStream *s) {

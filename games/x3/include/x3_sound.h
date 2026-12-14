@@ -200,6 +200,11 @@ void x3_snd_stream_pause(X3SndStream *stream, int pause);
 int x3_snd_stream_status(X3SndStream *stream);
 /* Times the stream has jumped back to its loop start since it was started. */
 int x3_snd_stream_loop_count(X3SndStream *stream);
+
+/* For the achievements: the 2048-byte sectors the last file started is read up to, as the original's stream handle
+ * held them, unknown until its header is read. starts counts the files the player has started. */
+#define X3_SND_STREAM_SECTORS_UNKNOWN 0x7FFFFFFFu
+uint32_t x3_snd_stream_file_sectors(X3SndStream *stream, uint32_t *starts);
 /* Output volume as an attenuation in tenths of a decibel: 0 is full volume, -999 the quietest,
  * as the game's volume curve gives it. */
 void x3_snd_stream_set_volume(X3SndStream *stream, int attenuation);

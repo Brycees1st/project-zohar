@@ -2782,6 +2782,13 @@ signed char x2_oldDataMaximaCopy(SaveTextMaximaBytes *dst) {
     return configNoticeShown;
 }
 
+static int configScreenOpen;
+
+/* The achievement set reads the message of an earned swimsuit, which this screen prints in state 16. */
+int x2_achSwimsuitShown(void) {
+    return configScreenOpen && configState == 16;
+}
+
 void x2_configScreenRun(void) {
     int done;
     int countdown;
@@ -2794,6 +2801,7 @@ void x2_configScreenRun(void) {
     x2_xglRenderClearFrame();
     x2_xglCdArenaOpen(x2_GameResourceArea(), 0x200000);
     saveScanBuffer = x2_xglCdSectorAlloc(0x19000);
+    configScreenOpen = 1;
     /* PORT: the options as the settings hold them now (x2_options.h), which the screen shows and changes. */
     x2_padApplySaveSettings();
     x2_configScreenStateReset();
@@ -2873,6 +2881,7 @@ void x2_configScreenRun(void) {
     x2_gameWork.control &= 0xFBFFFFFF;
     x2_xglPadSetRepeat(0, PAD_L1 | PAD_R1 | PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT, 8, 1);
     x2_pxyTickScaleDoubleOverride(0);
+    configScreenOpen = 0;
 }
 
 /* Save-screen flags and indexes (small data, read through $gp), in address order. */

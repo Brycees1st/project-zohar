@@ -4320,3 +4320,8 @@ static const X1TextCell x1_text_cells[] = {
     X1_TEXT_POINTER_CELL(atr3Name[5], X1_TEXT_OV01_MENU_JP_TEXT),
 };
 X1_TEXT_CELLS(x1_text_cells)
+
+/* For the achievements (port/x1_achievements.c). */
+const void *x1_achEventTimer(void) {
+    return &eventTimer;
+}

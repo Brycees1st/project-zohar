@@ -1,4 +1,6 @@
 /* A game session: one run of a game in this process. */
+#include "achievement_options.h"
+#include "achievements.h"
 #include "app.h"
 #include "audio_options.h"
 #include "autosave.h"
@@ -58,6 +60,16 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 #include <xxhash.h>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -145,6 +157,8 @@ struct Session {
     std::vector<std::string> notices_shown;   /* what the overlay shows now */
     std::map<int, std::string> pad_names;     /* the connected gamepads by device, for the notice when one goes */
     AutosaveRuntime *game_autosave = nullptr; /* the automatic save of the game */
+    AchievementsRun *achievements = nullptr;  /* RetroAchievements, null while they are off */
+    const AchievementOptions *achievement_options = nullptr;
     bool overlay_set = false;                 /* the render context currently holds a non-null overlay list */
     bool debug_geometry_set = false;          /* the render context currently holds world debug geometry */
 };
@@ -563,6 +577,28 @@ uint64_t hash_game_memory(size_t bytes) {
     const uint8_t *base = static_cast<const uint8_t *>(zmem_range_base());
     uintptr_t first = reinterpret_cast<uintptr_t>(base);
     uintptr_t last = first + zmem_range_size();
+#ifdef _WIN32
+    /* On Windows x64, heap allocations (such as ZrImage * stored in frame records) commonly land
+     * between 4 GiB and 16 TiB (below 0x100000000000). Check mapped regions via VirtualQuery with
+     * a single-region cache so heap pointers are masked without false positives on plain integers. */
+    uintptr_t cached_base = 0;
+    uintptr_t cached_end = 0;
+    bool cached_committed = false;
+    auto is_low_host_pointer = [&](uint64_t w) -> bool {
+        if (w < 0x100000000ull || w >= 0x100000000000ull)
+            return false;
+        uintptr_t addr = static_cast<uintptr_t>(w);
+        if (addr >= cached_base && addr < cached_end)
+            return cached_committed;
+        MEMORY_BASIC_INFORMATION mbi = {};
+        if (VirtualQuery(reinterpret_cast<const void *>(addr), &mbi, sizeof(mbi)) == 0)
+            return false;
+        cached_base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        cached_end = cached_base + mbi.RegionSize;
+        cached_committed = mbi.State == MEM_COMMIT;
+        return cached_committed;
+    };
+#endif
     XXH3_state_t *state = XXH3_createState();
     XXH3_64bits_reset(state);
     std::vector<uint64_t> words(8192);
@@ -575,6 +611,10 @@ uint64_t hash_game_memory(size_t bytes) {
                 words[i] = 0x5a4d454d00000000ull | (w - first); /* a pointer into the range */
             else if (w >= 0x100000000000ull && w < 0x800000000000ull)
                 words[i] = 0x5a484f5354000000ull; /* a pointer elsewhere */
+#ifdef _WIN32
+            else if (is_low_host_pointer(w))
+                words[i] = 0x5a484f5354000000ull; /* a Windows heap/image pointer below 16 TiB */
+#endif
         }
         XXH3_64bits_update(state, words.data(), n);
     }
@@ -955,6 +995,16 @@ bool autosave_on(void *user) {
     return s->game_autosave && autosave_enabled(s->game_autosave);
 }
 
+/* The achievements' popups and indicators of this turn. */
+void achievement_popup_turn_session(Session *s) {
+    const uint64_t now = zp_time_ns();
+    if (!s->achievement_options)
+        return;
+    AchievementIndicators indicators = achievements_indicators(s->achievements);
+    indicators.indicator_place = zcfg_get_int(s->achievement_options->indicator_position);
+    indicators.progress_place = zcfg_get_int(s->achievement_options->progress_position);
+    achievement_popup_turn(s->overlay, now, zcfg_get_int(s->achievement_options->position), indicators);
+}
 /* The main thread's turn, once per round of the game's threads. */
 bool service(void *user) {
     Session *s = static_cast<Session *>(user);
@@ -983,6 +1033,7 @@ bool service(void *user) {
          * panels read the device's counters: the render thread is idle for it. No frame can be
          * submitted meanwhile, since the game's threads wait for this turn to end. The overlay
          * set here goes with every frame after the one just shown, never with half of one. */
+        achievement_popup_turn_session(s);
         set_picture_rect(s);
         game_menu_turn(s->menu);
         keep_running = keep_running && !game_menu_quits(s->menu);
@@ -993,6 +1044,11 @@ bool service(void *user) {
     debug_turn(s->debug, s->step || s->replay, s->unfocused, game_menu_is_open(s->menu));
     if (s->game_autosave)
         autosave_turn(s->game_autosave);
+    if (s->achievements) {
+        achievements_turn(s->achievements, zrt_clock_frame_count());
+        for (const AchievementPopup &popup : achievements_take_popups(s->achievements))
+            achievement_popup_add(popup, zcfg_get_bool(s->achievement_options->sound));
+    }
     detectors_turn();
     audio_turn(s->audio, s->unfocused);
     /* In a deterministic run the sound follows the frames: what they have lasted is mixed now. */
@@ -1345,6 +1401,8 @@ int app_run_session(const AppArgs &args) {
     autosave_register_options(settings, &autosave_options);
     FieldOptions field_options;
     field_register_options(settings, &field_options);
+    AchievementOptions achievement_options;
+    achievement_register_options(settings, &achievement_options);
     std::vector<std::string> game_ids;
     for (const ZGameModule *known : app_games()) {
         game_ids.push_back(known->id);
@@ -1549,9 +1607,22 @@ int app_run_session(const AppArgs &args) {
     detectors_start(detector_start);
     /* The automatic save, with its debug action, before the actions of the command line are queued. */
     s.game_autosave = autosave_start(game, autosave_options, detector_start.deterministic, autosave_notify, &s, s.log);
+    /* RetroAchievements, never in a run that replays, steps, is hidden, takes no input or starts with
+     * debug actions: what it would send is no play. */
+    if (!detector_start.deterministic && !args.hidden && !args.no_input && args.debug_actions.empty()) {
+        AchievementsStart achievements;
+        achievements.options = &achievement_options;
+        achievements.game = game;
+        achievements.variant = data_identity.variant;
+        achievements.dump_path = args.achievements_dump;
+        achievements.log = zlog_channel("achievements");
+        s.achievements = achievements_start(achievements);
+    }
     /* Early exit after background threads (watchdog, render) have started: stop and join them
      * before returning and tearing down stack state they reference. */
     auto abort_start = [&]() {
+        achievements_stop(s.achievements); /* its worker thread ends with it */
+        s.achievements = nullptr;
         detectors_end();
         speed_stop();
         if (s.input)
@@ -1685,8 +1756,11 @@ int app_run_session(const AppArgs &args) {
         rows.registry = settings;
         rows.input = input;
         rows.running_game = game->id;
-        for (const ZGameModule *each : app_games())
+        for (const ZGameModule *each : app_games()) {
             rows.games.push_back({each->id, each->label});
+            if (each->achievements)
+                rows.achievement_games.push_back(each->id);
+        }
         s.menu = game_menu_create(s.window, s.render, rows, s.log);
         zdbg_overlay_set_settings(s.overlay, [](void *menu) { game_menu_open(static_cast<GameMenu *>(menu), ""); }, s.menu);
         if (args.settings_page)
@@ -1731,7 +1805,11 @@ int app_run_session(const AppArgs &args) {
     if (args.float_trap && float_trap_start())
         float_trap_report();
     HeapTrim *heap_trim = heap_trim_start(s.log);
+    s.achievement_options = &achievement_options;
     int reason = game->run(&run);
+    achievements_stop(s.achievements);
+    achievement_popup_clear();
+    s.achievements = nullptr;
     g_quick_heal = nullptr;
     g_quick_heal_priority = nullptr;
     g_quick_heal_notice = nullptr;

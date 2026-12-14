@@ -1967,3 +1967,12 @@ void x1_TMENU_drawDefault(TComponent *component) {
     x1_EW_sprtSetCursorUV((EwSpriteWidget *)widget, 0, menu->frameCounter);
     widget->flags |= EW_FLAG_VISIBLE;
 }
+
+/* For the achievements (port/x1_achievements.c): how far the first window has read into its text.
+ * Does not make the table where there is none yet. */
+const void *x1_achWindowTextTail(void) {
+    const TComponentSlot *table = tcomponent && x1_script_ptr_ok(tcomponent, sizeof(TComponentSlot))
+                                      ? tcomponent
+                                      : tcomponentOutsideRange;
+    return &table[0].component.queue.tail;
+}

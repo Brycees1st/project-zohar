@@ -422,6 +422,36 @@ enum {
     ZGAME_PICTURE_GLOW = 1u << 1,        /* zr_frame_glow: video.glow */
 };
 
+/* An original disc that RetroAchievements knows: the variant of the game's catalog
+ * (ZGameDataIdentity.variant), the disc's place among the game's discs from 0, and the fingerprint
+ * RetroAchievements gives a PlayStation 2 disc (the MD5 of the boot program's name and contents), in
+ * lower-case hex. */
+typedef struct ZGameAchievementDisc {
+    const char *variant;
+    int disc;
+    const char *hash;
+} ZGameAchievementDisc;
+
+/* What the achievements of RetroAchievements need of a game (app/achievements). Their sets were made
+ * for the original console and test values at its addresses, so the game answers for them. */
+typedef struct ZGameAchievements {
+    const ZGameAchievementDisc *discs;
+    int disc_count;
+    /* Copies size bytes from the original console's memory at address, as the original would hold
+     * them there now, and returns how many it copied: fewer than size, or 0, where the game keeps no
+     * such value, which turns off every achievement that reads it. Main thread, at the program's turn,
+     * while the game's threads wait. */
+    uint32_t (*read)(uint32_t address, uint8_t *buffer, uint32_t size);
+    /* The frames so far that the clock counts no logic frame for, or NULL: a screen that runs at
+     * the field rate, which the sets still have to see (Episode II's battle results). */
+    uint64_t (*screen_frames)(void);
+    /* Called before the set reads for a frame, or NULL: for a value that holds for one whole frame. */
+    void (*new_frame)(void);
+    /* Whether the title screen is up, or NULL. Each time it comes up the sets are reset, as with a
+     * reset of the console: what an ended play left in memory earns nothing. */
+    int (*at_title)(void);
+} ZGameAchievements;
+
 typedef struct ZGameModule {
     const char *id;    /* "x1" */
     const char *label; /* neutral label shown before any data is converted */
@@ -486,6 +516,8 @@ typedef struct ZGameModule {
     /* The program's picture additions that need calls of the game's own (ZGAME_PICTURE_). While the
      * game runs, the settings lists leave out the options of the others, which would do nothing. */
     unsigned picture_additions;
+    /* RetroAchievements. Null for a game without them. */
+    const ZGameAchievements *achievements;
 } ZGameModule;
 
 ZOHAR_EXTERN_C_END

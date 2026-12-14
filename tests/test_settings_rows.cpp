@@ -5,6 +5,7 @@
 #include "data_folder.h"
 #include "debug_wiring.h"
 #include "display.h"
+#include "achievement_options.h"
 #include "field_options.h"
 #include "input_options.h"
 #include "mods.h"
@@ -74,6 +75,8 @@ int main(int argc, char **argv) {
     autosave_register_options(r, &autosave);
     FieldOptions field;
     field_register_options(r, &field);
+    AchievementOptions achievements;
+    achievement_register_options(r, &achievements);
     zcfg_register_bool(r, "game.test.fix.a", false, nullptr);
     zcfg_register_bool(r, "game.test.system.b", false, nullptr);
     zcfg_register_bool(r, "game.test.debug.c", false, nullptr);
@@ -91,7 +94,7 @@ int main(int argc, char **argv) {
     /* ---- Every listed option once, every row with words ---- */
     std::map<std::string, int> seen;
     for (int c = 0; settings_rows_category(c); c++) {
-        ZTEST_CHECK(!settings_rows_category_title(c).empty());
+        ZTEST_CHECK(!settings_rows_category_title(s, c).empty());
         for (const SettingsRow &row : settings_rows_list(&s, c)) {
             if (row.option)
                 seen[zcfg_key(row.option)]++;

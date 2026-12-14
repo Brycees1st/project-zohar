@@ -14,11 +14,25 @@
 #include "zohar/zstr.h"
 
 #include <SDL3/SDL.h>
+
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#define STB_IMAGE_IMPLEMENTATION
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#endif
+#include <stb_image.h>
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -83,6 +97,23 @@ struct ZdbgOverlay {
     bool pick_press = false;           /* the left button went down for the pick tool: its release is taken too */
 
     std::vector<std::string> notices; /* zdbg_overlay_set_notices */
+    struct Popup {
+        std::string title, text;
+        float alpha;
+        std::string icon; /* a PNG file at the left, "" for none */
+    };
+    std::vector<Popup> popups; /* zdbg_overlay_set_popups */
+    int popup_place = 0;
+    std::string popup_title_path, popup_text_path; /* zdbg_overlay_set_popup_fonts */
+    ImFont *popup_title_font = nullptr, *popup_text_font = nullptr;
+    bool popup_fonts_pending = false;
+    std::vector<std::string> challenge_icons; /* zdbg_overlay_set_indicators */
+    int indicator_place = 5, progress_place = 5; /* ZDBG_PLACE_* of each */
+    Popup progress;
+    std::string progress_icon;
+    bool progress_shown = false;
+    std::map<std::string, ZrGpuTexture *> icons; /* by file, loaded as they are first shown */
+    std::map<std::string, Uint64> icon_retry; /* a file that did not load: not read again before this tick */
     std::string status; /* zdbg_overlay_set_status, shown even with the panels hidden */
     ZdbgState status_state = ZDBG_STATE_PLAIN;
 
@@ -472,6 +503,8 @@ void zdbg_overlay_destroy(ZdbgOverlay *o) {
             tex->SetStatus(ImTextureStatus_Destroyed);
         }
     }
+    for (const auto &icon : o->icons)
+        zr_gpu_texture_destroy(o->gpu, icon.second);
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(o->context);
     delete o;
@@ -554,6 +587,10 @@ void clear_hidden_input(ZdbgOverlay *o) {
     SDL_CaptureMouse(false);
 }
 
+template <typename Popup> bool same_popup(const Popup &a, const Popup &b) {
+    return a.title == b.title && a.text == b.text && a.alpha == b.alpha && a.icon == b.icon;
+}
+
 } // namespace
 
 void zdbg_overlay_set_visible(ZdbgOverlay *o, bool visible) {
@@ -618,6 +655,57 @@ void zdbg_overlay_set_notices(ZdbgOverlay *o, const char *const *texts, int coun
     }
 }
 
+void zdbg_overlay_set_popups(ZdbgOverlay *o, const ZdbgPopup *popups, int count, int place) {
+    decltype(o->popups) next;
+    for (int i = 0; i < count; i++)
+        next.push_back({popups[i].title ? popups[i].title : "", popups[i].text ? popups[i].text : "",
+                        popups[i].alpha, popups[i].icon ? popups[i].icon : ""});
+    place = std::clamp(place, 0, ZDBG_PLACES - 1);
+    bool same = place == o->popup_place && next.size() == o->popups.size();
+    for (size_t i = 0; same && i < next.size(); i++)
+        same = same_popup(next[i], o->popups[i]);
+    if (same)
+        return;
+    o->popups = std::move(next);
+    o->popup_place = place;
+    o->passive_cached = false;
+}
+
+void zdbg_overlay_set_indicators(ZdbgOverlay *o, const char *const *icons, int count, const ZdbgPopup *progress,
+                                 const char *progress_icon, int indicator_place, int progress_place) {
+    decltype(o->challenge_icons) next;
+    for (int i = 0; icons && i < count; i++)
+        if (icons[i])
+            next.emplace_back(icons[i]);
+    indicator_place = std::clamp(indicator_place, 0, ZDBG_PLACES - 1);
+    progress_place = std::clamp(progress_place, 0, ZDBG_PLACES - 1);
+    decltype(o->progress) card{};
+    if (progress)
+        card = {progress->title ? progress->title : "", progress->text ? progress->text : "", progress->alpha, ""};
+    const std::string icon = progress_icon ? progress_icon : "";
+    if (next == o->challenge_icons && indicator_place == o->indicator_place && progress_place == o->progress_place &&
+        (progress != nullptr) == o->progress_shown &&
+        (!progress || (same_popup(card, o->progress) && icon == o->progress_icon)))
+        return;
+    o->challenge_icons = std::move(next);
+    o->indicator_place = indicator_place;
+    o->progress_place = progress_place;
+    o->progress_shown = progress != nullptr;
+    if (progress)
+        o->progress = std::move(card);
+    o->progress_icon = icon;
+    o->passive_cached = false;
+}
+
+void zdbg_overlay_set_popup_fonts(ZdbgOverlay *o, const char *title_path, const char *text_path) {
+    const std::string title = title_path ? title_path : "", text = text_path ? text_path : "";
+    if (title == o->popup_title_path && text == o->popup_text_path)
+        return;
+    o->popup_title_path = title;
+    o->popup_text_path = text;
+    o->popup_fonts_pending = true;
+    o->passive_cached = false;
+}
 void zdbg_overlay_set_marks(ZdbgOverlay *o, bool allowed) {
     if (o->marks != allowed) {
         o->marks = allowed;
@@ -630,6 +718,10 @@ namespace {
 /* The mark of problems not seen yet shows only while the tester tools are on. */
 bool marks_wanted(const ZdbgOverlay *o) {
     return o->marks && !o->single && zdbg_problems_marks_wanted(zdbg_game_changes_allowed());
+}
+
+bool popups_wanted(const ZdbgOverlay *o) {
+    return o->marks && !o->single && (!o->popups.empty() || !o->challenge_icons.empty() || o->progress_shown);
 }
 
 bool notices_wanted(const ZdbgOverlay *o) {
@@ -647,8 +739,22 @@ void overlay_window_sizes(const ZdbgOverlay *o, int *win_w, int *win_h, int *px_
     SDL_GetWindowSizeInPixels(sdl_win, px_w, px_h);
 }
 
+/* Whether what achievements show still changes: a popup or a progress card fades, and a challenge's
+ * picture may not have loaded yet. Loaded challenge icons alone stand still. */
+bool popups_moving(const ZdbgOverlay *o) {
+    if (!popups_wanted(o))
+        return false;
+    if (!o->popups.empty() || o->progress_shown)
+        return true;
+    for (const std::string &path : o->challenge_icons)
+        if (o->icons.find(path) == o->icons.end())
+            return true;
+    return false;
+}
+
 bool overlay_is_passive(const ZdbgOverlay *o) {
-    return !o->visible && !o->page_open && !o->single && !o->font_pending && !marks_wanted(o) && !zdbg_world_any_on();
+    return !o->visible && !o->page_open && !o->single && !o->font_pending && !marks_wanted(o) && !popups_moving(o) &&
+           !zdbg_world_any_on();
 }
 
 bool overlay_has_pending_textures(const ZdbgOverlay *o) {
@@ -679,7 +785,7 @@ bool passive_cache_matches(const ZdbgOverlay *o, int win_w, int win_h, int px_w,
 } // namespace
 
 bool zdbg_overlay_drawn(const ZdbgOverlay *o) {
-    return zdbg_overlay_active(o) || !o->status.empty() || notices_wanted(o) || marks_wanted(o) ||
+    return zdbg_overlay_active(o) || !o->status.empty() || notices_wanted(o) || popups_wanted(o) || marks_wanted(o) ||
            (!o->single && zdbg_world_any_on());
 }
 
@@ -847,6 +953,23 @@ void apply_font(ZdbgOverlay *o) {
         zlog_write(zlog_channel("dbg"), ZLOG_WARN, "the font file '%s' cannot be read", o->font_path.c_str());
 }
 
+/* A popup font, null when the file cannot be read. Added between frames. */
+ImFont *load_popup_font(const std::string &path) {
+    std::FILE *f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb");
+    if (!f)
+        return nullptr;
+    std::fclose(f);
+    ImGuiIO &io = ImGui::GetIO();
+    if (io.Fonts->Fonts.empty())
+        io.Fonts->AddFontDefault(); /* first: it stays the overlay's own */
+    return io.Fonts->AddFontFromFileTTF(path.c_str(), 20.0f);
+}
+
+void apply_popup_fonts(ZdbgOverlay *o) {
+    o->popup_fonts_pending = false;
+    o->popup_title_font = load_popup_font(o->popup_title_path);
+    o->popup_text_font = load_popup_font(o->popup_text_path);
+}
 /* The page: a window at the centre that takes most of the picture. */
 void draw_page(ZdbgOverlay *o) {
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
@@ -949,7 +1072,7 @@ float draw_status(ZdbgOverlay *o) {
 
 /* The notices: boxes like the status line's, at the top right from top down, one under the other,
  * each wrapped to two fifths of the window's width. */
-void draw_notices(ZdbgOverlay *o, float top) {
+float draw_notices(ZdbgOverlay *o, float top) {
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
     const ImVec2 padding(8.0f, 4.0f);
     const float gap = 6.0f;
@@ -967,8 +1090,191 @@ void draw_notices(ZdbgOverlay *o, float top) {
                       text.c_str(), nullptr, wrap);
         top = high.y + gap;
     }
+    return top;
 }
 
+/* The box of a popup or an indicator, in the look of the launcher (ui/launcher.rcss): the navy panel
+ * with the bright violet frame and its glow. */
+void draw_box(ImDrawList *draw, ImVec2 low, ImVec2 high, float scale, float alpha, bool glow = true) {
+    const float round = 10.0f * scale, line = std::max(1.0f, 2.0f * scale);
+    const auto colour = [alpha](int r, int g, int b, int a) {
+        return IM_COL32(r, g, b, static_cast<int>(a * alpha));
+    };
+    /* The glow around the frame, fading outwards. */
+    for (int ring = glow ? 6 : 0; ring >= 1; ring--) {
+        const float d = ring * 1.6f * scale;
+        draw->AddRect(ImVec2(low.x - d, low.y - d), ImVec2(high.x + d, high.y + d), colour(80, 95, 255, 70 - ring * 10),
+                      round + d, 0, 2.0f * scale);
+    }
+    const int first = draw->VtxBuffer.Size;
+    draw->AddRectFilled(low, high, colour(42, 49, 104, 244), round);
+    ImGui::ShadeVertsLinearColorGradientKeepAlpha(draw, first, draw->VtxBuffer.Size, low, ImVec2(low.x, high.y),
+                                                  IM_COL32(42, 49, 104, 255), IM_COL32(14, 20, 50, 255));
+    draw->AddRect(low, high, colour(82, 87, 255, 255), round, 0, line);
+    draw->AddRect(ImVec2(low.x + line, low.y + line), ImVec2(high.x - line, high.y - line), colour(5, 8, 26, 255),
+                  round - line, 0, line);
+}
+
+/* The texture of an icon's file, null while the file cannot be read. */
+ZrGpuTexture *icon_texture(ZdbgOverlay *o, const std::string &path) {
+    const auto found = o->icons.find(path);
+    if (found != o->icons.end())
+        return found->second;
+    const Uint64 now = SDL_GetTicks();
+    const auto retry = o->icon_retry.find(path);
+    if (retry != o->icon_retry.end() && now < retry->second)
+        return nullptr;
+    size_t size = 0;
+    void *file = path.empty() ? nullptr : SDL_LoadFile(path.c_str(), &size);
+    if (!file) {
+        o->icon_retry[path] = now + 2000;
+        return nullptr;
+    }
+    int width = 0, height = 0, channels = 0;
+    stbi_uc *pixels = stbi_load_from_memory(static_cast<const stbi_uc *>(file), static_cast<int>(size), &width,
+                                            &height, &channels, 4);
+    SDL_free(file);
+    if (!pixels) {
+        o->icon_retry[path] = now + 2000;
+        return nullptr;
+    }
+    ZrGpuTexture *t = zr_gpu_texture_create(o->gpu, width, height, ZR_GPU_FORMAT_RGBA8,
+                                            ZR_GPU_USAGE_SAMPLED | ZR_GPU_USAGE_COPY_DEST);
+    if (!t) {
+        stbi_image_free(pixels);
+        return nullptr;
+    }
+    zr_gpu_texture_write(o->gpu, t, 0, 0, width, height, pixels);
+    stbi_image_free(pixels);
+    o->icons[path] = t;
+    return t;
+}
+
+void draw_icon(ImDrawList *draw, ZrGpuTexture *t, ImVec2 at, float side, float alpha) {
+    if (t)
+        draw->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(t)), at, ImVec2(at.x + side, at.y + side),
+                       ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, static_cast<int>(255 * alpha)));
+}
+
+/* The places of the popups, the challenge icons and the progress card: where the free edge of a place
+ * starts, and the left edge of a block of the given width in its column. */
+float place_edge(const ImGuiViewport *v, const float *edges, int place, float margin) {
+    if (!std::isnan(edges[place]))
+        return edges[place];
+    return place >= 3 ? v->WorkPos.y + v->WorkSize.y - margin : v->WorkPos.y + margin;
+}
+
+float column_left(const ImGuiViewport *v, int place, float width, float margin) {
+    const int column = place % 3;
+    return v->WorkPos.x + (column == 0   ? margin
+                           : column == 1 ? (v->WorkSize.x - width) / 2
+                                         : v->WorkSize.x - width - margin);
+}
+
+/* The progress card, then the challenge icons in a row, each at its place of the settings. They
+ * stack after what is already at that place. */
+void draw_indicators(ZdbgOverlay *o, float *edges) {
+    const ImGuiViewport *viewport = ImGui::GetMainViewport();
+    const float scale = viewport->WorkSize.y / 720.0f;
+    if (scale <= 0.0f)
+        return; /* minimized */
+    /* Close to the corner, but clear of the border. */
+    const float margin = 12.0f * scale, gap = 8.0f * scale, pad = 5.0f * scale;
+    const float side = 40.0f * scale;
+    const float small = 24.0f * scale, small_box = small + 2 * pad;
+    ImDrawList *draw = ImGui::GetForegroundDrawList();
+    if (o->progress_shown) {
+        const ZdbgOverlay::Popup &p = o->progress;
+        const int place = o->progress_place;
+        const bool bottom = place >= 3;
+        const float title_size = 16.0f * scale, text_size = 16.0f * scale, between = 2.0f * scale;
+        const float wrap = 320.0f * scale;
+        ImFont *title_font = o->popup_title_font ? o->popup_title_font : ImGui::GetFont();
+        ImFont *text_font = o->popup_text_font ? o->popup_text_font : ImGui::GetFont();
+        const ImVec2 title = title_font->CalcTextSizeA(title_size, FLT_MAX, wrap, p.title.c_str());
+        const ImVec2 text = text_font->CalcTextSizeA(text_size, FLT_MAX, wrap, p.text.c_str());
+        const float words = title.y + between + text.y;
+        const float height = std::max(side, words) + 2 * pad;
+        const float width = 3 * pad + side + std::ceil(std::max(title.x, text.x)) + 2 * pad;
+        const float edge = place_edge(viewport, edges, place, margin);
+        const float left = column_left(viewport, place, width, margin);
+        const float top = bottom ? edge - height : edge;
+        const ImVec2 low(left, top), high(left + width, top + height);
+        draw_box(draw, low, high, scale, p.alpha);
+        draw_icon(draw, icon_texture(o, o->progress_icon), ImVec2(low.x + pad, low.y + (height - side) / 2), side,
+                  p.alpha);
+        const ImVec2 at(low.x + 3 * pad + side, low.y + (height - words) / 2);
+        const auto colour = [&p](int r, int g, int b) { return IM_COL32(r, g, b, static_cast<int>(255 * p.alpha)); };
+        draw->AddText(title_font, title_size, at, colour(255, 255, 255), p.title.c_str(), nullptr, wrap);
+        draw->AddText(text_font, text_size, ImVec2(at.x, at.y + title.y + between), colour(150, 166, 236),
+                      p.text.c_str(), nullptr, wrap);
+        edges[place] = bottom ? top - gap : top + height + gap;
+    }
+    if (!o->challenge_icons.empty()) {
+        const int place = o->indicator_place;
+        const bool bottom = place >= 3;
+        const float count = static_cast<float>(o->challenge_icons.size());
+        const float width = count * small_box + (count - 1) * gap;
+        const float edge = place_edge(viewport, edges, place, margin);
+        const float left = column_left(viewport, place, width, margin);
+        const float top = bottom ? edge - small_box : edge;
+        float x = left;
+        for (const std::string &path : o->challenge_icons) {
+            const ImVec2 low(x, top), high(x + small_box, top + small_box);
+            draw_box(draw, low, high, scale, 1.0f, false);
+            draw_icon(draw, icon_texture(o, path), ImVec2(low.x + pad, low.y + pad), small, 1.0f);
+            x += small_box + gap;
+        }
+        edges[place] = bottom ? top - gap : top + small_box + gap;
+    }
+}
+
+/* The popups, stacked from their place's edge, Orbitron over Saira. Sizes follow the picture's
+ * height. */
+void draw_popups(ZdbgOverlay *o, float *edges) {
+    const ImGuiViewport *viewport = ImGui::GetMainViewport();
+    const float scale = viewport->WorkSize.y / 720.0f;
+    if (scale <= 0.0f)
+        return; /* minimized */
+    const float margin = 24.0f * scale, pad_x = 18.0f * scale, pad_y = 13.0f * scale, gap = 14.0f * scale;
+    const float widest = 420.0f * scale;
+    const float title_size = 18.0f * scale, text_size = 18.0f * scale, between = 6.0f * scale;
+    const float wrap = widest - 2 * pad_x;
+    const int place = o->popup_place;
+    const bool bottom = place >= 3;
+    float edge = place_edge(viewport, edges, place, margin);
+    ImDrawList *draw = ImGui::GetForegroundDrawList();
+    ImFont *title_font = o->popup_title_font ? o->popup_title_font : ImGui::GetFont();
+    ImFont *text_font = o->popup_text_font ? o->popup_text_font : ImGui::GetFont();
+    for (const ZdbgOverlay::Popup &p : o->popups) {
+        const ImVec2 title = title_font->CalcTextSizeA(title_size, FLT_MAX, wrap, p.title.c_str());
+        const ImVec2 text = text_font->CalcTextSizeA(text_size, FLT_MAX, wrap, p.text.c_str());
+        const float height = 2 * pad_y + title.y + (p.text.empty() ? 0.0f : between + text.y);
+        /* The icon, when there is one, is as tall as the card inside its padding, with a gap beside it. */
+        const float side = p.icon.empty() ? 0.0f : height - 2 * pad_y;
+        const float beside = p.icon.empty() ? 0.0f : side + pad_x * 0.6f;
+        /* As wide as what it says, up to the widest a line wraps at. */
+        const float width = std::ceil(std::max(title.x, p.text.empty() ? 0.0f : text.x)) + 2 * pad_x + beside;
+        const float x = column_left(viewport, place, width, margin);
+        const float top = bottom ? edge - height : edge;
+        const auto colour = [&p](int r, int g, int b, int a) {
+            return IM_COL32(r, g, b, static_cast<int>(a * p.alpha));
+        };
+        const ImVec2 low(x, top), high(x + width, top + height);
+        draw_box(draw, low, high, scale, p.alpha);
+        if (!p.icon.empty())
+            draw_icon(draw, icon_texture(o, p.icon), ImVec2(low.x + pad_x, low.y + pad_y), side, p.alpha);
+        const ImVec2 at(low.x + pad_x + beside, low.y + pad_y);
+        draw->AddText(title_font, title_size, ImVec2(at.x, at.y + 2.0f * scale), colour(5, 8, 20, 255),
+                      p.title.c_str(), nullptr, wrap);
+        draw->AddText(title_font, title_size, at, colour(255, 255, 255, 255), p.title.c_str(), nullptr, wrap);
+        if (!p.text.empty())
+            draw->AddText(text_font, text_size, ImVec2(at.x, at.y + title.y + between), colour(150, 166, 236, 255),
+                          p.text.c_str(), nullptr, wrap);
+        edge = bottom ? top - gap : top + height + gap;
+    }
+    edges[place] = edge;
+}
 /* The open panels, each in its window. A panel that cannot be used now says why instead. */
 void draw_panels(ZdbgOverlay *o) {
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
@@ -1040,6 +1346,8 @@ const ZrGpuUiList *zdbg_overlay_build(ZdbgOverlay *o) {
     ImGui::SetCurrentContext(o->context);
     if (o->font_pending)
         apply_font(o);
+    if (o->popup_fonts_pending)
+        apply_popup_fonts(o);
     /* Panels registered since zdbg_overlay_open_panels are matched against its words too. */
     if (!o->open_words.empty() && zdbg_registry::panels().size() != o->panels_matched)
         apply_open_words(o);
@@ -1087,11 +1395,20 @@ const ZrGpuUiList *zdbg_overlay_build(ZdbgOverlay *o) {
     if (o->marks && !o->single)
         zdbg_problems_draw_marks(zdbg_game_changes_allowed(), menu_height);
     /* The notices stand under the status line, or in its place when there is none. */
-    float notices_top = ImGui::GetMainViewport()->WorkPos.y + 8.0f;
+    const float corner_top = ImGui::GetMainViewport()->WorkPos.y + 8.0f;
+    float notices_top = corner_top;
     if (!o->single && !o->status.empty())
         notices_top = draw_status(o) + 6.0f;
     if (notices_wanted(o))
-        draw_notices(o, notices_top);
+        notices_top = draw_notices(o, notices_top);
+    if (popups_wanted(o)) {
+        float edges[ZDBG_PLACES];
+        std::fill(edges, edges + ZDBG_PLACES, std::nanf(""));
+        if (notices_top > corner_top)
+            edges[2] = notices_top; /* the top right starts under the status line and the notices */
+        draw_popups(o, edges);
+        draw_indicators(o, edges);
+    }
     /* What the armed pick tool sees under the pointer, beside it. */
     if (!o->single && o->visible && zdbg_pick_hover_text()[0] && !ImGui::GetIO().WantCaptureMouse)
         ImGui::SetTooltip("%s", zdbg_pick_hover_text());
