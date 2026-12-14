@@ -447,6 +447,9 @@ typedef struct ZGameAchievements {
     uint64_t (*screen_frames)(void);
     /* Called before the set reads for a frame, or NULL: for a value that holds for one whole frame. */
     void (*new_frame)(void);
+    /* Whether the title screen is up, or NULL. Each time it comes up the sets are reset, as with a
+     * reset of the console: what an ended play left in memory earns nothing. */
+    int (*at_title)(void);
 } ZGameAchievements;
 
 typedef struct ZGameModule {

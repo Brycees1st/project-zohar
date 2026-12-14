@@ -1,3 +1,4 @@
+#include "x2_overlay.h"
 #include "x2_achievements.h"
 
 #include "common.h"
@@ -208,9 +209,14 @@ static uint64_t screen_frames(void) {
     return x2_xglRenderPaces[X2_RENDER_PACE_FIELD].fieldMillionths / 1000000u;
 }
 
+static int at_title(void) {
+    return x2_overlay_current() == 2; /* the logos and the title */
+}
+
 const ZGameAchievements x2_achievements = {
     .discs = kDiscs,
     .disc_count = sizeof kDiscs / sizeof kDiscs[0],
     .read = read_mapped,
     .screen_frames = screen_frames,
+    .at_title = at_title,
 };

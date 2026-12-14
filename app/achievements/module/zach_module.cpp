@@ -115,6 +115,7 @@ struct Module {
     std::deque<Request> waiting;
     std::deque<Answer> answered;
     int in_flight = 0;
+    int calls = 0; /* of those, the server calls, without the pictures */
     bool stopping = false;
     std::thread worker;
 };
@@ -157,6 +158,48 @@ std::string system_text() {
     return "Windows";
 }
 
+/* Set by closing the client: a request in flight gives up. The worker alone uses and closes its
+ * handles, so none is closed under a call that runs on it. */
+HANDLE g_cancel_event = nullptr;
+
+/* What the request's notifications tell the worker. */
+struct Wait {
+    HANDLE step = nullptr, closed = nullptr; /* a step has ended; the handle is gone */
+    DWORD error = 0, bytes = 0;              /* of the step that ended */
+};
+
+void CALLBACK http_notify(HINTERNET, DWORD_PTR context, DWORD status, LPVOID info, DWORD length) {
+    Wait *w = reinterpret_cast<Wait *>(context);
+    if (!w)
+        return; /* the session's and the connection's own notifications */
+    switch (status) {
+    case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+    case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE: SetEvent(w->step); break;
+    case WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE:
+        w->bytes = *static_cast<DWORD *>(info);
+        SetEvent(w->step);
+        break;
+    case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
+        w->bytes = length;
+        SetEvent(w->step);
+        break;
+    case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR:
+        w->error = static_cast<WINHTTP_ASYNC_RESULT *>(info)->dwError;
+        SetEvent(w->step);
+        break;
+    case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING: SetEvent(w->closed); break;
+    default: break;
+    }
+}
+
+/* Waits for the step that was started; false when it failed or the client is closing. */
+bool step_done(BOOL started, Wait &w) {
+    if (!started)
+        return false;
+    const HANDLE events[2] = {g_cancel_event, w.step};
+    return WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1 && !w.error;
+}
+
 struct Http {
     HINTERNET session = nullptr;
 };
@@ -164,8 +207,12 @@ Http g_http;
 
 bool http_open(const std::string &user_agent) {
     g_http.session = WinHttpOpen(widen(user_agent).c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                 WINHTTP_NO_PROXY_BYPASS, 0);
+                                 WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
     if (!g_http.session)
+        return false;
+    g_cancel_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_cancel_event || WinHttpSetStatusCallback(g_http.session, &http_notify, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
+                                                    0) == WINHTTP_INVALID_STATUS_CALLBACK)
         return false;
     WinHttpSetTimeouts(g_http.session, 10000, 10000, 30000, 30000);
     return true;
@@ -175,11 +222,44 @@ void http_close() {
     if (g_http.session)
         WinHttpCloseHandle(g_http.session);
     g_http.session = nullptr;
+    if (g_cancel_event)
+        CloseHandle(g_cancel_event); /* the worker has ended */
+    g_cancel_event = nullptr;
 }
 
 /* Sends one request and returns its status, 0 when it could not be sent or no answer came. */
-/* The Windows request in flight, guarded by g_live_lock. */
-HINTERNET g_live_request = nullptr;
+/* Sends the request and reads the answer; the HTTP status, or 0 when nothing came back. */
+int exchange(HINTERNET request, Wait &wait, const Request &r, std::string &body) {
+    std::wstring headers;
+    if (!r.post.empty())
+        headers = L"Content-Type: " +
+                  widen(r.content_type.empty() ? std::string("application/x-www-form-urlencoded") : r.content_type);
+    if (!step_done(WinHttpSendRequest(request, headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
+                                      headers.empty() ? 0 : static_cast<DWORD>(-1),
+                                      r.post.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char *>(r.post.data()),
+                                      static_cast<DWORD>(r.post.size()), static_cast<DWORD>(r.post.size()),
+                                      reinterpret_cast<DWORD_PTR>(&wait)),
+                   wait) ||
+        !step_done(WinHttpReceiveResponse(request, nullptr), wait))
+        return 0;
+    DWORD code = 0, size = sizeof(code);
+    WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                        &code, &size, WINHTTP_NO_HEADER_INDEX);
+    for (;;) {
+        if (!step_done(WinHttpQueryDataAvailable(request, nullptr), wait))
+            return 0;
+        const DWORD available = wait.bytes;
+        if (available == 0)
+            return static_cast<int>(code);
+        if (body.size() + available > kMaxResponse)
+            return 0;
+        const size_t at = body.size();
+        body.resize(at + available);
+        if (!step_done(WinHttpReadData(request, body.data() + at, available, nullptr), wait))
+            return 0; /* the body stays as it is until the handle is closed */
+        body.resize(at + wait.bytes);
+    }
+}
 
 int http_send(const Request &r, std::string &body) {
     std::wstring url = widen(r.url);
@@ -203,72 +283,29 @@ int http_send(const Request &r, std::string &body) {
     if (!connection)
         return 0;
     HINTERNET request = WinHttpOpenRequest(connection, r.post.empty() ? L"GET" : L"POST", object.c_str(), nullptr,
-                                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                           secure ? WINHTTP_FLAG_SECURE : 0);
-    {
-        std::lock_guard<std::mutex> hold(g_live_lock);
-        if (g_cancel) { /* the client closed before this request could be cancelled */
-            if (request)
-                WinHttpCloseHandle(request);
-            WinHttpCloseHandle(connection);
-            return 0;
-        }
-        g_live_request = request;
-    }
-    /* Whether closing the client has closed the handle, which must then not be used again. */
-    const auto cancelled = [request]() {
-        std::lock_guard<std::mutex> hold(g_live_lock);
-        return g_live_request != request;
-    };
+                                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    Wait wait;
+    wait.step = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    wait.closed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     int status = 0;
     if (request) {
-        std::wstring headers;
-        if (!r.post.empty())
-            headers = L"Content-Type: " +
-                      widen(r.content_type.empty() ? std::string("application/x-www-form-urlencoded") : r.content_type);
-        BOOL sent = WinHttpSendRequest(request, headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
-                                       headers.empty() ? 0 : static_cast<DWORD>(-1),
-                                       r.post.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char *>(r.post.data()),
-                                       static_cast<DWORD>(r.post.size()), static_cast<DWORD>(r.post.size()), 0);
-        if (sent && !cancelled() && WinHttpReceiveResponse(request, nullptr) && !cancelled()) {
-            DWORD code = 0, size = sizeof(code);
-            WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
-            bool complete = true;
-            for (;;) {
-                DWORD available = 0;
-                if (cancelled() || !WinHttpQueryDataAvailable(request, &available)) {
-                    complete = false;
-                    break;
-                }
-                if (available == 0)
-                    break;
-                if (body.size() + available > kMaxResponse) {
-                    complete = false;
-                    break;
-                }
-                const size_t at = body.size();
-                body.resize(at + available);
-                DWORD read = 0;
-                if (cancelled() || !WinHttpReadData(request, body.data() + at, available, &read)) {
-                    complete = false;
-                    break;
-                }
-                body.resize(at + read);
-            }
-            status = complete ? static_cast<int>(code) : 0;
-        }
-        bool own = false;
-        {
-            std::lock_guard<std::mutex> hold(g_live_lock);
-            if (g_live_request == request) {
-                g_live_request = nullptr;
-                own = true;
-            }
-        }
-        if (own) /* closing it here, unless closing the client already did */
+        DWORD_PTR context = reinterpret_cast<DWORD_PTR>(&wait);
+        if (wait.step && wait.closed &&
+            WinHttpSetOption(request, WINHTTP_OPTION_CONTEXT_VALUE, &context, sizeof(context))) {
+            status = exchange(request, wait, r, body);
+            /* After this notification nothing writes the body or the wait any more. */
             WinHttpCloseHandle(request);
+            WaitForSingleObject(wait.closed, INFINITE);
+        } else {
+            WinHttpCloseHandle(request);
+        }
     }
+    if (status == 0)
+        body.clear();
+    if (wait.step)
+        CloseHandle(wait.step);
+    if (wait.closed)
+        CloseHandle(wait.closed);
     WinHttpCloseHandle(connection);
     return status;
 }
@@ -435,14 +472,17 @@ void work(Module *m) {
 void queue(Module *m, Request r) {
     std::lock_guard<std::mutex> hold(m->lock);
     /* The server calls go ahead of the pictures, so a list's badges do not hold back an unlock. */
+    const bool before_is_call = r.callback != nullptr; /* read before r is moved away */
     auto before = m->waiting.end();
-    if (r.callback) {
+    if (before_is_call) {
         before = m->waiting.begin();
         while (before != m->waiting.end() && before->callback)
             ++before;
     }
     m->waiting.insert(before, std::move(r));
     m->in_flight++;
+    if (before_is_call)
+        m->calls++;
     m->wake.notify_one();
 }
 
@@ -673,10 +713,8 @@ ZACH_API void zach_client_destroy(rc_client_t *client) {
         std::lock_guard<std::mutex> hold(g_live_lock);
         g_cancel = true;
 #ifdef _WIN32
-        if (g_live_request) {
-            WinHttpCloseHandle(g_live_request);
-            g_live_request = nullptr;
-        }
+        if (g_cancel_event)
+            SetEvent(g_cancel_event);
 #endif
     }
     if (m->worker.joinable())
@@ -696,6 +734,9 @@ ZACH_API void zach_pump(rc_client_t *client) {
         std::lock_guard<std::mutex> hold(m->lock);
         answers.swap(m->answered);
         m->in_flight -= static_cast<int>(answers.size());
+        for (const Answer &a : answers)
+            if (a.request.callback)
+                m->calls--;
     }
     for (Answer &a : answers) {
         if (a.request.callback) {
@@ -721,6 +762,14 @@ ZACH_API int zach_busy(rc_client_t *client) {
         return 0;
     std::lock_guard<std::mutex> hold(m->lock);
     return m->in_flight > 0;
+}
+
+ZACH_API int zach_calls_pending(rc_client_t *client) {
+    Module *m = g_module;
+    if (!m || client != m->client)
+        return 0;
+    std::lock_guard<std::mutex> hold(m->lock);
+    return m->calls > 0;
 }
 
 ZACH_API void zach_download(rc_client_t *client, const char *url, const char *path, ZachDownloadDone done,

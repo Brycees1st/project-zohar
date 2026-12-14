@@ -61,6 +61,8 @@ ZACH_API void zach_client_destroy(rc_client_t *client);
 ZACH_API void zach_pump(rc_client_t *client);
 /* Whether requests are on their way. */
 ZACH_API int zach_busy(rc_client_t *client);
+/* Whether calls to the server still wait for their answer, pictures aside. */
+ZACH_API int zach_calls_pending(rc_client_t *client);
 
 /* The sign-in token, in the system's vault (Windows' Credential Manager) or, where there is none,
  * in a file only the user can read. store returns 0 on success. load fills user and token and

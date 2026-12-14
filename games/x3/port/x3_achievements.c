@@ -1,3 +1,4 @@
+#include "x3_overlay.h"
 #include "x3_achievements.h"
 
 #include "common.h"
@@ -229,10 +230,15 @@ static uint32_t read_mapped(uint32_t address, uint8_t *buffer, uint32_t num_byte
     return num_bytes;
 }
 
+static int at_title(void) {
+    return x3_overlay_current() == 1; /* the logos and the title */
+}
+
 const ZGameAchievements x3_achievements = {
     .discs = kDiscs,
     .disc_count = sizeof kDiscs / sizeof kDiscs[0],
     .read = read_mapped,
     .screen_frames = NULL, /* its 60 Hz screens count logic frames */
     .new_frame = new_frame,
+    .at_title = at_title,
 };

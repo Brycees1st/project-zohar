@@ -17,6 +17,7 @@
     X(zach_client_destroy)                                                                                             \
     X(zach_pump)                                                                                                       \
     X(zach_busy)                                                                                                       \
+    X(zach_calls_pending)                                                                                                       \
     X(zach_token_store)                                                                                                \
     X(zach_token_load)                                                                                                 \
     X(zach_token_erase)                                                                                                \
@@ -36,6 +37,7 @@
     X(rc_client_get_rich_presence_message)                                                                             \
     X(rc_client_set_event_handler)                                                                                     \
     X(rc_client_do_frame)                                                                                              \
+    X(rc_client_reset)                                                                                                  \
     X(rc_client_idle)                                                                                                  \
     X(rc_client_abort_async)
 

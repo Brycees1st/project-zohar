@@ -1037,7 +1037,7 @@ float draw_status(ZdbgOverlay *o) {
 
 /* The notices: boxes like the status line's, at the top right from top down, one under the other,
  * each wrapped to two fifths of the window's width. */
-void draw_notices(ZdbgOverlay *o, float top) {
+float draw_notices(ZdbgOverlay *o, float top) {
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
     const ImVec2 padding(8.0f, 4.0f);
     const float gap = 6.0f;
@@ -1055,6 +1055,7 @@ void draw_notices(ZdbgOverlay *o, float top) {
                       text.c_str(), nullptr, wrap);
         top = high.y + gap;
     }
+    return top;
 }
 
 /* The box of a popup or an indicator, in the look of the launcher (ui/launcher.rcss): the navy panel
@@ -1359,14 +1360,17 @@ const ZrGpuUiList *zdbg_overlay_build(ZdbgOverlay *o) {
     if (o->marks && !o->single)
         zdbg_problems_draw_marks(zdbg_game_changes_allowed(), menu_height);
     /* The notices stand under the status line, or in its place when there is none. */
-    float notices_top = ImGui::GetMainViewport()->WorkPos.y + 8.0f;
+    const float corner_top = ImGui::GetMainViewport()->WorkPos.y + 8.0f;
+    float notices_top = corner_top;
     if (!o->single && !o->status.empty())
         notices_top = draw_status(o) + 6.0f;
     if (notices_wanted(o))
-        draw_notices(o, notices_top);
+        notices_top = draw_notices(o, notices_top);
     if (popups_wanted(o)) {
         float edges[ZDBG_PLACES];
         std::fill(edges, edges + ZDBG_PLACES, std::nanf(""));
+        if (notices_top > corner_top)
+            edges[2] = notices_top; /* the top right starts under the status line and the notices */
         draw_popups(o, edges);
         draw_indicators(o, edges);
     }

@@ -1,3 +1,4 @@
+#include "x1_overlay.h"
 #include "x1_achievements.h"
 
 #include "main/enemy_1.h"
@@ -240,10 +241,16 @@ static uint32_t read_mapped(uint32_t address, uint8_t *buffer, uint32_t size) {
     return n ? n : read_map_units(address, buffer, size);
 }
 
+/* Overlay 2 is the title and, while the program says so, the U.M.N. terminal. */
+static int at_title(void) {
+    return x1_overlay_current() == 2 && !x1_overlay_umn_running();
+}
+
 const ZGameAchievements x1_achievements = {
     kDiscs,
     (int)(sizeof(kDiscs) / sizeof(kDiscs[0])),
     read_mapped,
     NULL, /* screen_frames: its 60 Hz screens count logic frames */
     NULL, /* new_frame */
+    at_title,
 };

@@ -31,6 +31,12 @@ struct AchievementsRun {
     std::vector<std::pair<uint32_t, std::string>> challenges; /* the running ones: id and icon file */
     AchievementIndicators progress;                           /* only its progress fields */
     bool offline = false;                                     /* the server cannot be reached right now */
+    bool at_title = false;
+    /* Unlock popups held until the server has answered: none is shown for one it did not take. */
+    struct Held {
+        std::string title, text, icon;
+    };
+    std::vector<Held> held;
 };
 
 namespace {
@@ -129,15 +135,16 @@ void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
         if (e->achievement && e->achievement->id == kUnknownProgramNote)
             break;
         if (on(o.popups) && e->achievement && !g_run->offline) /* no popup while the server cannot be reached */
-            show(ui_format("achievements.unlocked", {e->achievement->title ? e->achievement->title : "", std::to_string(e->achievement->points)}),
-                 e->achievement->description ? e->achievement->description : "", ACHIEVEMENT_SOUND_UNLOCK,
-                 badge_file(e->achievement->badge_name, true, e->achievement->badge_url));
+            g_run->held.push_back({ui_format("achievements.unlocked", {e->achievement->title ? e->achievement->title : "",
+                                                                       std::to_string(e->achievement->points)}),
+                                   e->achievement->description ? e->achievement->description : "",
+                                   badge_file(e->achievement->badge_name, true, e->achievement->badge_url)});
         zlog_write(g_run->log, ZLOG_INFO, "unlocked %u", e->achievement ? e->achievement->id : 0u);
         write_list();
         break;
     case RC_CLIENT_EVENT_GAME_COMPLETED:
         if (on(o.popups) && !g_run->offline)
-            show(ui_text("settings.group.achievements"), ui_text("achievements.mastered"), ACHIEVEMENT_SOUND_UNLOCK);
+            g_run->held.push_back({ui_text("settings.group.achievements"), ui_text("achievements.mastered"), ""});
         break;
     case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW:
         if (e->achievement)
@@ -286,12 +293,23 @@ void achievements_turn(AchievementsRun *a, uint64_t logic_frames) {
     /* The set counts logic frames as the original counted its frames: one check for each turn that
      * ran some, whatever the picture rate. */
     if (logic_frames != a->frames && a->loaded) {
+        const bool at_title = a->game->at_title && a->game->at_title();
+        if (at_title && !a->at_title)
+            a->m->rc_client_reset(a->client);
+        a->at_title = at_title;
         if (a->game->new_frame)
             a->game->new_frame();
         a->m->rc_client_do_frame(a->client);
     } else
         a->m->rc_client_idle(a->client);
     a->frames = logic_frames;
+    /* The events above have told whether the last unlock reached the server. */
+    if (!a->held.empty() && !a->m->zach_calls_pending(a->client)) {
+        if (!a->offline)
+            for (const auto &popup : a->held)
+                show(popup.title, popup.text, ACHIEVEMENT_SOUND_UNLOCK, popup.icon);
+        a->held.clear();
+    }
 }
 
 AchievementIndicators achievements_indicators(const AchievementsRun *a) {
