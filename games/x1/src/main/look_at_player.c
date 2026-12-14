@@ -383,6 +383,7 @@ static void PlayerSteer(Actor *player, signed char stick_x, signed char stick_y,
  */
 static void PlayerAdvance(Actor *player, float dt) {
     AlignedVector4 position_before_move;
+    UnduParam query_before_move;
     const Vector4 *before_move;
     float fall;
     float speed_after_fall;
@@ -396,6 +397,7 @@ static void PlayerAdvance(Actor *player, float dt) {
     speed_after_fall = dt == 1.0f ? fall : player->velocity.y + player->acceleration.y * dt;
     player->velocity.y = fall;
     position_before_move = player->position;
+    query_before_move = player->ground_query;
     before_move = &position_before_move;
     /* From here to the ground check the velocity is the way of the part, as it is the way of the
      * whole step in the original: the pushes out of units and actors take it back from the
@@ -425,14 +427,24 @@ static void PlayerAdvance(Actor *player, float dt) {
             player->velocity.z = zgs_console_div(player->velocity.z, dt);
             player->velocity.y = speed_after_fall;
         }
-        sPlayerFloor = floor_height;
-        if (floor_height != GROUND_HEIGHT_NONE && player->position.y < floor_height) {
-            player->position.y = floor_height;
-            player->velocity.y = 0.0f;
+        /* Reject an overhead-ceiling snap when the player was already on a known floor (not a script warp). */
+        if (floor_height != GROUND_HEIGHT_NONE && query_before_move.queryCursor != 0 &&
+            (query_before_move.attrMask & UNDU_QUERY_SAME_LEVEL) && !(query_before_move.attrMask & 0x1000) &&
+            floor_height > position_before_move.y + query_before_move.limit) {
+            player->position = position_before_move;
+            player->ground_query = query_before_move;
+            sPlayerFloor = position_before_move.y;
+        } else {
+            sPlayerFloor = floor_height;
+            if (floor_height != GROUND_HEIGHT_NONE && player->position.y < floor_height) {
+                player->position.y = floor_height;
+                player->velocity.y = 0.0f;
+            }
         }
     }
     if (x1_HitCheckMapUnit(player) != -1) {
         player->position = position_before_move;
+        player->ground_query = query_before_move;
     }
     /* Turn toward the target heading, then rebuild the player's transform. */
     player->rotation.y = x1_Get_Cursol_by_Reduce_Speed_Angle_Loop(

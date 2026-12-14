@@ -2186,6 +2186,7 @@ int x1_HitCheckMapUnitWithNyuru(Actor *x1_actor) {
     int candidate;
     AlignedVector4 position;
     Vector4 displacement;
+    UnduParam savedQuery;
 
     for (index = MAP_UNIT_COUNT - 1; index >= 0; index--) {
         candidates[index] = -1;
@@ -2215,6 +2216,7 @@ int x1_HitCheckMapUnitWithNyuru(Actor *x1_actor) {
 
         position = x1_actor->position;
         displacement = x1_actor->velocity;
+        savedQuery = x1_actor->ground_query;
         switch (unit->uwamono.shape) {
         case UWAMONO_SHAPE_CIRCLE: NyuruCircle(x1_actor, unit); break;
         case UWAMONO_SHAPE_BOX: NyuruMatrix(x1_actor, unit, 1); break;
@@ -2226,6 +2228,7 @@ int x1_HitCheckMapUnitWithNyuru(Actor *x1_actor) {
 
         x1_actor->position = position;
         x1_actor->velocity = displacement;
+        x1_actor->ground_query = savedQuery;
         candidate++;
     }
 
@@ -2578,6 +2581,7 @@ int x1_HitCheckBoxTest(Actor *x1_actor, MapUnitRecord *unit) {
 int x1_HitCheckNyuru(Actor *x1_actor, MapUnitRecord *unit) {
     AlignedVector4 position = x1_actor->position;
     Vector4 displacement = x1_actor->velocity;
+    UnduParam savedQuery = x1_actor->ground_query;
     int mapIndex = -1;
 
     switch (unit->uwamono.shape) {
@@ -2597,12 +2601,44 @@ int x1_HitCheckNyuru(Actor *x1_actor, MapUnitRecord *unit) {
     if (mapIndex != -1) {
         x1_actor->position = position;
         x1_actor->velocity = displacement;
+        x1_actor->ground_query = savedQuery;
         x1_actor->position.x -= x1_actor->velocity.x;
         x1_actor->position.z -= x1_actor->velocity.z;
         x1_actor->velocity.x = 0.0f;
         x1_actor->velocity.z = 0.0f;
         return 0;
     }
+    return 1;
+}
+
+/*
+ * The ground under the slid actor: its height, or the move undone without valid
+ * same-level ground.
+ *
+ * The original NyuruGround ORed UWAMONO_UNDU_QUERY_NYURU (0x4000) into attrMask
+ * and never cleared it, forcing UnduCheck to discard the cached floor triangle
+ * and run a full-mesh search at the reconstructed pre-move position (pos - vel).
+ * When float32 round-trip cancellation drifts (pos + vel) - vel by 1 ULP across
+ * a tight floor edge or seam under an overhead level (such as the Encephalon
+ * cave behind the breakable wall in cf2500 / MC_KAS16), the full-mesh search
+ * misses the lower floor and UnduCheck's SAME_LEVEL|FLOOR_BELOW fallback accepts
+ * the overhead roof, popping the player onto the ceiling. Keeping the cached
+ * floor triangle walk and rejecting upward jumps beyond query.limit prevents
+ * snapping onto overhead levels while preserving smooth wall sliding.
+ */
+static int NyuruGround(Actor *x1_actor) {
+    AlignedVector4 origin = x1_actor->position;
+    UnduParam savedQuery = x1_actor->ground_query;
+    float height;
+
+    height = x1_UnduCheck(&x1_actor->position.x, &x1_actor->velocity, &x1_actor->ground_query);
+    if (height == UNDU_NO_HEIGHT ||
+        ((savedQuery.attrMask & UNDU_QUERY_SAME_LEVEL) && height > origin.y + savedQuery.limit)) {
+        x1_actor->position = origin;
+        x1_actor->ground_query = savedQuery;
+        return 0;
+    }
+    x1_actor->position.y = height;
     return 1;
 }
 
@@ -2621,7 +2657,6 @@ static int NyuruCircle(Actor *x1_actor, const MapUnitRecord *unit) {
     float combinedRadius;
     float distance;
     Vector4 target;
-    float height;
 
     displacementLength =
         __builtin_sqrtf(x1_actor->velocity.x * x1_actor->velocity.x + x1_actor->velocity.z * x1_actor->velocity.z);
@@ -2650,14 +2685,7 @@ static int NyuruCircle(Actor *x1_actor, const MapUnitRecord *unit) {
     target.z = unit->position.z - combinedRadius * x1_xglCos(displacementAngle);
     x1_actor->velocity.x = target.x - x1_actor->position.x;
     x1_actor->velocity.z = target.z - x1_actor->position.z;
-    height = x1_UnduCheck(&x1_actor->position.x, &x1_actor->velocity, &x1_actor->ground_query);
-    if (height == UNDU_NO_HEIGHT) {
-        x1_actor->position.x -= x1_actor->velocity.x;
-        x1_actor->position.z -= x1_actor->velocity.z;
-        return 0;
-    }
-    x1_actor->position.y = height;
-    return 1;
+    return NyuruGround(x1_actor);
 }
 
 /* Turns the actor's move into a slide along the box axis (ax, az). */
@@ -2666,21 +2694,6 @@ static void NyuruSlide(Actor *x1_actor, const Vector4 *direction, float distance
 
     x1_actor->velocity.x = projection * ax * distance;
     x1_actor->velocity.z = projection * az * distance;
-}
-
-/* The ground under the slid actor: its height, or the move undone without ground. */
-static int NyuruGround(Actor *x1_actor) {
-    float height;
-
-    x1_actor->ground_query.attrMask |= UWAMONO_UNDU_QUERY_NYURU;
-    height = x1_UnduCheck(&x1_actor->position.x, &x1_actor->velocity, &x1_actor->ground_query);
-    if (height == UNDU_NO_HEIGHT) {
-        x1_actor->position.x -= x1_actor->velocity.x;
-        x1_actor->position.z -= x1_actor->velocity.z;
-        return 0;
-    }
-    x1_actor->position.y = height;
-    return 1;
 }
 
 /*
