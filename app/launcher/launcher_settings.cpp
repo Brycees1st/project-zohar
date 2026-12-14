@@ -518,8 +518,7 @@ void account_answer(LauncherSettings *s, int choice, const std::string &text) {
         return;
     }
     /* The password is forgotten whatever the answer. */
-    s->account_typed.assign(s->account_typed.size(), '\0');
-    s->account_typed.clear();
+    wipe_secret(s->account_typed);
     s->account_shown = false;
     if (choice != kAskYes) {
         if (asked == ASK_ACCOUNT_WAIT)

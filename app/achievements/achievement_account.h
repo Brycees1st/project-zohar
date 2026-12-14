@@ -10,6 +10,22 @@
 
 #include "zohar/zcfg.h"
 
+#include <cstddef>
+#include <string>
+
+/* Overwrites a password or token so that the compiler cannot skip the write as a dead store. */
+inline void wipe_secret(char *text, size_t size) {
+    volatile char *p = text;
+    for (size_t i = 0; i < size; i++)
+        p[i] = 0;
+}
+
+inline void wipe_secret(std::string &text) {
+    if (!text.empty())
+        wipe_secret(&text[0], text.size());
+    text.clear();
+}
+
 #include <string>
 
 enum AccountState {

@@ -1,5 +1,6 @@
 #include "achievements.h"
 
+#include "achievement_account.h"
 #include "achievements_module.h"
 #include "ui_strings.h"
 
@@ -343,12 +344,14 @@ AchievementsRun *achievements_start(const AchievementsStart &start) {
     a->token = token;
     a->m->rc_client_set_event_handler(a->client, &event);
     a->m->rc_client_begin_login_with_token(a->client, user, token, &signed_in, nullptr);
+    wipe_secret(token, sizeof(token));
     return a;
 }
 
 void achievements_stop(AchievementsRun *a) {
     if (!a)
         return;
+    wipe_secret(a->token);
     if (a->client) {
         if (a->loaded)
             a->m->rc_client_unload_game(a->client);

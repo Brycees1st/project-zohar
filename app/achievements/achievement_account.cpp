@@ -124,9 +124,7 @@ void account_check(ZcfgOption *user_option, int log) {
         g_account.handle =
             g_account.module->rc_client_begin_login_with_token(g_account.client, user, token, &signed_in, nullptr);
     }
-    volatile char *wipe = token;
-    for (size_t i = 0; i < sizeof(token); i++)
-        wipe[i] = 0;
+    wipe_secret(token, sizeof(token));
 }
 
 int account_turn(void) {
