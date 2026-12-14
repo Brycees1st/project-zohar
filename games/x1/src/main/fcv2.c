@@ -541,9 +541,22 @@ static f32 FCV2_getPackValOnStep(FCV2Pack *pack, void *key_data, s32 key_count, 
 
 /* Set while the pose of a picture between two logic frames is produced (x1_FCV2_setBetween). */
 static int fcv2Between;
+static int fcv2BetweenSpan;
+static f32 fcv2SpanFrom;
+static f32 fcv2SpanTo;
+static f32 fcv2SpanPart;
 
 void x1_FCV2_setBetween(int between) {
     fcv2Between = between;
+    fcv2BetweenSpan = 0;
+}
+
+void x1_FCV2_setBetweenSpan(f32 from, f32 to, f32 part) {
+    fcv2Between = 1;
+    fcv2BetweenSpan = 1;
+    fcv2SpanFrom = from;
+    fcv2SpanTo = to;
+    fcv2SpanPart = part;
 }
 
 /* True when the curve key covering `frame` is a step key (type == 3), which must snap instead of
@@ -552,6 +565,8 @@ static int fcv2IsStepKey(const FCV2Pack *pack, const void *key_data, s32 key_cou
     const FCV2Sample *previous = key_data;
     const FCV2Sample *next = previous;
     const FCV2Sample *near_previous = 0;
+    const FCV2Sample *near_next = 0;
+    f32 near_distance = 0.0f;
     s32 index;
     f32 frame_scale = pack->frame_scale;
 
@@ -570,8 +585,11 @@ static int fcv2IsStepKey(const FCV2Pack *pack, const void *key_data, s32 key_cou
     }
     for (index = 1; index < key_count; index++) {
         f32 key_frame = (f32)next->frame * frame_scale;
-        if (near_previous == 0 && (frame - key_frame) < pack->step) {
+        f32 distance = frame - key_frame;
+        if (near_previous == 0 && distance < pack->step) {
+            near_distance = __builtin_fabsf(distance);
             near_previous = previous;
+            near_next = next;
             break;
         }
         previous = next;
@@ -584,13 +602,28 @@ static int fcv2IsStepKey(const FCV2Pack *pack, const void *key_data, s32 key_cou
         default: return 0;
         }
     }
-    return near_previous != 0 && near_previous->type == 3;
+    if (near_previous == 0)
+        return 0;
+    if (near_distance < pack->step * 0.5f)
+        return near_next->type == 3;
+    return near_previous->type == 3;
 }
 
 static f32 FCV2_getPackVal(FCV2Pack *pack, void *key_data, s32 key_count, f32 frame) {
     /* x1_FCV2_setStep stores half the logic-frame step in pack->step. */
     const f32 step = __builtin_fabsf(pack->step) * 2.0f;
 
+    if (fcv2BetweenSpan) {
+        if (fcv2SpanPart > 0.001f && fcv2SpanPart < 0.999f) {
+            const f32 before = FCV2_getPackValOnStep(pack, key_data, key_count, fcv2SpanFrom);
+            if (fcv2IsStepKey(pack, key_data, key_count, fcv2SpanFrom))
+                return before;
+            const f32 after = FCV2_getPackValOnStep(pack, key_data, key_count, fcv2SpanTo);
+
+            return before + (after - before) * fcv2SpanPart;
+        }
+        return FCV2_getPackValOnStep(pack, key_data, key_count, frame);
+    }
     if (fcv2Between && step > 0.0f) {
         const f32 steps = frame / step;
         const f32 whole = __builtin_floorf(steps + 0.001f);

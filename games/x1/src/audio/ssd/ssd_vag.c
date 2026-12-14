@@ -484,12 +484,34 @@ void x1_SsdVagStreamDmaTransfer(int first) {
         destination = buffer_index * SSD_VAG_CHUNK_BYTES + spu_start;
     }
     /* Sanitize interior ADPCM block flags so stray END or LOOP_START bits in an unaligned or
-     * re-muxed stream cannot stop the stream voices or break the double-buffer IRQ loop. */
+     * re-muxed stream cannot stop the stream voices or break the double-buffer IRQ loop.
+     * Sony's VAG encoder appends a 16-byte EOF sentinel (00 07 77 77 ...) after the final
+     * END block; with flags cleared the voice plays into it and decodes 28 samples of +28672
+     * DC rail (a loud pop), so silence any such terminator block before clearing flags. */
     {
         int i;
 
-        for (i = 0; i < SSD_VAG_PACKETS_PER_CHUNK - 1; i++)
-            packet[i].flags = 0;
+        for (i = 0; i < SSD_VAG_PACKETS_PER_CHUNK; i++) {
+            if (packet[i].coding == 0x00 &&
+                packet[i].flags == (SSD_VAG_PACKET_LOOP_END | SSD_VAG_PACKET_LOOP | SSD_VAG_PACKET_LOOP_START)) {
+                int j;
+                int is_sentinel = 1;
+
+                for (j = 0; j < 14; j++) {
+                    if (packet[i].samples[j] != 0x77) {
+                        is_sentinel = 0;
+                        break;
+                    }
+                }
+                if (is_sentinel) {
+                    packet[i].coding = 0x0c;
+                    for (j = 0; j < 14; j++)
+                        packet[i].samples[j] = 0;
+                }
+            }
+            if (i < SSD_VAG_PACKETS_PER_CHUNK - 1)
+                packet[i].flags = 0;
+        }
     }
     if (first || buffer_index == 0)
         packet[0].flags = SSD_VAG_PACKET_LOOP | SSD_VAG_PACKET_LOOP_START;

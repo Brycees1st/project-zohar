@@ -2132,6 +2132,8 @@ void x1_Game(void) {
             }
             x1_nmlModelSendPauseSignal(x1_GameLoopState.flags & GAME_FLAG_PAUSE);
             x1_SCRIPT_sceneChangeTimeDec();
+            const uint32_t camera_cuts_before = x1_frame_camera_cuts();
+
             x1_Disp_Homing();
             if (x1_GameLoopState.status != 0) {
                 x1_GameLoopState.status--;
@@ -2150,9 +2152,13 @@ void x1_Game(void) {
                 break;
             }
             x1_xglTaskExecute(x1_GameLoopState.scheduler);
-            x1_FieldStepShow();
+            if (x1_frame_camera_cuts() == camera_cuts_before) {
+                x1_FieldStepShow();
+            }
             x1_xglStudioFlushActiveCamera();
-            x1_ACT_stepMotionMoved();
+            if (x1_frame_camera_cuts() == camera_cuts_before) {
+                x1_ACT_stepMotionMoved();
+            }
             FieldMapPartsShow();
             /* What the logic frame printed shows on the frames up to the next one too. */
             x1_xglFontTickEnd();

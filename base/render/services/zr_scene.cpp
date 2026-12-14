@@ -4532,7 +4532,7 @@ void prepare_item(const Scene &scene, const ZrDrawItem &item, PreparedItem &p) {
                                                                           : nullptr;
         in.distance_fade[0] = vertex_color_routines && routine ? routine->distance_fade[0] : 0.0f;
         in.distance_fade[1] = vertex_color_routines && routine ? routine->distance_fade[1] : 0.0f;
-        pr.keep_beyond = routine && routine->keep_beyond != 0;
+        pr.keep_beyond = (item.flags & ZR_ITEM_KEEP_BEYOND) != 0 || (routine && routine->keep_beyond != 0);
         for (int k = 0; k < 2; k++)
             in.second_scale[k] = six ? six->second_scale[k] : 1.0f;
         if (n < 3)

@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include "x1_frame.h"
 #include "x1_step_audit.h"
 #include "zohar/zmem.h"
 #include "main/xgl_thread.h"
@@ -840,6 +841,7 @@ typedef struct ActorUploadedPose {
 static ActorUploadedPose sUploadedPose[ACTOR_COUNT];
 /* Counts the logic frames, to tell a record of the logic frame before from an older one. */
 static unsigned int sPoseSerial = 1;
+static uint32_t sPoseCameraCuts;
 /* The actor table, under a name that the functions' own actor parameter does not hide. */
 static Actor *const sActors = x1_actor;
 
@@ -895,6 +897,7 @@ void x1_ACT_stepLogicFrame(void) {
     int index;
 
     sPoseSerial++;
+    sPoseCameraCuts = x1_frame_camera_cuts();
     for (index = 0; index < ACTOR_COUNT; index++) {
         if (sPoseRecords[index].posed && sActors[index].inUseId != 0 &&
             sPoseRecords[index].inUseId == sActors[index].inUseId) {
@@ -1128,14 +1131,18 @@ static void ACT_poseMotionSub(Actor *x1_actor, float reached) {
                 ? &hairRec->hair
                 : 0;
 
+        const int cut = record->cut || x1_frame_camera_cuts() != sPoseCameraCuts;
+
         joints = skeleton != 0 ? skeleton->channel_limit : 0;
-        x1_EXM_hairShow(showHair, record->cut ? 1.0f : reached);
-        if (!record->cut && reached < 1.0f && record->continuing && joints > 0 && joints <= ACT_POSE_KEEP_JOINTS) {
+        x1_EXM_hairShow(showHair, cut ? 1.0f : reached);
+        if (!cut && reached < 1.0f && record->continuing && joints > 0 && joints <= ACT_POSE_KEEP_JOINTS) {
             usedBetween = ACT_poseBetween(x1_actor, record, reached, joints);
         } else {
-            x1_FCV2_setBetween(reached < 1.0f);
+            const float poseReached = cut ? 1.0f : reached;
+
+            x1_FCV2_setBetween(poseReached < 1.0f);
             ACT_producePose(x1_actor, record->slotFlags, record->animFlags,
-                            ACT_poseMoment(record->frame, record->from, record->speed, reached, record->continuing,
+                            ACT_poseMoment(record->frame, record->from, record->speed, poseReached, record->continuing,
                                            record->reverseLimit, record->forwardLimit),
                             0, record, 0);
             x1_FCV2_setBetween(0);
@@ -1702,7 +1709,8 @@ static void ACT_updateMotionSub(Actor *x1_actor, int pause) {
                 record->cut = 1;
             }
         }
-        if (x1_ActStepPlaced(x1_actor->parent != 0 ? x1_actor->parent : x1_actor)) {
+        if (x1_frame_camera_cuts() != sPoseCameraCuts ||
+            x1_ActStepPlaced(x1_actor->parent != 0 ? x1_actor->parent : x1_actor)) {
             record->continuing = 0;
             record->cut = 1;
         }

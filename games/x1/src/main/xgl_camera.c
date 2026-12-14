@@ -511,9 +511,16 @@ static void xglCameraViewScreen(StudioCamera *studio, const Vector4 *offset) {
         depth[1] = half + half;
     }
     if (screen->resolution.z > screen->resolution.w) {
+        /* PORT: the clip volume reaches as far past the picture's edges as on the original's 512 pixels, by
+         * the same factor across and down: on a wider picture the drawing space's 4096 pixels would bring
+         * the edges of the volume nearer than the original's, and triangles that it drew (such as close
+         * glass panes or ground near the camera) would be left out. Matches Episode II and III. */
+        const float width =
+            screen->resolution.z > (float)ZR_GAME_WIDTH ? (float)ZR_GAME_WIDTH : screen->resolution.z;
+
         x1_xglVectorScale(
             &scaled, &screen->resolution,
-            zgs_console_div(CAMERA_GS_COORD_SIZE - __builtin_fabsf(2.0f * centerX), screen->resolution.z));
+            zgs_console_div(CAMERA_GS_COORD_SIZE - __builtin_fabsf(2.0f * centerX), width));
     } else {
         x1_xglVectorScale(
             &scaled, &screen->resolution,
