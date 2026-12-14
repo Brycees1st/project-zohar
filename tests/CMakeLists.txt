@@ -628,6 +628,12 @@ if(TARGET zohar_x1_main AND ZOHAR_GAME_LINK_TESTS)
     add_test(NAME test_x1_collision COMMAND test_x1_collision)
     set_tests_properties(test_x1_collision PROPERTIES SKIP_RETURN_CODE 77)
 
+    # The height range in which a breakable map part can be aimed at, before and after a load.
+    add_executable(test_x1_koware_aim test_x1_koware_aim.c)
+    target_link_libraries(test_x1_koware_aim PRIVATE zohar_x1_main zohar_x1_port zohar_x1_flags zohar_base)
+    target_include_directories(test_x1_koware_aim PRIVATE ${PROJECT_SOURCE_DIR}/games/x1/src/main)
+    add_test(NAME test_x1_koware_aim COMMAND test_x1_koware_aim)
+
     # The script natives of characters, units and cameras through peer handles.
     add_executable(test_x1_natives_actor test_x1_natives_actor.c)
     target_link_libraries(test_x1_natives_actor PRIVATE zohar_x1_main zohar_x1_port zohar_x1_flags zohar_base)
