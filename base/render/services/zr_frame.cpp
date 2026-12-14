@@ -2852,7 +2852,14 @@ void ZrContext::execute(ZrFrame *frame) {
             desc.color_format = zr_gpu_texture_format(pass_color) == ZR_GPU_FORMAT_RGBA16F ? 1 : 0;
             if (hdr_active && pass_color == target && cmd.layer < ZR_LAYER_INTERFACE)
                 params.hdr = 1;
-            if (pbr_active && pass_color == target && cmd.scene && cmd.layer < ZR_LAYER_INTERFACE)
+            const bool surface_blend =
+                !desc.blend_enable ||
+                (desc.blend_a == ZR_SEL_CS &&
+                 ((desc.blend_b == ZR_SEL_CD && desc.blend_d == ZR_SEL_CD) ||
+                  (desc.second && desc.blend_b == ZR_SEL_ZERO && desc.blend_c == ZR_SEL_ONE &&
+                   desc.blend_d == ZR_SEL_ZERO)));
+            if (pbr_active && pass_color == target && cmd.scene && cmd.layer < ZR_LAYER_INTERFACE &&
+                (surface_blend || !cmd.surface_outputs))
                 params.pbr = 1;
             if (!pass_depth) {
                 desc.has_depth = 0;

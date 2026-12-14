@@ -4088,7 +4088,7 @@ struct PreparedItem {
     /* The stage's input of the item before its picture's values and its runs. */
     StageInput in = {};
     bool skinned = false, mirror = false, blend_colors = false, blend_shape = false, six_split = false,
-         raw_point_normals = false, pixel_lit = false, samples_texture = false;
+         raw_point_normals = false, pixel_lit = false, samples_texture = false, any_surface_blend = false;
     int shape_lanes = 4;
     ColorProgram card_program = kProgramLight;
     /* The record's image and texture flag, from the first run. */
@@ -4281,6 +4281,12 @@ template <typename Sink> void prepare_inputs(const Scene &scene, const ZrDrawIte
             w.value(program);
         }
     }
+}
+
+/* Blends that draw a surface over the picture rather than adding to, subtracting from, or
+ * darkening it: opaque, normal alpha blend, and fixed alpha blend. */
+bool surface_blend(uint8_t blend) {
+    return blend == ZR_BLEND_NONE || blend == ZR_BLEND_NORMAL || blend == ZR_BLEND_FIXED;
 }
 
 /* What every state of the item's runs takes from the item and the view. */
@@ -4783,6 +4789,21 @@ void prepare_item(const Scene &scene, const ZrDrawItem &item, PreparedItem &p) {
     }
     /* The runs take their own values: the item's input keeps those of no run. */
     std::memcpy(in.multiply_color, item.multiply_color, sizeof(in.multiply_color));
+    /* Items whose active runs all add to, subtract from, or darken the picture (e.g. additive rain,
+     * fog, and glow models whose per-material blend lives in material_states) neither receive
+     * dynamic shadows nor need per-pixel lighting: let the vertex stage light them. */
+    bool any_surface = false;
+    for (const PreparedRun &run : p.runs) {
+        if (!run.none && run.n >= 3 && surface_blend(run.state.blend)) {
+            any_surface = true;
+            break;
+        }
+    }
+    p.any_surface_blend = any_surface;
+    if (!any_surface) {
+        p.pixel_lit = false;
+        in.pixel_light = false;
+    }
 }
 
 /* The check of the kept set-ups (ZOHAR_SCENE_PREPARE_CHECK=1): every item taken from the block's
@@ -4841,6 +4862,7 @@ void prepare_check(const Scene &scene, const ZrDrawItem &item, const PreparedIte
                 again.blend_colors == kept.blend_colors && again.blend_shape == kept.blend_shape &&
                 again.six_split == kept.six_split && again.raw_point_normals == kept.raw_point_normals &&
                 again.pixel_lit == kept.pixel_lit && again.samples_texture == kept.samples_texture &&
+                again.any_surface_blend == kept.any_surface_blend &&
                 again.shape_lanes == kept.shape_lanes && again.card_program == kept.card_program &&
                 again.record_image == kept.record_image && again.record_textured == kept.record_textured;
     for (size_t r = 0; same && r < again.runs.size(); r++)
@@ -5149,9 +5171,7 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
      * color is its vertices'. */
     uint32_t shade_record = 0;
     const bool receives = scene.shadow.active && item.role == ZR_ROLE_MAIN && !silhouette && !drop && !proreal &&
-                          !in.flat &&
-                          (item.state.blend == ZR_BLEND_NONE || item.state.blend == ZR_BLEND_NORMAL ||
-                           item.state.blend == ZR_BLEND_FIXED);
+                          !in.flat && p.any_surface_blend;
     /* A character's or an object's surface lit by a set of the scene, or by lights of its own in the
      * six-light program, loses only what the key light gave it (ZR_GPU_LIGHT_SHADOW_SHARE): the set's
      * key light, or for the six-light program the key light of the shadow pass's set, which is light
@@ -5165,6 +5185,7 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
     ZrGpuLighting shade = {};
     uint32_t shade_material = kNone;
     uint16_t packed_contact = 0;
+    uint32_t lighting_shadow_flags = 0;
     if (receives) {
         if (item.owner == 0 && item.transparency >= 0.99f && block.bounds_valid && scene.shadow.out &&
             !scene.shadow.out->draws.empty()) {
@@ -5191,7 +5212,8 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
         }
         const uint32_t key = share ? static_cast<uint32_t>(key_light) : 0u;
         if (pixel_lit) {
-            lighting.flags |= ZR_GPU_LIGHT_SHADOW | share_flags;
+            lighting_shadow_flags = ZR_GPU_LIGHT_SHADOW | share_flags;
+            lighting.flags |= lighting_shadow_flags;
             lighting.shadow_owner = owner;
             lighting.shadow_key = key;
         } else {
@@ -5279,14 +5301,20 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
     /* The frame's records of the item's runs, made again only when a run's material differs from
      * the run's before it: the run itself and its highlight strip. */
     uint32_t lit_material = kNone, lit_run = 0, lit_highlight = 0;
-    auto light_run = [&](const PreparedRun &q) {
+    bool lit_receives = false;
+    auto light_run = [&](const PreparedRun &q, bool run_receives) {
         const uint32_t material = q.material;
-        if (material == lit_material)
+        if (material == lit_material && run_receives == lit_receives)
             return;
         run_input(q);
         lit_material = material;
+        lit_receives = run_receives;
         if (six_split)
             lighting_six(in, lighting);
+        if (run_receives)
+            lighting.flags |= lighting_shadow_flags;
+        else
+            lighting.flags &= ~(ZR_GPU_LIGHT_SHADOW | ZR_GPU_LIGHT_SHADOW_SHARE);
         /* The routines of the six-light program by material: the highlight of the first strip, and
          * the highlight strip. */
         /* The field program's environment routine has no highlight in its first strip, and the
@@ -5561,19 +5589,22 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
                     /* The ranges of the alpha bytes of the strip and its second strip (prepare_item). */
                     const int range[4] = {pr.range[0], pr.range[1], pr.range[2], pr.range[3]};
                     int left_out[2] = {0, 0};
+                    const bool run_receives = receives && surface_blend(state.blend);
                     zr_frame_scene_state(f, &state);
                     zr_frame_scene_surface_outputs(f, surface_outputs);
                     zr_frame_scene_reflect(f, pr.reflect_share);
-                    zr_frame_scene_contact(f, packed_contact);
+                    zr_frame_scene_contact(f, run_receives ? packed_contact : 0);
                     const ZrGpuTextureLevels levels = levels_for_run(scene, item, item.texture_set, pr);
                     zr_frame_scene_texture_levels(f, &levels);
                     if (pixel_lit && !emboss) {
-                        light_run(pr);
+                        light_run(pr, run_receives);
                         zr_frame_scene_lighting_number(f, lit_run);
                     }
-                    shade_run(pr);
-                    if (shade_record)
-                        zr_frame_scene_lighting_number(f, shade_record);
+                    if (run_receives) {
+                        shade_run(pr);
+                        if (shade_record)
+                            zr_frame_scene_lighting_number(f, shade_record);
+                    }
                     /* The second strip as the second layer of the run's draw where it can be, else as a
                      * draw of its own after it. The highlight strip is lit per pixel with its run, the
                      * reflection strip keeps the coordinates of its vertices. */
@@ -5746,19 +5777,22 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
             stage_surface(in, count, scene.clip.data(), mirror, scene.surface.data());
             surface = scene.surface.data();
         }
+        const bool run_receives = receives && surface_blend(state.blend);
         zr_frame_scene_state(f, &state);
         zr_frame_scene_surface_outputs(f, surface_outputs);
         zr_frame_scene_reflect(f, pr.reflect_share);
-        zr_frame_scene_contact(f, packed_contact);
+        zr_frame_scene_contact(f, run_receives ? packed_contact : 0);
         const ZrGpuTextureLevels levels = levels_for_run(scene, item, item.texture_set, pr);
         zr_frame_scene_texture_levels(f, &levels);
         if (run_lit) {
-            light_run(pr);
+            light_run(pr, run_receives);
             zr_frame_scene_lighting_number(f, lit_run);
         }
-        shade_run(pr);
-        if (shade_record)
-            zr_frame_scene_lighting_number(f, shade_record);
+        if (run_receives) {
+            shade_run(pr);
+            if (shade_record)
+                zr_frame_scene_lighting_number(f, shade_record);
+        }
         /* The second strip goes over the first: the same vertices with the color of the
          * highlight, or with the reflection's coordinates and color. It is the second layer of the
          * run's draw where it can be, else a draw of its own after it. */
