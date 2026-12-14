@@ -195,6 +195,13 @@ int main(int argc, char **argv) {
         ZTEST_CHECK(shown.find("\\x3") != std::string::npos);
         ZTEST_CHECK(shown.find("\xE2\x80\xA6") != std::string::npos);
 
+        /* Program folder helper and canonical path comparison. */
+        const std::string prog_x3 = data_folder_program("x3");
+        ZTEST_CHECK(!prog_x3.empty());
+        ZTEST_CHECK(norm_sep(prog_x3).find("/data/x3") != std::string::npos);
+        ZTEST_CHECK(data_folder_same("D:\\Games\\x3\\", "D:/Games/x3"));
+        ZTEST_CHECK(!data_folder_same("/mnt/games/x1", "/mnt/games/x3"));
+
         zcfg_registry_destroy(r);
     }
     ZTEST_END();

@@ -43,7 +43,8 @@ enum SettingsLink {
     SETTINGS_LINK_EXPORT,   /* export the row's save */
     SETTINGS_LINK_EXPORT_ALL, /* export every save of the row's game into a card image */
     SETTINGS_LINK_LICENSES, /* open the row's folder of licenses */
-    SETTINGS_LINK_ACCOUNT   /* sign in to RetroAchievements, or out */
+    SETTINGS_LINK_ACCOUNT,  /* sign in to RetroAchievements, or out */
+    SETTINGS_LINK_PORTABLE  /* toggle portable.txt beside the executable */
 };
 
 /* A list of rows: a category, or a page that one of its rows opens and that Back leaves. */

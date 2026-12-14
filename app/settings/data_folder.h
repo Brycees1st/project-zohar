@@ -16,6 +16,22 @@ ZcfgOption *data_folder_option(const ZcfgRegistry *settings, const char *game_id
 /* The default data folder for a game: <user data>/<id>, without a trailing separator. */
 std::string data_folder_default(const char *game_id);
 
+/* The data folder beside the program executable: <executable>/data/<id>, without a trailing separator. */
+std::string data_folder_program(const char *game_id);
+
+/* Whether two folder paths refer to the same location (normalizing separators, and case on Windows). */
+bool data_folder_same(const std::string &a, const std::string &b);
+
+/* Whether the program's own folder can be written to (false for read-only installs like /usr/bin). */
+bool data_folder_program_writable();
+
+/* Whether portable.txt currently exists beside the program executable. */
+bool portable_mode_marker_exists();
+
+/* Creates or removes portable.txt beside the program executable (takes effect on next launch).
+ * Returns true on success. */
+bool portable_mode_set(bool enabled);
+
 /* The active data folder for a game: files.data.<id> when set, else the default folder. */
 std::string data_folder_resolve(const ZGameModule *game, const ZcfgRegistry *settings);
 

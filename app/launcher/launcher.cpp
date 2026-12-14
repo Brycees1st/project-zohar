@@ -86,7 +86,8 @@ struct Conversion {
 enum SetupView {
     SETUP_VIEW_STEP = 0, /* the step the game is at */
     SETUP_VIEW_DATA,     /* its data: their size, checking and deleting them */
-    SETUP_VIEW_DELETE    /* the question before they are deleted */
+    SETUP_VIEW_DELETE,   /* the question before they are deleted */
+    SETUP_VIEW_DEST      /* choosing where converted data are stored */
 };
 
 /* Moving saves in and out from the settings screen's page of the saves (save_files.h): what its dialog shows.
@@ -207,6 +208,7 @@ struct SetupScreen {
     bool converting = false;                      /* a conversion started here has not been reported */
     size_t converting_game = 0;
     SetupView view = SETUP_VIEW_STEP;
+    SetupView dest_return = SETUP_VIEW_STEP; /* view to return to after SETUP_VIEW_DEST */
     std::vector<uint64_t> bytes; /* the size of each game's converted data (game_files.h) */
     uint64_t bytes_free = 0;     /* on the drive of the dialog's game, 0 when not known */
     int64_t test_free = -1;      /* tests only, --launcher-open free=BYTES: the room a conversion finds */
@@ -1595,6 +1597,10 @@ enum SetupButton {
     SETUP_BUTTON_FILE = 1,
     SETUP_BUTTON_FOLDER,
     SETUP_BUTTON_DEST,
+    SETUP_BUTTON_DEST_PROGRAM,
+    SETUP_BUTTON_DEST_CUSTOM,
+    SETUP_BUTTON_DEST_DEFAULT,
+    SETUP_BUTTON_DEST_BACK,
     SETUP_BUTTON_CONVERT,
     SETUP_BUTTON_GRAPHICS,
     SETUP_BUTTON_PLAY,
@@ -2063,6 +2069,25 @@ HomeDialog setup_dialog(Launcher *l) {
             button(SETUP_BUTTON_DELETE_YES, "launcher.setup.delete_yes");
         return d;
     }
+    if (s.view == SETUP_VIEW_DEST) {
+        const std::string current = game_folder(l, game);
+        const std::string program_dir = data_folder_program(game->id);
+        const std::string default_dir = data_folder_default(game->id);
+        const bool writable = data_folder_program_writable();
+        d.title = ui_format("launcher.setup.dest_title", {game->label});
+        d.text = ui_text("launcher.setup.dest_text");
+        d.rows.push_back({ui_text("launcher.setup.save_to"), data_folder_display(current), false});
+        if (writable)
+            d.rows.push_back({ui_text("launcher.setup.dest_program_row"), data_folder_display(program_dir),
+                              data_folder_same(current, program_dir)});
+        if (writable && !data_folder_same(current, program_dir))
+            button(SETUP_BUTTON_DEST_PROGRAM, "launcher.setup.dest_program");
+        button(SETUP_BUTTON_DEST_CUSTOM, "launcher.setup.dest_custom");
+        if (!data_folder_same(current, default_dir))
+            button(SETUP_BUTTON_DEST_DEFAULT, "launcher.setup.dest_default");
+        button(SETUP_BUTTON_DEST_BACK, "launcher.setup.delete_no");
+        return d;
+    }
     if (s.view == SETUP_VIEW_DATA) {
         d.title = ui_format("launcher.setup.data", {game->label});
         d.text = ui_text("launcher.setup.data_text");
@@ -2212,9 +2237,25 @@ void setup_button(Launcher *l, int id) {
     case SETUP_BUTTON_FILE: setup_choose(l, false); break;
     case SETUP_BUTTON_FOLDER: setup_choose(l, true); break;
     case SETUP_BUTTON_DEST:
-        if (!l->conversion.running.load() && !l->play_requested && !setup_playing(l, s.game))
-            setup_choose_dest(l);
+        if (!l->conversion.running.load() && !l->play_requested && !setup_playing(l, s.game)) {
+            s.dest_return = s.view == SETUP_VIEW_DATA ? SETUP_VIEW_DATA : SETUP_VIEW_STEP;
+            s.message.clear();
+            s.view = SETUP_VIEW_DEST;
+        }
         break;
+    case SETUP_BUTTON_DEST_PROGRAM:
+        s.view = s.dest_return;
+        setup_take_dest(l, s.game, data_folder_program(app_games()[s.game]->id));
+        break;
+    case SETUP_BUTTON_DEST_CUSTOM:
+        s.view = s.dest_return;
+        setup_choose_dest(l);
+        break;
+    case SETUP_BUTTON_DEST_DEFAULT:
+        s.view = s.dest_return;
+        setup_take_dest(l, s.game, data_folder_default(app_games()[s.game]->id));
+        break;
+    case SETUP_BUTTON_DEST_BACK: s.view = s.dest_return; break;
     case SETUP_BUTTON_CONVERT:
         s.waiting_before = static_cast<int>(setup_waiting_discs(l, s.game).size());
         setup_convert(l, s.game);
@@ -2259,6 +2300,8 @@ void setup_button(Launcher *l, int id) {
         /* Back from the question goes to the data it was asked from. */
         if (id == HOME_DIALOG_BACK && s.view == SETUP_VIEW_DELETE)
             s.view = SETUP_VIEW_DATA;
+        else if (id == HOME_DIALOG_BACK && s.view == SETUP_VIEW_DEST)
+            s.view = s.dest_return;
         else
             s.open = false;
         break;
@@ -2294,6 +2337,13 @@ void follow_link(Launcher *l, int link, const SettingsRow &row) {
     case SETTINGS_LINK_EXPORT: saves_ask_export(l, game_by_id(row.game), row.slot); return;
     case SETTINGS_LINK_EXPORT_ALL: saves_export_all(l, game_by_id(row.game)); return;
     case SETTINGS_LINK_LICENSES: open_licenses(l, row.folder); return;
+    case SETTINGS_LINK_PORTABLE:
+        if (portable_mode_set(!portable_mode_marker_exists())) {
+            zlog_write(l->log, ZLOG_INFO, "portable mode marker %s (takes effect on next launch)",
+                       portable_mode_marker_exists() ? "created" : "removed");
+            home_reload_settings(l->home);
+        }
+        return;
     default: return;
     }
 }

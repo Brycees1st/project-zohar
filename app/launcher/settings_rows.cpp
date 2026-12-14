@@ -1,6 +1,7 @@
 #include "settings_rows.h"
 
 #include "achievement_lists.h"
+#include "data_folder.h"
 #include "display.h"
 #include "program_controls.h"
 #include "ui_strings.h"
@@ -1063,6 +1064,17 @@ std::vector<SettingsRow> settings_rows_list(SettingsRows *s, int category) {
     case ADVANCED:
         add_layout(s, &rows, kAdvanced);
         add_others(s, &rows, category);
+        if (!s->in_game) {
+            rows.push_back(named_row(SETTINGS_ROW_HEAD, "settings.section.storage"));
+            SettingsRow portable = named_row(SETTINGS_ROW_VALUE, "launcher.storage.portable", SETTINGS_LINK_PORTABLE);
+            if (!data_folder_program_writable()) {
+                portable.off = true;
+                portable.about = ui_text("launcher.storage.portable_readonly");
+            } else {
+                portable.about = ui_text("launcher.storage.portable_help");
+            }
+            rows.push_back(std::move(portable));
+        }
         for (const auto &game : s->games)
             add_game(s, &rows, game, true);
         rows.push_back(named_row(SETTINGS_ROW_HEAD, "launcher.about"));
@@ -1168,6 +1180,14 @@ std::string settings_row_value(SettingsRows *s, const SettingsRow &row) {
     }
     if (row.kind == SETTINGS_ROW_ITEM)
         return row.text;
+    if (row.link == SETTINGS_LINK_PORTABLE) {
+        const bool marker = portable_mode_marker_exists();
+        const bool pending_restart = marker != zp_is_portable();
+        return ui_text(marker ? (pending_restart ? "launcher.storage.portable_on_restart"
+                                                 : "launcher.storage.portable_on")
+                              : (pending_restart ? "launcher.storage.portable_off_restart"
+                                                 : "launcher.storage.portable_off"));
+    }
     if (row.setting != SETTINGS_CONTROL_NONE) {
         const Choices c = choices_of(s, row);
         for (const auto &choice : c.list)
@@ -1216,6 +1236,8 @@ bool settings_row_enabled(SettingsRows *s, const SettingsRow &row) {
 bool settings_row_can_step(SettingsRows *s, const SettingsRow &row, int direction) {
     if (row.kind != SETTINGS_ROW_VALUE || !settings_row_enabled(s, row))
         return false;
+    if (row.link == SETTINGS_LINK_PORTABLE)
+        return direction > 0 ? !portable_mode_marker_exists() : portable_mode_marker_exists();
     if (row.option)
         return option_can_step(s, row, direction);
     if (row.setting != SETTINGS_CONTROL_NONE || row.profile) {
@@ -1265,6 +1287,8 @@ int settings_row_step(SettingsRows *s, const SettingsRow &row, int direction) {
     }
     if (row.kind != SETTINGS_ROW_VALUE || !settings_row_enabled(s, row))
         return SETTINGS_LINK_NONE;
+    if (row.link == SETTINGS_LINK_PORTABLE)
+        return settings_row_can_step(s, row, direction) ? SETTINGS_LINK_PORTABLE : SETTINGS_LINK_NONE;
     const int size = std::max(1, std::abs(direction));
     direction = direction < 0 ? -1 : 1;
     if (row.option)

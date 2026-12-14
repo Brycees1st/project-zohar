@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <filesystem>
 #include <system_error>
 
@@ -145,6 +146,82 @@ std::string data_folder_default(const char *game_id) {
     if (zp_path(ZP_PATH_USER_DATA, folder, sizeof(folder)) != Z_OK)
         return game_id ? std::string(game_id) : std::string();
     return clean_folder(std::string(folder) + (game_id ? game_id : ""));
+}
+
+static std::string executable_folder() {
+    char folder[1024];
+    if (zp_path(ZP_PATH_EXECUTABLE, folder, sizeof(folder)) != Z_OK)
+        return std::string();
+    return clean_folder(folder);
+}
+
+static std::filesystem::path u8_path(const std::string &text) {
+    return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
+
+std::string data_folder_program(const char *game_id) {
+    const std::string base = executable_folder();
+    if (base.empty())
+        return data_folder_default(game_id);
+    const std::string data_dir = join_child(base, "data");
+    return (game_id && game_id[0]) ? join_child(data_dir, game_id) : data_dir;
+}
+
+bool data_folder_same(const std::string &a, const std::string &b) {
+    return compare_key(a) == compare_key(b);
+}
+
+bool data_folder_program_writable() {
+    const std::string base = executable_folder();
+    if (base.empty())
+        return false;
+    const std::filesystem::path probe = u8_path(join_child(base, ".zohar_write_probe.tmp"));
+    std::error_code ec;
+    if (std::filesystem::exists(probe, ec))
+        return true;
+    std::FILE *f = nullptr;
+#ifdef _WIN32
+    f = _wfopen(probe.c_str(), L"wb");
+#else
+    f = std::fopen(probe.c_str(), "wb");
+#endif
+    if (!f)
+        return false;
+    std::fclose(f);
+    std::filesystem::remove(probe, ec);
+    return true;
+}
+
+bool portable_mode_marker_exists() {
+    const std::string base = executable_folder();
+    if (base.empty())
+        return false;
+    std::error_code ec;
+    return std::filesystem::exists(u8_path(join_child(base, "portable.txt")), ec);
+}
+
+bool portable_mode_set(bool enabled) {
+    const std::string base = executable_folder();
+    if (base.empty())
+        return false;
+    const std::filesystem::path marker = u8_path(join_child(base, "portable.txt"));
+    std::error_code ec;
+    if (!enabled) {
+        std::filesystem::remove(marker, ec);
+        return !std::filesystem::exists(marker, ec);
+    }
+    if (std::filesystem::exists(marker, ec))
+        return true;
+    std::FILE *f = nullptr;
+#ifdef _WIN32
+    f = _wfopen(marker.c_str(), L"wb");
+#else
+    f = std::fopen(marker.c_str(), "wb");
+#endif
+    if (!f)
+        return false;
+    std::fclose(f);
+    return true;
 }
 
 std::string data_folder_resolve(const ZGameModule *game, const ZcfgRegistry *settings) {
