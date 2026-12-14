@@ -466,6 +466,10 @@ typedef struct ZGameRunArgs {
     /* Reports a detailed quick-heal outcome (including item and skill names) for the top-right
      * notice when field.quick_heal_notice is on. May be null (falls back to quick_heal_notice). */
     void (*quick_heal_notice_detail)(void *user, const ZGameQuickHealPreview *preview);
+    /* Whether pressing Confirm while dialogue text is revealing immediately finishes the current
+     * page (the setting field.fast_text). Called with service_user, from the game's threads. Null
+     * defaults to false. */
+    bool (*fast_text_on)(void *user);
 } ZGameRunArgs;
 
 /* The picture additions of ZGameModule.picture_additions. */

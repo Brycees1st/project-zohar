@@ -13,4 +13,5 @@ void field_register_options(ZcfgRegistry *r, FieldOptions *out) {
     out->quick_heal_priority = zcfg_register_enum(r, "field.quick_heal_priority", 0, kQuickHealPriority, 2, &now);
     out->quick_heal_confirm = zcfg_register_bool(r, "field.quick_heal_confirm", true, &now);
     out->quick_heal_notice = zcfg_register_bool(r, "field.quick_heal_notice", true, &now);
+    out->fast_text = zcfg_register_bool(r, "field.fast_text", false, &now);
 }

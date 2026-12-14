@@ -103,8 +103,9 @@ const char *const kSpeed[] = {"#settings.section.speed",
                               "speed.fast_forward.indicator",
                               "speed.battle",
                               nullptr};
-const char *const kField[] = {"#settings.section.field", "field.quick_heal", "field.quick_heal_priority",
-                              "field.quick_heal_confirm", "field.quick_heal_notice", nullptr};
+const char *const kField[] = {"#settings.section.field", "field.fast_text",          "field.quick_heal",
+                              "field.quick_heal_priority", "field.quick_heal_confirm", "field.quick_heal_notice",
+                              nullptr};
 const char *const kSaves[] = {"saves.autosave", "saves.autosave_minutes", "saves.autosave_notice",
                               "saves.save_anywhere", nullptr};
 const char *const kAdvanced[] = {"#settings.group.graphics", "video.backend", "video.vertex_stage",

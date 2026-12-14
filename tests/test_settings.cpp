@@ -150,15 +150,17 @@ int main(int argc, char **argv) {
     ZTEST_CHECK(zsettings_listed(autosave_options.minutes));
     ZTEST_CHECK(zsettings_enabled(r, autosave_options.minutes));
     ZTEST_CHECK(!zcfg_get_bool(field_options.quick_heal)); /* off by default, as the original */
+    ZTEST_CHECK(!zcfg_get_bool(field_options.fast_text));  /* off by default, as the original */
     ZTEST_CHECK(zcfg_get_bool(field_options.quick_heal_notice));
     ZTEST_CHECK(zcfg_get_bool(field_options.quick_heal_confirm));
     ZTEST_CHECK_STR(zcfg_enum_name(field_options.quick_heal_priority, zcfg_get_int(field_options.quick_heal_priority)),
                     "items");
-    for (ZcfgOption *o : {field_options.quick_heal, field_options.quick_heal_priority, field_options.quick_heal_notice,
-                          field_options.quick_heal_confirm}) {
+    for (ZcfgOption *o : {field_options.fast_text, field_options.quick_heal, field_options.quick_heal_priority,
+                          field_options.quick_heal_notice, field_options.quick_heal_confirm}) {
         ZTEST_CHECK(zsettings_listed(o));
         ZTEST_CHECK_STR(place(o).c_str(), "game/field");
     }
+    ZTEST_CHECK(!zsettings_dependent(field_options.fast_text) && zsettings_enabled(r, field_options.fast_text));
     for (ZcfgOption *o :
          {field_options.quick_heal_priority, field_options.quick_heal_notice, field_options.quick_heal_confirm}) {
         ZTEST_CHECK(zsettings_dependent(o) && !zsettings_enabled(r, o));
@@ -198,6 +200,7 @@ int main(int argc, char **argv) {
         ZTEST_CHECK(gameplay_tab > ZSETTINGS_PAGE_TAB_GAME);
         zcfg_set_bool(field_options.quick_heal, true);
         int n = zsettings_page_rows(r, gameplay_tab, rows, 64);
+        ZTEST_CHECK(has_row(rows, n, field_options.fast_text));
         ZTEST_CHECK(has_row(rows, n, field_options.quick_heal));
         ZTEST_CHECK(has_row(rows, n, field_options.quick_heal_priority));
         ZTEST_CHECK(has_row(rows, n, field_options.quick_heal_notice));
@@ -205,6 +208,7 @@ int main(int argc, char **argv) {
         ZTEST_CHECK(!has_row(rows, n, game_bool));
         zcfg_reset(field_options.quick_heal);
         n = zsettings_page_rows(r, gameplay_tab, rows, 64);
+        ZTEST_CHECK(has_row(rows, n, field_options.fast_text));
         ZTEST_CHECK(has_row(rows, n, field_options.quick_heal));
         ZTEST_CHECK(!has_row(rows, n, field_options.quick_heal_priority));
         ZTEST_CHECK(!has_row(rows, n, field_options.quick_heal_notice));

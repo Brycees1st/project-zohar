@@ -610,6 +610,8 @@
 "autosave.action.unavailable" = "Este juego no tiene autoguardado."
 
 # Comodidades opcionales en el campo (app/field_options.cpp, zgs_quick_heal.c).
+"settings.field.fast_text.label" = "Completar texto al pulsar"
+"settings.field.fast_text" = "Al pulsar Confirmar mientras se escribe un diálogo o tutorial, muestra al instante el resto de la página actual en vez de esperar, sin pasar a la siguiente página con la misma pulsación."
 "settings.field.quick_heal.label" = "Curación rápida en el campo"
 "settings.field.quick_heal" = "Al pulsar R3 (F en el teclado por defecto, reasignable en Controles) mientras controlas al grupo en el campo, cura la vida de todos los personajes del grupo al máximo.\nUsa objetos medicinales disponibles en el campo y habilidades de curación del equipo según la prioridad elegida debajo."
 "settings.field.quick_heal_priority.label" = "Prioridad de curación rápida"

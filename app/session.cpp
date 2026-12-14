@@ -925,11 +925,12 @@ bool save_anywhere_on(void *user) {
     return g_save_anywhere && zcfg_get_bool(g_save_anywhere);
 }
 
-/* ZGameRunArgs.quick_heal_on, quick_heal_priority, quick_heal_confirm_on. */
+/* ZGameRunArgs.quick_heal_on, quick_heal_priority, quick_heal_confirm_on, fast_text_on. */
 ZcfgOption *g_quick_heal = nullptr;
 ZcfgOption *g_quick_heal_priority = nullptr;
 ZcfgOption *g_quick_heal_notice = nullptr;
 ZcfgOption *g_quick_heal_confirm = nullptr;
+ZcfgOption *g_fast_text = nullptr;
 bool quick_heal_on(void *user) {
     (void)user;
     return g_quick_heal && zcfg_get_bool(g_quick_heal);
@@ -943,6 +944,10 @@ int quick_heal_priority(void *user) {
 bool quick_heal_confirm_on(void *user) {
     (void)user;
     return g_quick_heal_confirm && zcfg_get_bool(g_quick_heal_confirm);
+}
+bool fast_text_on(void *user) {
+    (void)user;
+    return g_fast_text && zcfg_get_bool(g_fast_text);
 }
 
 /* ZGameRunArgs.quick_heal_notice: formats the outcome in the interface language and queues it for
@@ -1845,11 +1850,13 @@ int app_run_session(const AppArgs &args) {
     g_quick_heal_priority = field_options.quick_heal_priority;
     g_quick_heal_notice = field_options.quick_heal_notice;
     g_quick_heal_confirm = field_options.quick_heal_confirm;
+    g_fast_text = field_options.fast_text;
     run.quick_heal_on = quick_heal_on;
     run.quick_heal_priority = quick_heal_priority;
     run.quick_heal_notice = quick_heal_notice;
     run.quick_heal_confirm_on = quick_heal_confirm_on;
     run.quick_heal_notice_detail = quick_heal_notice_detail;
+    run.fast_text_on = fast_text_on;
     run.program = data_identity.program[0] ? data_identity.program : nullptr;
     /* The game's own arguments, after its id in the place of a program name. */
     std::vector<const char *> game_argv;
@@ -1875,6 +1882,7 @@ int app_run_session(const AppArgs &args) {
     g_quick_heal_priority = nullptr;
     g_quick_heal_notice = nullptr;
     g_quick_heal_confirm = nullptr;
+    g_fast_text = nullptr;
     heap_trim_stop(heap_trim);
     zdbg_freecam_set_save(nullptr, nullptr);
     detectors_end();

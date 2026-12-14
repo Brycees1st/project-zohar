@@ -5008,6 +5008,19 @@ int x2_msgRangeIsRevealed(const MsgRange *range) {
     return 1;
 }
 
+/* PORT: finishes revealing a MsgRange immediately and clears any stale high-FPS interpolation record. */
+void x2_msgRangeRevealAll(MsgRange *range) {
+    int i;
+
+    range->drawn = range->glyph_count;
+    range->reveal_pos = range->glyph_count;
+    for (i = 0; i < MSG_RANGE_SHOWN_COUNT; i++) {
+        if (msgRangeShown[i].range == range) {
+            memset(&msgRangeShown[i], 0, sizeof(msgRangeShown[i]));
+        }
+    }
+}
+
 /* Draws the whole message at (x, y) between the style reset strings. */
 void x2_msgRangeDraw(MsgRange *range, int x, int y) {
     if (range->text != 0) {

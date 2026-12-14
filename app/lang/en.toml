@@ -612,6 +612,8 @@
 "autosave.action.unavailable" = "This game has no autosave."
 
 # Optional field conveniences (app/field_options.cpp, zgs_quick_heal.c).
+"settings.field.fast_text.label" = "Finish text on press"
+"settings.field.fast_text" = "Pressing Confirm while dialogue or tutorial text is typing immediately reveals the rest of the current page instead of waiting, without advancing to the next page on the same press."
 "settings.field.quick_heal.label" = "Quick heal in the field"
 "settings.field.quick_heal" = "Pressing R3 (F on keyboard by default, remappable in Controls) while in control in the field heals every party member to maximum HP.\nUses field-usable medicinal items and party healing skills according to the priority chosen below."
 "settings.field.quick_heal_priority.label" = "Quick heal priority"

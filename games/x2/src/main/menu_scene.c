@@ -63,6 +63,11 @@ static Matrix4 menuModelDrawMatrix;
 static Vector4 menuModelDrawVector;
 static Matrix4 menuModelRotatedMatrix[1];
 static Vector4 menuModelRotatedVector[1];
+
+static int x2_menuFastTextOn(void) {
+    const ZGameRunArgs *session = x2_frame_session();
+    return session != 0 && session->fast_text_on != 0 && session->fast_text_on(session->service_user);
+}
 static ListCursor mainCommandCursors[2];
 
 struct ControlSlot;
@@ -2977,6 +2982,8 @@ void x2_menuTutorialStep(void) {
                 } else {
                     x2_menuTutorialHintFlags |= 2;
                 }
+            } else if (x2_menuFastTextOn() && x2_padCirclePressedAlone()) {
+                x2_msgRangeRevealAll(menuMessageRangeState);
             }
             break;
         case 'P':
@@ -2989,6 +2996,8 @@ void x2_menuTutorialStep(void) {
                 } else {
                     x2_menuTutorialHintFlags |= 4;
                 }
+            } else if (x2_menuFastTextOn() && x2_padCirclePressedAlone()) {
+                x2_msgRangeRevealAll(menuMessageRangeState);
             }
             break;
         case 't':
@@ -3141,6 +3150,8 @@ void x2_menuTutorialStep(void) {
                     }
                     x2_menuTutorialStage = 0;
                 }
+            } else if (x2_menuFastTextOn() && x2_padCirclePressedAlone()) {
+                x2_msgRangeRevealAll(menuMessageRangeState);
             }
             break;
         case 'g':

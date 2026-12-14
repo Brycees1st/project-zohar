@@ -9,6 +9,7 @@ struct FieldOptions {
     ZcfgOption *quick_heal_priority = nullptr; /* field.quick_heal_priority: items or skills first */
     ZcfgOption *quick_heal_confirm = nullptr;  /* field.quick_heal_confirm: show confirmation dialog before healing */
     ZcfgOption *quick_heal_notice = nullptr;   /* field.quick_heal_notice: show the overlay notice after quick heal */
+    ZcfgOption *fast_text = nullptr;           /* field.fast_text: press Confirm to finish revealing current text page */
 };
 
 void field_register_options(ZcfgRegistry *r, FieldOptions *out);
