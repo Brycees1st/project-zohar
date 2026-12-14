@@ -1202,6 +1202,8 @@ void copy_text(char *out, size_t size, const std::string &text) {
 void job_options(ZGameConvertJob *job, ConvertOptions &options, const char *stage) {
     options.output_dir = job->folder;
     options.skip_checks = job->skip_checks;
+    if (job->compression_level > 0)
+        options.compression_level = job->compression_level;
     if (job->stop_requested)
         options.stop_requested = [job]() { return job->stop_requested(job->user); };
     if (job->progress) {
