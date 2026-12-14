@@ -3389,6 +3389,7 @@
 "settings.achievements.sound.label" = "Sonido de logro"
 "launcher.achievements.account" = "Cuenta de RetroAchievements"
 "launcher.achievements.signed_out" = "Sin iniciar sesión"
+"launcher.achievements.account_in_game" = "Inicia o cierra sesión desde el lanzador, no durante una partida."
 "launcher.achievements.casual" = "Solo modo casual. El modo hardcore no está disponible en ports de PC."
 "launcher.achievements.sign_in" = "Iniciar sesión"
 "launcher.achievements.user" = "Nombre de usuario de RetroAchievements"

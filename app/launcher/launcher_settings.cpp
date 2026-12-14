@@ -947,8 +947,17 @@ void launcher_settings_move(LauncherSettings *s, HomeMove move, int size) {
         int count = 0;
         while (settings_rows_category(count))
             count++;
-        if (count > 0)
-            launcher_settings_show(s, (s->page.category + (move == MOVE_PREV ? count - 1 : 1)) % count);
+        /* The Settings tabs and the Achievements tabs wrap on their own, past the ones not there. */
+        const int split = settings_rows_achievements();
+        const bool achievements = s->page.category >= split;
+        const int first = achievements ? split : 0, size = achievements ? count - split : split;
+        for (int step = 1; step < size; step++) {
+            const int offset = (s->page.category - first + (move == MOVE_PREV ? size - step : step)) % size;
+            if (settings_rows_category_present(s->rows, first + offset)) {
+                launcher_settings_show(s, first + offset);
+                break;
+            }
+        }
         break;
     }
     default: break;
@@ -1122,7 +1131,8 @@ void launcher_settings_update(LauncherSettings *s, uint64_t now_ns) {
 }
 
 bool launcher_settings_moving(const LauncherSettings *s) {
-    return s->lists_wanted || s->rows.lists_fetching || s->stale || s->pressed >= 0 || s->listening >= 0 || launcher_list_scrolled(s->list);
+    return s->lists_wanted || s->rows.lists_fetching || s->stale || s->pressed >= 0 || s->listening >= 0 || launcher_list_scrolled(s->list) ||
+           s->ask == ASK_ACCOUNT_WAIT || s->account_checking; /* the answer arrives in a later frame */
 }
 
 bool launcher_settings_capturing(const LauncherSettings *s) {

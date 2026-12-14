@@ -3391,6 +3391,7 @@
 "settings.achievements.sound.label" = "Unlock sound"
 "launcher.achievements.account" = "RetroAchievements account"
 "launcher.achievements.signed_out" = "Not signed in"
+"launcher.achievements.account_in_game" = "Sign in or out from the launcher, not during a game."
 "launcher.achievements.casual" = "Casual mode only. Hardcore is not available for PC ports."
 "launcher.achievements.sign_in" = "Sign in"
 "launcher.achievements.user" = "RetroAchievements user name"
