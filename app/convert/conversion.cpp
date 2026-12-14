@@ -175,7 +175,12 @@ int verify_pack(const std::string &pack_path, const ConvertControl &control, std
             zpk_read(pack, static_cast<uint64_t>(index), 0, text.data(), text.size());
             size_t at = text.find("entry_count = ");
             uint64_t expected = at == std::string::npos ? 0 : std::strtoull(text.c_str() + at + 14, nullptr, 10);
-            if (expected + 1 != count) {
+            /* Earlier Episode III disc render packs wrote .twins1/.twins2 without counting it in
+             * entry_count; accept both the fixed count and those existing packs. */
+            const bool has_twins_mark =
+                zpk_kind(pack) == ZPK_KIND_RENDER &&
+                (zpk_find(pack, ".twins1", 1) >= 0 || zpk_find(pack, ".twins2", 2) >= 0);
+            if (expected + 1 != count && !(has_twins_mark && expected + 2 == count)) {
                 error = "the manifest lists " + std::to_string(expected) + " files, the pack holds " +
                         std::to_string(count - 1);
                 result = Z_ERROR_CORRUPT;
