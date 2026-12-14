@@ -1,5 +1,6 @@
 #include "launcher_home.h"
 
+#include "achievement_account.h"
 #include "launcher_list.h"
 #include "launcher_mods.h"
 #include "launcher_settings.h"
@@ -410,6 +411,14 @@ Rml::ElementFormControlInput *dialog_field(const LauncherHome *h) {
 
 bool field_focused(const LauncherHome *h) {
     return dialog_field(h) && h->context->GetFocusElement() == dialog_field(h);
+}
+
+/* A password shown in the clear is not left in the lines to type in, nor in the kept dialog. */
+void forget_typed(LauncherHome *h) {
+    for (const char *id : {"dialog-field", "dialog-secret"})
+        if (auto *field = rmlui_dynamic_cast<Rml::ElementFormControlInput *>(h->document->GetElementById(id)))
+            field->SetValue("");
+    wipe_secret(h->dialog.field);
 }
 
 Rml::Element *dialog_buttons(LauncherHome *h) {
@@ -1363,6 +1372,7 @@ void home_set_dialog(LauncherHome *h, const HomeDialog *dialog) {
         if (!h->dialog_open)
             return;
         h->dialog_open = false;
+        forget_typed(h);
         h->dialog = HomeDialog();
         h->dialog_choice = HOME_DIALOG_NONE;
         h->dialog_focused = 0;
@@ -1446,6 +1456,10 @@ void home_set_dialog(LauncherHome *h, const HomeDialog *dialog) {
         if (next)
             next->Focus();
     }
+    if (!dialog->has_field)
+        forget_typed(h);
+    else
+        wipe_secret(h->dialog.field);
     h->dialog = *dialog;
     if (field_shown) {
         d->UpdateDocument();

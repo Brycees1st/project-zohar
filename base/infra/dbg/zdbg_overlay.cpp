@@ -587,6 +587,10 @@ void clear_hidden_input(ZdbgOverlay *o) {
     SDL_CaptureMouse(false);
 }
 
+template <typename Popup> bool same_popup(const Popup &a, const Popup &b) {
+    return a.title == b.title && a.text == b.text && a.alpha == b.alpha && a.icon == b.icon;
+}
+
 } // namespace
 
 void zdbg_overlay_set_visible(ZdbgOverlay *o, bool visible) {
@@ -652,26 +656,44 @@ void zdbg_overlay_set_notices(ZdbgOverlay *o, const char *const *texts, int coun
 }
 
 void zdbg_overlay_set_popups(ZdbgOverlay *o, const ZdbgPopup *popups, int count, int place) {
-    o->popups.clear();
-    o->popup_place = std::clamp(place, 0, ZDBG_PLACES - 1);
-    o->passive_cached = false; /* a fading popup changes every frame */
+    decltype(o->popups) next;
     for (int i = 0; i < count; i++)
-        o->popups.push_back({popups[i].title ? popups[i].title : "", popups[i].text ? popups[i].text : "",
-                             popups[i].alpha, popups[i].icon ? popups[i].icon : ""});
+        next.push_back({popups[i].title ? popups[i].title : "", popups[i].text ? popups[i].text : "",
+                        popups[i].alpha, popups[i].icon ? popups[i].icon : ""});
+    place = std::clamp(place, 0, ZDBG_PLACES - 1);
+    bool same = place == o->popup_place && next.size() == o->popups.size();
+    for (size_t i = 0; same && i < next.size(); i++)
+        same = same_popup(next[i], o->popups[i]);
+    if (same)
+        return;
+    o->popups = std::move(next);
+    o->popup_place = place;
+    o->passive_cached = false;
 }
 
 void zdbg_overlay_set_indicators(ZdbgOverlay *o, const char *const *icons, int count, const ZdbgPopup *progress,
                                  const char *progress_icon, int indicator_place, int progress_place) {
-    o->challenge_icons.clear();
+    decltype(o->challenge_icons) next;
     for (int i = 0; icons && i < count; i++)
         if (icons[i])
-            o->challenge_icons.emplace_back(icons[i]);
-    o->indicator_place = std::clamp(indicator_place, 0, ZDBG_PLACES - 1);
-    o->progress_place = std::clamp(progress_place, 0, ZDBG_PLACES - 1);
+            next.emplace_back(icons[i]);
+    indicator_place = std::clamp(indicator_place, 0, ZDBG_PLACES - 1);
+    progress_place = std::clamp(progress_place, 0, ZDBG_PLACES - 1);
+    decltype(o->progress) card{};
+    if (progress)
+        card = {progress->title ? progress->title : "", progress->text ? progress->text : "", progress->alpha, ""};
+    const std::string icon = progress_icon ? progress_icon : "";
+    if (next == o->challenge_icons && indicator_place == o->indicator_place && progress_place == o->progress_place &&
+        (progress != nullptr) == o->progress_shown &&
+        (!progress || (same_popup(card, o->progress) && icon == o->progress_icon)))
+        return;
+    o->challenge_icons = std::move(next);
+    o->indicator_place = indicator_place;
+    o->progress_place = progress_place;
     o->progress_shown = progress != nullptr;
     if (progress)
-        o->progress = {progress->title ? progress->title : "", progress->text ? progress->text : "", progress->alpha, ""};
-    o->progress_icon = progress_icon ? progress_icon : "";
+        o->progress = std::move(card);
+    o->progress_icon = icon;
     o->passive_cached = false;
 }
 
@@ -717,8 +739,21 @@ void overlay_window_sizes(const ZdbgOverlay *o, int *win_w, int *win_h, int *px_
     SDL_GetWindowSizeInPixels(sdl_win, px_w, px_h);
 }
 
+/* Whether what achievements show still changes: a popup or a progress card fades, and a challenge's
+ * picture may not have loaded yet. Loaded challenge icons alone stand still. */
+bool popups_moving(const ZdbgOverlay *o) {
+    if (!popups_wanted(o))
+        return false;
+    if (!o->popups.empty() || o->progress_shown)
+        return true;
+    for (const std::string &path : o->challenge_icons)
+        if (o->icons.find(path) == o->icons.end())
+            return true;
+    return false;
+}
+
 bool overlay_is_passive(const ZdbgOverlay *o) {
-    return !o->visible && !o->page_open && !o->single && !o->font_pending && !marks_wanted(o) && !popups_wanted(o) &&
+    return !o->visible && !o->page_open && !o->single && !o->font_pending && !marks_wanted(o) && !popups_moving(o) &&
            !zdbg_world_any_on();
 }
 
