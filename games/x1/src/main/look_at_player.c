@@ -258,11 +258,17 @@ static float sPlayerHeadingLeft;
  * the steps on the pieces only met what the logic frame changes once: a lift writes its floor into
  * the floor height table once per logic frame (tya_elevator_task.c), and the player's steps on the
  * pieces jumped up to that floor on one piece of each logic frame while the lift was shown
- * gliding, and fell onto it in bursts on the way down. The choice is made once per logic frame, at
- * the player's move. The developer's switch X1_STEP_PLAYER_WHOLE takes whole steps always.
+ * gliding, and fell onto it in bursts on the way down. When the player already overlaps a map unit
+ * or actor (such as an entrance that places her slightly inside a closed door's collision box,
+ * e.g. cf0220 / Segment Address 10 and cf2150 / Segment Address 3), a full logic-frame step is
+ * needed to clear the overlap as on the original console; shorter piece steps remain inside the
+ * collision box and are rejected back to the starting position on every piece. The choice is made
+ * once per logic frame, at the player's move. The developer's switch X1_STEP_PLAYER_WHOLE takes
+ * whole steps always.
  */
-static int PlayerWholeStep(void) {
-    return x1_step_player_whole() || (x1_GameLoopState.flags & GAME_LOOP_FLAG_INPUT_DISABLED) != 0;
+static int PlayerWholeStep(Actor *player) {
+    return x1_step_player_whole() || (x1_GameLoopState.flags & GAME_LOOP_FLAG_INPUT_DISABLED) != 0 ||
+           x1_HitCheckMapUnit(player) != -1 || HitCheckActor(player) != -1;
 }
 
 /* What the stick asks of the player in a frame: the logic frame's choice of motion reads it. */
@@ -284,11 +290,23 @@ static void PlayerSteer(Actor *player, signed char stick_x, signed char stick_y,
     float length;
     float angle;
 
-    if (buttons & (PAD_LEFT | PAD_RIGHT)) {
-        stick_x = (buttons & PAD_LEFT) ? -STICK_DIGITAL_MAGNITUDE : STICK_DIGITAL_MAGNITUDE;
-    }
-    if (buttons & (PAD_UP | PAD_DOWN)) {
-        stick_y = (buttons & PAD_UP) ? -STICK_DIGITAL_MAGNITUDE : STICK_DIGITAL_MAGNITUDE;
+    if (buttons & (PAD_LEFT | PAD_RIGHT | PAD_UP | PAD_DOWN)) {
+        stick_x = (buttons & PAD_LEFT) ? -STICK_DIGITAL_MAGNITUDE
+                  : (buttons & PAD_RIGHT) ? STICK_DIGITAL_MAGNITUDE
+                  : 0;
+        stick_y = (buttons & PAD_UP) ? -STICK_DIGITAL_MAGNITUDE
+                  : (buttons & PAD_DOWN) ? STICK_DIGITAL_MAGNITUDE
+                  : 0;
+    } else {
+        float raw_x = x1_I2F(stick_x);
+        float raw_y = x1_I2F(stick_y);
+
+        /* Radial deadzone matching WALK_THRESHOLD_F: removes per-axis cardinal snapping
+         * while preventing sub-threshold stick drift (including in camera_mode == 2). */
+        if (raw_x * raw_x + raw_y * raw_y < WALK_THRESHOLD_F * WALK_THRESHOLD_F) {
+            stick_x = 0;
+            stick_y = 0;
+        }
     }
     if (x1_GameLoopState.flags & GAME_LOOP_FLAG_REUSE_STICK) {
         stick_x = player->stick_x;
@@ -302,7 +320,7 @@ static void PlayerSteer(Actor *player, signed char stick_x, signed char stick_y,
         float y = x1_I2F(stick_y);
 
         length = __builtin_sqrtf(x * x + y * y);
-        angle = floorf((atan2f(x, y) + 0.19634955f) / 0.3926991f) * 0.3926991f + x1_CfCameraDefine[0].angles.values[1];
+        angle = atan2f(x, y) + x1_CfCameraDefine[0].angles.values[1];
     } else {
         length = -x1_I2F(stick_y);
         angle = player->rotation.y - x1_I2F(stick_x) * 0.001f;
@@ -506,7 +524,7 @@ void x1_GameCfPlayerMove(void) {
     }
     /* On the ground the player's own steps move it on every piece: nothing is left to show
      * along a recorded step. A whole step is shown along the record (PlayerWholeStep). */
-    whole = PlayerWholeStep();
+    whole = PlayerWholeStep(player);
     if (!whole) {
         x1_ActStepCancel(player);
     }
@@ -523,7 +541,7 @@ void x1_GameCfPlayerMove(void) {
     if (!(x1_GameLoopState.flags & GAME_LOOP_FLAG_INPUT_DISABLED) && x1_SCRIPT_getCfTime() >= 3) {
         XglPadRecord *pad = &x1_PadData[0];
 
-        PlayerSteer(player, pad->axis[PLAYER_STICK_X], pad->axis[PLAYER_STICK_Y], pad->buttons, &drive);
+        PlayerSteer(player, pad->position[PLAYER_STICK_X], pad->position[PLAYER_STICK_Y], pad->buttons, &drive);
         speed = drive.speed;
         stick_speed = drive.stick_speed;
         run_scale = drive.run_scale;
@@ -714,6 +732,9 @@ void x1_GameCfPlayerPiece(void) {
     sPlayerFallLeft = player->velocity.y;
     sPlayerTurnLeft = player->rotation.y;
     sPlayerHeadingLeft = player->target_angle;
+    if (player->look_at_target != -1) {
+        x1_Actor_LookAt(player);
+    }
     x1_GameIdLightSet(player, 0);
     x1_Set_Shadow(player);
 }

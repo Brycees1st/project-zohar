@@ -149,3 +149,13 @@ fn fs_shadow_alpha_16(in: VertexOut) -> @location(0) u32 {
     touch(in.position, 4u);
     return in.owner;
 }
+
+// Depth-only alpha-tested fragment stage for the farthest-caster (GREATER) pass.
+@fragment
+fn fs_shadow_max_alpha(in: VertexOut) {
+    let alpha = floor(textureSample(tex, samp, in.uv).a * 255.0 + 0.5);
+    let record = records[in.record];
+    if (!shadow_alpha_passes(record.alpha_test, alpha, f32(record.alpha_ref))) {
+        discard;
+    }
+}

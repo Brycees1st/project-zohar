@@ -1874,7 +1874,7 @@ void x3_sefInitLine(SefLineData *line, s32 startTime, s32 startFrame, SefLineScr
     heightValue = lineScript->floorHeight;
     collisionValue = lineScript->bouncePercent;
     dropFlag = lineScript->dropFlag;
-    x3_sefMemZero(line, 0x8B0);
+    x3_sefMemZero(line, (int)sizeof(*line));
     x3_sefMemFillWords(line->pointHandles, -1, sizeof(line->pointHandles));
     line->cursor = 0;
     line->link = lineLink;
@@ -2200,45 +2200,7 @@ int x3_sefAnalyzeAnim(SefLineData *animObject) {
     return packetCount;
 }
 
-/* The request of an alter effect (sdvAllocAlter): the shape of sdv.c's SdvAlterRequest. The actors of the record are
- * at +0x10 and the point's model image, the anchor, at +0x18. */
-typedef struct SefEffectRequest {
-    u64 tex0[2];
-    struct XenoActor **actors;
-    u8 rgba[4];
-    const void *sef;
-    s16 owner;
-    s16 unk_1E;
-    s32 unk_20;
-    f32 ring;
-    s32 unk_28;
-    f32 spread;
-    f32 life;
-    f32 f34;
-    f32 f38;
-    f32 minD;
-    s16 parts[2];
-    s16 maxS;
-    s16 shrink;
-    s16 blend;
-    s16 imgc;
-    s16 mode;
-    s16 unk_4E;
-    s16 layer;
-    s16 rec;
-    s16 follow;
-    s16 frames;
-    s16 unk_58;
-    s16 unk_5A;
-    s16 unk_5C;
-    s16 unk_5E;
-    f32 f60;
-    s16 unk_64;
-    s16 unk_66;
-} SefEffectRequest;
-
 s32 x3_sefFindSearchKey(const SefSearchOwner *owner, s32 key);
-int x3_sdvAllocAlter(SefEffectRequest *request, const void *specialTag, int partArg);
 f32 x3_sefGetEntryScale(const struct XenoActor *id);
 
 extern SefEffectRecord *x3_sefEffectRecords;
@@ -2247,7 +2209,7 @@ extern SefEffectRecord *x3_sefEffectRecords;
    stores the advanced cursor. When the first event part is 0x141, one request is queued per existing part 0x101 and up.
  */
 void x3_sefQueueEffectEvents(s16 time, u8 *cursor, const SqEv *events, const void *sef, s32 recIndex, s32 owner) {
-    SefEffectRequest req;
+    SdvAlterRequest req;
     s32 eventIndex;
     s32 partIndex;
 
@@ -2278,10 +2240,10 @@ void x3_sefQueueEffectEvents(s16 time, u8 *cursor, const SqEv *events, const voi
         req.life = events[eventIndex].life;
         req.parts[0] = events[eventIndex].parts[0];
         req.parts[1] = events[eventIndex].parts[1];
-        req.owner = owner;
-        req.sef = sef;
-        req.maxS = events[eventIndex].maxS > 64 ? 64 : events[eventIndex].maxS;
-        req.shrink = events[eventIndex].shrink;
+        req.anchor.point = (short)owner;
+        req.anchor.part = sef;
+        req.maxSamples = events[eventIndex].maxS > 64 ? 64 : events[eventIndex].maxS;
+        req.shrink = (unsigned short)events[eventIndex].shrink;
         req.mode = events[eventIndex].mode & 0xF;
         req.follow = events[eventIndex].mode >> 4;
         req.blend = events[eventIndex].blend;
@@ -2289,28 +2251,28 @@ void x3_sefQueueEffectEvents(s16 time, u8 *cursor, const SqEv *events, const voi
         req.rgba[1] = events[eventIndex].rgba[1];
         req.rgba[2] = events[eventIndex].rgba[2];
         req.rgba[3] = events[eventIndex].rgba[3];
-        req.spread = events[eventIndex].spread;
-        req.ring = events[eventIndex].ring;
-        req.layer = layer;
-        req.rec = recIndex;
-        req.frames = events[eventIndex].k2c;
-        req.unk_58 = events[eventIndex].k2e;
-        req.f34 = events[eventIndex].f24;
-        req.unk_5A = events[eventIndex].k30;
-        req.f38 = events[eventIndex].f28;
-        req.unk_5C = events[eventIndex].k32;
-        req.minD = events[eventIndex].k34 * 0.001f;
-        req.unk_64 = events[eventIndex].k36;
-        req.f60 = events[eventIndex].f38 * 0.01f;
+        req.imageFrames = events[eventIndex].spread;
+        req.length = events[eventIndex].ring;
+        req.layer = (short)layer;
+        req.owner = (short)recIndex;
+        req.spread = events[eventIndex].k2c;
+        req.spin = (unsigned short)events[eventIndex].k2e;
+        req.ringSpacing = events[eventIndex].f24;
+        req.timeBase = events[eventIndex].k30;
+        req.height = events[eventIndex].f28;
+        req.timeStep = events[eventIndex].k32;
+        req.minDelta = events[eventIndex].k34 * 0.001f;
+        req.driftMode = (unsigned short)events[eventIndex].k36;
+        req.drift = events[eventIndex].f38 * 0.01f;
         if (spFlagBit13) {
             if (events[eventIndex].parts[0] & 0x100) {
-                req.f60 *= x3_sefGetEntryScale(rec->actors[0]);
+                req.drift *= x3_sefGetEntryScale(rec->actors[0]);
             } else if (events[eventIndex].parts[0] & 0x200) {
-                req.f60 *= x3_sefGetEntryScale(rec->actors[1]);
+                req.drift *= x3_sefGetEntryScale(rec->actors[1]);
             }
         }
-        if (req.follow != 0 && req.maxS > 32) {
-            req.maxS = 32;
+        if (req.follow != 0 && req.maxSamples > 32) {
+            req.maxSamples = 32;
         }
         for (partIndex = 0; partIndex < 2; partIndex++) {
             imageId = events[eventIndex].img[partIndex][0];
@@ -2324,9 +2286,9 @@ void x3_sefQueueEffectEvents(s16 time, u8 *cursor, const SqEv *events, const voi
                 palette = x3_svGetImageListItem(layer, paletteId);
                 if (image != 0 && palette != 0) {
                     psm = image->bitsPerPixel == 8 ? SEF_GS_PSMT8 : SEF_GS_PSMT4;
-                    req.tex0[req.imgc] = sefImageTexWord(image, palette, psm);
-                    req.imgc++;
-                    req.layer = layer;
+                    req.tex0[req.imageCount] = sefImageTexWord(image, palette, psm);
+                    req.imageCount++;
+                    req.layer = (short)layer;
                 }
             }
         }

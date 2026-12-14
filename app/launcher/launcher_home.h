@@ -23,6 +23,7 @@
 struct LauncherHome;
 struct LauncherMods;
 struct ModsSource;
+struct SettingsMemory;
 struct SettingsPage;
 struct SettingsRow;
 struct SettingsRows;
@@ -88,6 +89,9 @@ void home_destroy(LauncherHome *h);
 void home_set_settings(LauncherHome *h, const SettingsRows &rows);
 /* Opens the settings screen at a category, the main screen again for -1. */
 void home_show_settings(LauncherHome *h, int category);
+/* Saves or restores the settings screen's per-category cursor memory across teardown. */
+void home_settings_memory(const LauncherHome *h, SettingsMemory *out);
+void home_set_settings_memory(LauncherHome *h, const SettingsMemory *memory);
 /* Opens one of the pages of the category that shows. */
 void home_open_page(LauncherHome *h, const SettingsPage &page);
 /* Reads what the settings screen lists again, when it shows. */

@@ -151,6 +151,12 @@ bool settings_row_long(const SettingsRow &row);
 int settings_row_step(SettingsRows *s, const SettingsRow &row, int direction);
 /* Back to the default, this row alone. */
 void settings_row_reset(SettingsRows *s, const SettingsRow &row);
+/* Which side of a two-column binding row settings_row_clear clears. */
+enum SettingsClearScope { SETTINGS_CLEAR_ALL = 0, SETTINGS_CLEAR_KEYBOARD = 1, SETTINGS_CLEAR_GAMEPAD = 2 };
+/* Whether the row is a binding row that currently has at least one key or button mapped. */
+bool settings_row_can_clear(SettingsRows *s, const SettingsRow &row);
+/* Unbinds the keys and/or gamepad buttons of a binding row, leaving it empty. */
+void settings_row_clear(SettingsRows *s, const SettingsRow &row, int scope = SETTINGS_CLEAR_ALL);
 
 /* The connected gamepads, a line each: the list of the page of the controls changes with them. */
 std::vector<std::string> settings_gamepads(SettingsRows *s);

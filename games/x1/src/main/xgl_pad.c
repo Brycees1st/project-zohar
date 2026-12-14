@@ -185,16 +185,12 @@ void x1_xglPadSetRepeat(int port, unsigned short mask, int delay, int interval) 
 /* Polls both pads once per frame: advances each controller's setup state, decodes its packet and updates the pressed,
  * released and repeated bits. */
 void x1_xglPadReadNow(int port, signed char sticks[4], unsigned int *buttons) {
-    XglPadRecord *pad = &x1_PadData[port];
     unsigned char packet[32];
     int i;
 
     padRead(port, 0, packet);
     for (i = 0; i < 4; i++) {
-        signed char value = (signed char)(packet[4 + i] + PAD_ANALOG_CENTER);
-        signed char dead_zone = (signed char)pad->axis_dead_zone[i];
-
-        sticks[i] = -dead_zone < value && value < dead_zone ? 0 : value;
+        sticks[i] = (signed char)(packet[4 + i] + PAD_ANALOG_CENTER);
     }
     *buttons = ~(packet[3] + (packet[2] << 8)) & 0xffff;
 }

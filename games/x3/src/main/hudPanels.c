@@ -3441,10 +3441,15 @@ void x3_commandListModeBDraw(void) {
                     }
                 }
             }
-            x3_gNjPlaneRegistryStorage.sheetBox.entryCount =
-                (x3_gNjPlaneRegistryStorage.modeState.modeB.packEntryCount + 1) / 2;
-            x3_gNjPlaneRegistryStorage.sheetBox.scrollEntry = x3_gNjPlaneRegistryStorage.modeState.modeB.scrollBase / 2;
-            x3_sheetFrameDrawBox(&x3_gNjPlaneRegistryStorage.sheetBox);
+            /* PORT: pass a local copy to x3_sheetFrameDrawBox so between-frame draw runs (x3_StepDrawRun)
+             * still see the un-halved sheetBox.entryCount and sheetBox.scrollEntry set by ModeBLayout. */
+            {
+                TiFrameSheet scrollSheet = x3_gNjPlaneRegistryStorage.sheetBox;
+
+                scrollSheet.entryCount = (x3_gNjPlaneRegistryStorage.modeState.modeB.packEntryCount + 1) / 2;
+                scrollSheet.scrollEntry = x3_gNjPlaneRegistryStorage.modeState.modeB.scrollBase / 2;
+                x3_sheetFrameDrawBox(&scrollSheet);
+            }
             break;
         case 5:
             x3_xglFontSetDepthIndex(0xFFFFF1);

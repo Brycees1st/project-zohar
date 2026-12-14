@@ -790,6 +790,11 @@ static void MenuModelSubWindowApply(MenuModelUnit *unit) {
     }
     x1_xglCameraSetWindow(subWindow->camera, subWindow->x + shift, subWindow->y, subWindow->width + shift,
                           subWindow->height);
+    if (subWindow->camera != 0) {
+        /* Refresh screenScale/screenOffset/viewMatrix immediately so the scissor window and
+         * projection stay in sync on the same frame (both logic passes and >30 FPS draw runs). */
+        x1_xglCameraMove(subWindow->camera);
+    }
     x1_nmlModelUseSubWindow(subWindow->studioId, subWindow->mode);
     if (subWindow->mode == 1) {
         x1_actor->windowId = subWindow->studioId;
@@ -859,6 +864,9 @@ void x1_MenuModelSubWindowSet(MenuModelUnit *unit, int studioId, int mode) {
     x1_xglCameraInit(camera);
     x1_xglCameraSetWindow(camera, 0, 0, 0, 0);
     camera->state = camera->active = 1;
+    /* Seed screen->projection from resolution on creation so the first MenuModelSubWindowApply
+     * computes a valid guard band and frustum immediately. */
+    x1_xglCameraMove(camera);
     x1_nmlModelUseSubWindow(studioId, mode);
     if (mode == 1) {
         x1_nmlModelSetWindow(studioId);
@@ -1484,6 +1492,10 @@ static void MenuModelDrawAgain(MenuModelUnit *unit) {
     x1_xglStudioChange(0);
     x1_xglStudioGetCamera2(0)->active = 1;
     if (unit->subWindow != 0) {
+        x1_StepShownAgain(&unit->subWindow->x);
+        x1_StepShownAgain(&unit->subWindow->y);
+        x1_StepShownAgain(&unit->subWindow->width);
+        x1_StepShownAgain(&unit->subWindow->height);
         MenuModelSubWindowApply(unit);
     }
     /* The actor takes the control's pose again: the extra functions above moved the control to

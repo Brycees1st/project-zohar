@@ -57,8 +57,11 @@ bool zdbg_overlay_active(const ZdbgOverlay *o);
  * nobody watches turns it off. */
 void zdbg_overlay_set_marks(ZdbgOverlay *o, bool allowed);
 /* Whether zdbg_overlay_build draws anything now: the overlay is active, or a notice or a mark is
- * shown. The program keeps the render thread idle while it builds such a frame. */
+ * shown. */
 bool zdbg_overlay_drawn(const ZdbgOverlay *o);
+/* Whether zdbg_overlay_build needs to rebuild the overlay mesh now (false when a passive status or
+ * notice overlay is already cached for the current text and window size). */
+bool zdbg_overlay_needs_build(const ZdbgOverlay *o);
 /* Whether the overlay takes the keyboard and the gamepad from the game: while the page
  * or a single panel is open, or a text field of a debug panel is being typed into. The debug
  * panels alone leave them with the game and are worked with the mouse. */

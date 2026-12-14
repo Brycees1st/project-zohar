@@ -12,8 +12,9 @@
  * The expected values come from documentation/game/field.md ("The player"):
  *   - stick deflections below 32 of 128 stand still, 32 to 95 walk, 96 and more run, and
  *     the speed in world units per frame is the deflection times 0.0008
- *   - the stick direction is snapped to one of 16 directions and turned by the yaw of the
- *     field camera (CfCameraDefine[0] angles[1]), so up walks away from the camera
+ *   - the stick direction is continuous 360° (atan2f of the unfiltered left stick with a
+ *     radial dead zone) and turned by the yaw of the field camera (CfCameraDefine[0] angles[1]),
+ *     so up walks away from the camera
  *   - the player turns a quarter of the remaining angle per frame
  *   - gravity is -0.05 per frame and the floor mesh (UnduCheck) gives the height
  *   - the speed picks the idle (0), walk (1) or run (3) motion
@@ -646,7 +647,7 @@ static void test_player(void) {
     {
         int deflection = -x1_PadData[0].axis[3];
         float speed = (float)deflection * WALK_RATE;
-        float heading = PI + yaw; /* up: atan2(0, -d) = pi, snapped to 8 * pi / 8 */
+        float heading = PI + yaw; /* up: atan2(0, -d) = pi */
         int frames;
 
         x0 = player->position.x;
@@ -678,7 +679,7 @@ static void test_player(void) {
     {
         int deflection = x1_PadData[0].axis[2];
         float speed = (float)deflection * WALK_RATE;
-        float heading = floorf((atan2f((float)deflection, 0.0f) + 0.19634955f) / 0.3926991f) * 0.3926991f + yaw;
+        float heading = atan2f((float)deflection, 0.0f) + yaw;
 
         x0 = player->position.x;
         z0 = player->position.z;
@@ -707,6 +708,52 @@ static void test_player(void) {
         x1_GameCfPlayerMove();
     }
     CHECK_INT(player->animation.slot.currentDataId, MOTION_ID_IDLE);
+
+    /* True 360-degree analog steering without 22.5-degree quantization or per-axis cardinal
+     * snapping: an angle slightly off-cardinal (where axis[2] is zeroed by the 32-unit axial
+     * dead zone) still steers smoothly on both logic frames and high-FPS piece frames, while a
+     * sub-threshold radial deflection stays idle. */
+    {
+        float raw_x;
+        float raw_y;
+        float expected;
+
+        /* Off-cardinal with |x| < 32 (axis[2] == 0, position[2] != 0) and |y| large. */
+        stick(4500, -30000);
+        pad_frame();
+        CHECK_INT(x1_PadData[0].axis[2], 0);
+        CHECK(x1_PadData[0].position[2] > 0 && x1_PadData[0].position[2] < 32);
+        raw_x = (float)x1_PadData[0].position[2];
+        raw_y = (float)x1_PadData[0].position[3];
+        expected = atan2f(raw_x, raw_y) + yaw;
+        x1_Step.dt = 0.25f;
+        x1_GameCfPlayerMove();
+        CHECK_NEAR(player->target_angle, expected, 1e-5);
+        CHECK(fabsf(wrap_angle(player->target_angle - (PI + yaw))) > 0.05f);
+        /* High-FPS piece frame reads the same unfiltered stick without cardinal snapping. */
+        stick(5000, -30000);
+        zi_frame_advance();
+        x1_GameCfPlayerPiece();
+        CHECK(fabsf(wrap_angle(player->target_angle - (PI + yaw))) > 0.05f);
+        CHECK(fabsf(player->target_angle - expected) > 1e-3f);
+        /* Intermediate angle between 22.5-degree sectors is not quantized. */
+        stick(10000, -28000);
+        pad_frame();
+        raw_x = (float)x1_PadData[0].position[2];
+        raw_y = (float)x1_PadData[0].position[3];
+        expected = atan2f(raw_x, raw_y) + yaw;
+        x1_Step.dt = 1.0f;
+        x1_GameCfPlayerMove();
+        CHECK_NEAR(player->target_angle, expected, 1e-5);
+        /* Sub-threshold radial stick stays idle. */
+        stick(4000, -4000);
+        pad_frame();
+        x1_GameCfPlayerMove();
+        CHECK_NEAR(player->rotation.w, 0.0, 0.0);
+        stick(0, 0);
+        pad_frame();
+        x1_GameCfPlayerMove();
+    }
 
     /* Walls: 120 frames of running in each of eight directions from the entrance. The
      * player stays on the floor, and a run that ends at a wall stops there. */

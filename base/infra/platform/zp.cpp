@@ -314,6 +314,9 @@ void zp_shutdown(void) {
     }
     g.cursor = ZP_CURSOR_DEFAULT;
     g.pad_player_index.clear();
+    if (!SDL_CursorVisible())
+        SDL_ShowCursor();
+    zp_set_background_execution(false);
     SDL_Quit();
     g.started = false;
 }
@@ -621,6 +624,10 @@ bool zp_window_shown(ZpWindow *w) {
     return (SDL_GetWindowFlags(w->window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) == 0;
 }
 
+bool zp_window_focused(ZpWindow *w) {
+    return w && w->window && (SDL_GetWindowFlags(w->window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+}
+
 void *zp_window_library_handle(ZpWindow *w) {
     return w->window;
 }
@@ -656,6 +663,18 @@ void zp_set_cursor(int cursor) {
     }
     if (g.cursors[cursor])
         SDL_SetCursor(g.cursors[cursor]);
+}
+
+void zp_set_cursor_visible(bool visible) {
+    if (!g.started)
+        return;
+    if (visible) {
+        if (!SDL_CursorVisible())
+            SDL_ShowCursor();
+    } else {
+        if (SDL_CursorVisible())
+            SDL_HideCursor();
+    }
 }
 
 int zp_display_list(ZpDisplayInfo *out, int max) {
@@ -911,6 +930,37 @@ void zp_gamepad_set_background_events(bool allow) {
 
 bool zp_gamepad_background_events(void) {
     return SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, false);
+}
+
+void zp_set_background_execution(bool keep_active) {
+#ifdef _WIN32
+    /* On Windows 11, an unfocused window (e.g. clicking onto a second monitor while playing with
+     * "Gamepad in the background") triggers EcoQoS CPU throttling (E-core/clock demotion) and
+     * timer-resolution throttling (clamping sleeps to 15.6 ms), severely hurting performance and
+     * frame pacing. Opt out of both while the session is configured to keep running unfocused. */
+    struct PowerThrottlingState {
+        ULONG version;
+        ULONG control_mask;
+        ULONG state_mask;
+    };
+    using SetProcessInfoFn = BOOL(WINAPI *)(HANDLE, UINT, LPVOID, DWORD);
+    static const auto set_info = reinterpret_cast<SetProcessInfoFn>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation"));
+    if (!set_info)
+        return;
+    constexpr UINT kProcessPowerThrottling = 4;
+    constexpr ULONG kVersion = 1;
+    constexpr ULONG kExecutionSpeed = 0x1;
+    constexpr ULONG kIgnoreTimerResolution = 0x4;
+    PowerThrottlingState state = {kVersion, keep_active ? (kExecutionSpeed | kIgnoreTimerResolution) : 0ul, 0ul};
+    if (!set_info(GetCurrentProcess(), kProcessPowerThrottling, &state, sizeof(state)) && keep_active) {
+        /* Windows 10 does not recognize IGNORE_TIMER_RESOLUTION; fall back to EXECUTION_SPEED alone. */
+        state.control_mask = kExecutionSpeed;
+        set_info(GetCurrentProcess(), kProcessPowerThrottling, &state, sizeof(state));
+    }
+#else
+    (void)keep_active;
+#endif
 }
 
 uint64_t zp_time_ns(void) {

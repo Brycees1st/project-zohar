@@ -23,6 +23,7 @@
 #include "ov01/cmd.h"
 #include "ov01/data_unit_org_get.h"
 #include "main/game_loop_state.h"
+#include "main/e_battle_win_open.h"
 #include "main/party.h"
 #include "main/sef.h"
 #include "x1_text.h"
@@ -4090,36 +4091,18 @@ int x1_specHensinProc(ScenarioBatExec *exec, ScenarioDstEntry *dest, unsigned in
     return ret;
 }
 
-/* Window record eBattleWinOpen3 reads; field order follows the stack stores. */
-typedef struct SpecAnalyzeWin {
-    int x;
-    int y;
-    int style;
-    const char *name;
-    unsigned short current_hp;
-    unsigned short max_hp;
-    unsigned short weakness_flags;
-    int tech_points;
-    int ether_points;
-    int skill_points;
-    int experience;
-    unsigned long long money;
-    unsigned short item;      /* item group << 8 | item id */
-    unsigned short rare_item; /* item group << 8 | item id */
-} SpecAnalyzeWin;
-
 extern void x1_UmnDataBaseAnalisisSet(int charaId);
 extern const char **x1_dataEnemyNameGet(int index);
-extern void x1_eBattleWinOpen3(SpecAnalyzeWin *win);
 
 /*
  * Records the unit in the monster database and opens the analysis window with
  * its name and data-record fields.
  */
 void x1_specAnalyzeProc(BattleUnit *arg0) {
-    SpecAnalyzeWin w;
+    BattleWinAnalysisParams w;
     unsigned char *temp;
 
+    memset(&w, 0, sizeof(w));
     temp = (unsigned char *)x1_dataGainGet(x1_calcUPGet(arg0)->charaId);
     x1_UmnDataBaseAnalisisSet(x1_calcUPGet(arg0)->charaId);
     w.x = 0x10;

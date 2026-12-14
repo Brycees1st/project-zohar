@@ -329,8 +329,7 @@ int x3_sbNativeAdxFade(SbThread *vm, int *status) {
     soundSlot = x3_vmArgGetOrDefault(vm, 3, 1);
     volumeLevel = x3_vmArgGet(vm, 1);
     rampStep = x3_vmArgGet(vm, 2);
-    x3_soundSlotSetVolume(soundSlot, volumeLevel, rampStep);
-    return 0;
+    return x3_soundSlotSetVolume(soundSlot, volumeLevel, rampStep);
 }
 
 /* Script native panMode: sets the listener mode (arg 1: 0 follows the leader; soundCueCommand op 9). */

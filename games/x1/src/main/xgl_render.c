@@ -100,7 +100,7 @@ extern void x1_xglStudioPictureWidth(int before, int now);
 extern int x1_nmlModelIsBackBufferRequest(void);
 static void xglRenderMove(void);
 extern void x1_xglSendSePacket(void);
-extern int x1_nmlModelSendPacketChangeSignal(void);
+extern void x1_nmlModelSendPacketChangeSignal(void);
 extern void x1_sefDrawEffect3D(void);
 extern void x1_xglFontFlush(void);
 
@@ -252,7 +252,7 @@ static void xglRenderSyncMove(void) {
      * This only happens in a real-time run: a step run is never late.
      * In ZRT_CLOCK_AUDIO mode the frame clock is locked to the movie's audio stream, so waiting
      * for an extra interlaced field would turn a tiny overrun into a permanent slip behind audio. */
-    if (zrt_clock_mode() != ZRT_CLOCK_AUDIO) {
+    if (zrt_clock_mode() != ZRT_CLOCK_AUDIO && zrt_clock_speed() <= ZRT_SPEED_NORMAL) {
         while (late & 1) {
             zrt_clock_wait_field(&late);
             x1_VSyncCount += 1 + late;

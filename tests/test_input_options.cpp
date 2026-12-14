@@ -793,6 +793,56 @@ int main(int argc, char **argv) {
         std::remove(file2.c_str());
     }
 
+    /* ---- Clearing a program control per-device or completely persists across restarts ---- */
+    {
+        std::string clear_path = std::string(argc > 1 ? argv[1] : ".") + "/test_input_clear.toml";
+        std::remove(clear_path.c_str());
+        zi_init();
+        ZcfgRegistry *rc = zcfg_registry_create();
+        InputOptions oc;
+        input_register_options(rc, clear_path.c_str(), &oc, {{"x1", "Game one"}});
+        InputRuntime *rtc = input_start(&oc, log, "x1");
+        input_set_save_path(rtc, clear_path);
+        ZTEST_CHECK_EQ(input_program_clear_device(rtc, "fast_forward", false), Z_OK);
+        {
+            const std::vector<ZiBinding> kept = input_program_sources(rtc, "fast_forward");
+            ZTEST_CHECK_EQ(kept.size(), 1u);
+            ZTEST_CHECK_EQ(kept[0].source, ZI_SOURCE_KEY);
+        }
+        input_stop(rtc);
+        zcfg_registry_destroy(rc);
+
+        /* Reload: only keyboard source remains, gamepad sources stay unbound. */
+        zi_init();
+        rc = zcfg_registry_create();
+        InputOptions oc2;
+        input_register_options(rc, clear_path.c_str(), &oc2, {{"x1", "Game one"}});
+        ZTEST_CHECK_EQ(zcfg_load(rc, clear_path.c_str()), Z_OK);
+        rtc = input_start(&oc2, log, "x1");
+        input_set_save_path(rtc, clear_path);
+        {
+            const std::vector<ZiBinding> kept = input_program_sources(rtc, "fast_forward");
+            ZTEST_CHECK_EQ(kept.size(), 1u);
+            ZTEST_CHECK_EQ(kept[0].source, ZI_SOURCE_KEY);
+        }
+        /* Clear all sources and verify empty binding persists across reload. */
+        ZTEST_CHECK_EQ(input_program_clear(rtc, "fast_forward"), Z_OK);
+        ZTEST_CHECK(input_program_sources(rtc, "fast_forward").empty());
+        input_stop(rtc);
+        zcfg_registry_destroy(rc);
+
+        zi_init();
+        rc = zcfg_registry_create();
+        InputOptions oc3;
+        input_register_options(rc, clear_path.c_str(), &oc3, {{"x1", "Game one"}});
+        ZTEST_CHECK_EQ(zcfg_load(rc, clear_path.c_str()), Z_OK);
+        rtc = input_start(&oc3, log, "x1");
+        ZTEST_CHECK(input_program_sources(rtc, "fast_forward").empty());
+        input_stop(rtc);
+        zcfg_registry_destroy(rc);
+        std::remove(clear_path.c_str());
+    }
+
     /* ---- A replay replaces the devices whatever the bindings ---- */
     std::string recording = std::string(argc > 1 ? argv[1] : ".") + "/test_input_options.zrec";
     zi_init();

@@ -260,7 +260,7 @@ extern void x1_battleProc(void);
 extern int x1_battleRetCodeGet(void);
 extern int x1_WindowTexLoad(unsigned char *buffer, unsigned int request);
 extern void x1_CallMethod_I(const char *name, int argument);
-extern int x1_Enemy_After_Battle(int result);
+extern void x1_Enemy_After_Battle(int result);
 extern void x1_Actor_LookAt_Init(Actor *actors);
 extern void x1_Actor_LookAt(Actor *x1_actor);
 extern void x1_ACT_updateSequence(Actor *x1_actor);
@@ -1354,8 +1354,6 @@ static void FieldMapPartsShow(void) {
         x1_UwamonoPartsShow();
     }
 }
-/* The length of the piece that the field loop advanced last, 1 after a loop of whole frames. */
-static float sFieldPieceBefore = 1.0f;
 static int sFieldFreeze = -1; /* X1_STEP_FREEZE */
 
 void x1_GameDrawSync(void) {
@@ -2100,8 +2098,7 @@ void x1_Game(void) {
         for (piece = 0; piece < piece_count && !leave; piece++) {
             x1_Step = pieces[piece];
             x1_StepUndrawn = (piece < piece_count - 1);
-            x1_StepSince = sFieldPieceBefore;
-            sFieldPieceBefore = x1_Step.dt;
+            x1_StepSince = x1_Step.dt;
             /* A developer's check (the environment variable X1_STEP_FREEZE): no time goes by on a
              * piece that starts no logic frame, so a frame made of such pieces must show the
              * picture before it. A picture that differs points at something that advances once

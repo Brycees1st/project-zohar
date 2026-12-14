@@ -239,6 +239,8 @@ std::vector<ZiBinding> input_program_sources(InputRuntime *rt, const std::string
 int input_program_bind(InputRuntime *rt, const std::string &name, const ZiBinding &source, bool replace);
 int input_program_unbind(InputRuntime *rt, const std::string &name, int which);
 int input_program_clear(InputRuntime *rt, const std::string &name);
+/* Removes only the keyboard/mouse sources (keyboard=true) or only the gamepad sources (keyboard=false). */
+int input_program_clear_device(InputRuntime *rt, const std::string &name, bool keyboard);
 int input_program_reset(InputRuntime *rt, const std::string &name);
 int input_program_reset_all(InputRuntime *rt);
 

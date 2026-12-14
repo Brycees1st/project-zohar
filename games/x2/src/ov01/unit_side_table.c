@@ -22,8 +22,8 @@ static UnitSideSlot unitSideTable[UNIT_SIDE_COUNT];
  * Releases one MonsSlot record (monsSlotRecordRelease): the only caller is monsSlotRelease (mons_slot.c,
  * monsSlotRelease), which calls it before it releases the actor. Same body as the other release wrappers.
  */
-void x2_monsSlotRecordRelease(void) {
-    x2_ov01SlotRelease();
+void x2_monsSlotRecordRelease(struct MonsSlot *slot) {
+    x2_ov01SlotRelease(slot);
 }
 
 /* Clears all nine unit slots (unitSideClearAll), called by ov01ClearTables. */

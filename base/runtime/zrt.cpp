@@ -381,6 +381,9 @@ void zrt_clock_restart(void) {
         std::lock_guard<std::mutex> lock(g_clock.mutex);
         g_clock.started = false;
         g_clock.last_end_ns = 0;
+        g_clock.logic_frac_open = false;
+        g_clock.logic_frac_total_ns = 0;
+        g_clock.logic_frac_added_ns = 0;
     }
     g_counters.restarts.fetch_add(1, std::memory_order_relaxed);
     /* The pause is not the work of the frame that follows it. */
@@ -505,10 +508,14 @@ void record_work_locked(uint64_t wall_now, uint64_t budget_ns) {
         g_counters.slow_frames.fetch_add(1, std::memory_order_relaxed);
 }
 
-void advance_logic_ns_locked(bool whole, bool count, uint64_t frame_ns_raw, uint64_t step_ns) {
+void advance_logic_ns_locked(bool whole, bool count, bool span, uint64_t frame_ns_raw, uint64_t step_ns) {
     uint64_t delta = 0;
     if (whole) {
-        if (count) {
+        if (count || span) {
+            /* Both counted whole frames and whole-span uncounted waits (e.g. Episode II's 60 Hz
+             * X2_RENDER_PACE_FIELD screens) advance game time in lockstep with fields, whereas
+             * zrt_clock_wait_field() (count == false && span == false) is odd-field padding that
+             * lengthens an already-counted frame. */
             if (g_clock.logic_frac_open) {
                 delta += g_clock.logic_frac_total_ns - g_clock.logic_frac_added_ns;
                 g_clock.logic_frac_open = false;
@@ -606,7 +613,7 @@ void clock_wait_fields(int fields_per_frame, int *late, bool count, uint32_t num
     if (mode == ZRT_CLOCK_STEP) {
         {
             std::lock_guard<std::mutex> lock(g_clock.mutex);
-            advance_logic_ns_locked(whole, count, frame_ns_raw, planned_span_ns);
+            advance_logic_ns_locked(whole, count, actual_millionths != nullptr, frame_ns_raw, planned_span_ns);
         }
         g_clock.step_ns.fetch_add(planned_span_ns);
         return;
@@ -697,7 +704,7 @@ void clock_wait_fields(int fields_per_frame, int *late, bool count, uint32_t num
     }
     const uint64_t end_wall = zp_time_ns();
     std::lock_guard<std::mutex> lock(g_clock.mutex);
-    advance_logic_ns_locked(whole, count, frame_ns_raw, logic_step_ns);
+    advance_logic_ns_locked(whole, count, actual_millionths != nullptr, frame_ns_raw, logic_step_ns);
     if (g_clock.mode == mode) {
         g_clock.frame_start = next_start;
         g_clock.last_end_ns = end_wall;
@@ -782,14 +789,23 @@ uint32_t zrt_clock_mark_span(int fields_per_frame, bool tick) {
     const uint64_t elapsed = started && mode != ZRT_CLOCK_STEP && now >= frame_start
                                  ? now - frame_start
                                  : 1000000000ull / 60;
+    /* During fast-forward in unlimited-FPS mode, a presented frame can overrun a single sped-up
+     * frame budget while subsequent skipped-draw frames finish quickly. Keep frame_start at
+     * frame_start + frame_ns for minor overruns (<= 150 ms) so those skipped frames catch back
+     * up to the requested fast-forward speed instead of discarding the overrun. */
+    uint64_t next_start = now;
+    if (!audio && mode != ZRT_CLOCK_STEP && speed > ZRT_SPEED_NORMAL && started &&
+        now > frame_start + frame_ns && (now - (frame_start + frame_ns)) <= 150000000ull) {
+        next_start = frame_start + frame_ns;
+    }
     {
         std::lock_guard<std::mutex> lock(g_clock.mutex);
         if (tick) {
             const uint64_t frame_ns_raw = static_cast<uint64_t>(fields_per_frame) * raw_field_ns;
-            advance_logic_ns_locked(true, true, frame_ns_raw, frame_ns_raw);
+            advance_logic_ns_locked(true, true, false, frame_ns_raw, frame_ns_raw);
         }
         if (g_clock.mode == mode) {
-            g_clock.frame_start = now;
+            g_clock.frame_start = next_start;
             g_clock.last_end_ns = wall_now;
             g_clock.started = true;
         }

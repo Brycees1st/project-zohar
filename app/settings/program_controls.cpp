@@ -246,8 +246,10 @@ bool program_controls_event(ProgramControls *pc, const ZpEvent *event, bool over
         /* What was released while another window had the focus never says so. */
         pc->keys.clear();
         pc->mouse.clear();
-        for (auto &p : pc->pads)
+        for (auto &p : pc->pads) {
             p.second.buttons.clear();
+            std::memset(p.second.axes, 0, sizeof(p.second.axes));
+        }
         break;
     default: return false;
     }
@@ -270,9 +272,12 @@ bool program_controls_event(ProgramControls *pc, const ZpEvent *event, bool over
                 device = holder(*pc, b);
                 now = device != -2;
             }
+            const bool suppressed = overlay_used && !(e->def->flags & PROGRAM_CONTROL_ALWAYS);
             bool was = e->down[i];
-            if (b.source != ZI_SOURCE_MOUSE_WHEEL)
+            if (b.source != ZI_SOURCE_MOUSE_WHEEL && (!suppressed || !now))
                 e->down[i] = now;
+            if (suppressed)
+                continue;
             if (now && !was && press_event && (e->def->flags & PROGRAM_CONTROL_YIELDS) && device >= 0 && b.source2 &&
                 b.source2 == ZI_SOURCE_PAD_BUTTON && !completes_alone(*pc, b, *event))
                 continue;

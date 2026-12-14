@@ -85,6 +85,168 @@ const SHADOW_VOGEL = array<vec2f, 8>(
     vec2f(-0.234538,  0.870343),
     vec2f(-0.446537, -0.859142),
 );
+// 12 unit directions (every 30 deg) for signed-distance feathering of static-receiver occlusion
+// (shadow_receiver_keep): only runs on shadowed pixels whose PCF footprint touches a static
+// occluder (e.g. a sofa or bench), keeping open-floor shadows on the fast path.
+const SHADOW_RECV_DIRS = array<vec2f, 12>(
+    vec2f( 1.000000,  0.000000),
+    vec2f( 0.866025,  0.500000),
+    vec2f( 0.500000,  0.866025),
+    vec2f( 0.000000,  1.000000),
+    vec2f(-0.500000,  0.866025),
+    vec2f(-0.866025,  0.500000),
+    vec2f(-1.000000,  0.000000),
+    vec2f(-0.866025, -0.500000),
+    vec2f(-0.500000, -0.866025),
+    vec2f( 0.000000, -1.000000),
+    vec2f( 0.500000, -0.866025),
+    vec2f( 0.866025, -0.500000),
+);
+const SHADOW_RECV_RADII = array<f32, 5>(0.15, 0.35, 0.57, 0.79, 1.0);
+const SHADOW_RECV_COS30: f32 = 0.8660254;
+const SHADOW_RECV_SIN30: f32 = 0.5;
+
+fn shadow_recv_is_open(uv: vec2f, off: vec2f, feather_uv: f32, recv_depth: f32,
+                       slope_uv: vec2f, size: f32, layer: u32) -> bool {
+    let suv = uv + off * feather_uv;
+    if (any(suv < vec2f(0.0)) || any(suv >= vec2f(1.0))) {
+        return false;
+    }
+    let gather_pt = (floor(suv * size - vec2f(0.5)) + vec2f(1.0)) / size;
+    let g = textureGather(shadow_receiver, shadow_sampler, gather_pt, layer);
+    let d = recv_depth + dot(slope_uv, off);
+    // Require a solid 2x2 neighborhood (>= 3/4 texels) of real open floor so 1-texel cracks
+    // between bench slats (e.g. ev3300) cannot seed false ghost shadows beneath furniture.
+    let open4 = (g < vec4f(0.99999)) & (g >= vec4f(d));
+    return dot(select(vec4f(0.0), vec4f(1.0), open4), vec4f(1.0)) >= 3.0;
+}
+
+fn shadow_recv_refine(uv: vec2f, dir: vec2f, lo_in: f32, hi_in: f32, feather_uv: f32,
+                      recv_depth: f32, slope_uv: vec2f, size: f32, layer: u32) -> f32 {
+    var lo = lo_in;
+    var hi = hi_in;
+    for (var s = 0; s < 3; s = s + 1) {
+        let mid = 0.5 * (lo + hi);
+        if (shadow_recv_is_open(uv, dir * mid, feather_uv, recv_depth, slope_uv, size, layer)) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    return 0.5 * (lo + hi);
+}
+
+// Smoothly feathers static-receiver occlusion (shadow_receiver) inward from unoccluded shadow
+// edges over a world-space distance proportional to the occluder's height above the surface.
+// - Unoccluded shadows and standing characters next to furniture return 1.0 after the 5-tap halo.
+// - Detached duplicate shadows deep under/behind furniture (e.g. a seated torso behind an open
+//   bench) find no open-floor shadow within feather_world and return 0.0.
+// - Continuous shadows crossing a furniture edge (e.g. legs hanging off a sofa) fade C1-smoothly
+//   from 1.0 at the edge to 0.0 over feather_world, eliminating straight-line shadow cutoffs.
+fn shadow_receiver_keep(uv: vec2f, depth: f32, recv_depth: f32, halo: f32, k: u32, size: f32,
+                        inv_size: f32, texel: vec4f, inv_depth: f32, n: vec3f, facing: f32) -> f32 {
+    let halo_occ =
+        textureSampleCompareLevel(shadow_receiver, shadow_compare, uv, k, recv_depth) +
+        textureSampleCompareLevel(shadow_receiver, shadow_compare, uv + vec2f(-halo, -halo), k, recv_depth) +
+        textureSampleCompareLevel(shadow_receiver, shadow_compare, uv + vec2f( halo, -halo), k, recv_depth) +
+        textureSampleCompareLevel(shadow_receiver, shadow_compare, uv + vec2f(-halo,  halo), k, recv_depth) +
+        textureSampleCompareLevel(shadow_receiver, shadow_compare, uv + vec2f( halo,  halo), k, recv_depth);
+    if (halo_occ <= 0.0) {
+        return 1.0;
+    }
+    let gather_pt = (floor(uv * size - vec2f(0.5)) + vec2f(1.0)) * inv_size;
+    let g = textureGather(shadow_receiver, shadow_sampler, gather_pt, k);
+    let open_here = (g >= vec4f(recv_depth)) & (g < vec4f(0.99999));
+    if (dot(select(vec4f(0.0), vec4f(1.0), open_here), vec4f(1.0)) >= 3.0) {
+        return 1.0;
+    }
+    var min_recv = min(min(g.x, g.y), min(g.z, g.w));
+    if (min_recv >= recv_depth) {
+        let g0 = textureGather(shadow_receiver, shadow_sampler, uv + vec2f(-halo, -halo), k);
+        let g1 = textureGather(shadow_receiver, shadow_sampler, uv + vec2f( halo, -halo), k);
+        let g2 = textureGather(shadow_receiver, shadow_sampler, uv + vec2f(-halo,  halo), k);
+        let g3 = textureGather(shadow_receiver, shadow_sampler, uv + vec2f( halo,  halo), k);
+        let m01 = min(min(g0, g1), min(g2, g3));
+        min_recv = min(min_recv, min(min(m01.x, m01.y), min(m01.z, m01.w)));
+    }
+    let recv_sep = max(depth - min_recv, 0.0) / max(inv_depth, 1e-6);
+    let feather_world = clamp(0.28 * recv_sep, 0.04 * shadow.fade.z, 0.16 * shadow.fade.z);
+    let span = max(texel.x * size, 1e-6);
+    let feather_uv = min(feather_world / span, 0.08);
+    // Plane-compensated depth slope across light-space UV so rays walking along a tilted floor
+    // toward or away from the light compare against the floor's actual plane depth.
+    let ln = (shadow.matrix[k] * vec4f(n, 0.0)).xy * (0.5 * span);
+    let slope_uv = vec2f(ln.x, -ln.y) * (feather_world * inv_depth / max(facing, 0.25));
+    let layer = k;
+
+    var hit_r = array<f32, 12>(2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0);
+    var hit_lo = array<f32, 12>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var best_r = 2.0;
+    for (var i = 0u; i < 12u; i = i + 1u) {
+        let dir = SHADOW_RECV_DIRS[i];
+        var prev_r = 0.0;
+        for (var ri = 0u; ri < 5u; ri = ri + 1u) {
+            let r = SHADOW_RECV_RADII[ri];
+            if (shadow_recv_is_open(uv, dir * r, feather_uv, recv_depth, slope_uv, size, layer)) {
+                hit_r[i] = r;
+                hit_lo[i] = prev_r;
+                if (r < best_r) {
+                    best_r = r;
+                }
+                break;
+            }
+            prev_r = r;
+        }
+    }
+    if (best_r > 1.5) {
+        return 0.0;
+    }
+    var best_d = 2.0;
+    var best_i = 0u;
+    var ref_d = array<f32, 12>(2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0);
+    for (var i = 0u; i < 12u; i = i + 1u) {
+        if (hit_r[i] == best_r) {
+            let d = shadow_recv_refine(uv, SHADOW_RECV_DIRS[i], hit_lo[i], hit_r[i],
+                                       feather_uv, recv_depth, slope_uv, size, layer);
+            ref_d[i] = d;
+            if (d < best_d) {
+                best_d = d;
+                best_i = i;
+            }
+        }
+    }
+    let d0 = best_d;
+    let im = (best_i + 11u) % 12u;
+    if (hit_r[im] < 1.5) {
+        var dn = ref_d[im];
+        if (dn > 1.5) {
+            dn = shadow_recv_refine(uv, SHADOW_RECV_DIRS[im], hit_lo[im], hit_r[im],
+                                    feather_uv, recv_depth, slope_uv, size, layer);
+        }
+        best_d = min(best_d, dn);
+        if (d0 * SHADOW_RECV_COS30 < dn && dn * SHADOW_RECV_COS30 < d0) {
+            let d_perp = (d0 * dn * SHADOW_RECV_SIN30) /
+                         length(vec2f(d0 - dn * SHADOW_RECV_COS30, dn * SHADOW_RECV_SIN30));
+            best_d = min(best_d, d_perp);
+        }
+    }
+    let ip = (best_i + 1u) % 12u;
+    if (hit_r[ip] < 1.5) {
+        var dn = ref_d[ip];
+        if (dn > 1.5) {
+            dn = shadow_recv_refine(uv, SHADOW_RECV_DIRS[ip], hit_lo[ip], hit_r[ip],
+                                    feather_uv, recv_depth, slope_uv, size, layer);
+        }
+        best_d = min(best_d, dn);
+        if (d0 * SHADOW_RECV_COS30 < dn && dn * SHADOW_RECV_COS30 < d0) {
+            let d_perp = (d0 * dn * SHADOW_RECV_SIN30) /
+                         length(vec2f(d0 - dn * SHADOW_RECV_COS30, dn * SHADOW_RECV_SIN30));
+            best_d = min(best_d, d_perp);
+        }
+    }
+    let keep = 1.0 - smoothstep(0.0, 1.0, clamp(best_d, 0.0, 1.0));
+    return keep * keep;
+}
 
 // The pixel's normal: the interpolated normal of its vertices brought to length 1, or none.
 fn lit_normal(in: VertexOutputs) -> vec3f {
@@ -214,20 +376,25 @@ fn shadow_cover(p: vec3f, n: vec3f, owner: u32) -> f32 {
         if (tiles.x) {
             return 0.0;
         }
+        let inv_size = 1.0 / size;
         // Suppress dynamic shadows that passed through a solid static-map surface (bench, table, wall)
-        // onto another surface behind it along the light ray.
+        // onto another surface behind it along the light ray, feathering smoothly inward from any
+        // adjacent unoccluded floor shadow so continuous limbs crossing furniture edges never show
+        // a straight-line cutoff.
         let inv_depth = texel.z / max(texel.x, 1e-6);
         let recv_margin = max(0.08 * shadow.fade.z, 2.0 * texel.x * (1.0 + turned / max(facing, 0.2))) * inv_depth;
-        let map_occluded = textureSampleCompareLevel(shadow_receiver, shadow_compare, uv, k, depth - recv_margin);
-        let eff_weight = weight_scale * (1.0 - map_occluded);
-        if (eff_weight <= 0.0) {
+        let recv_depth = depth - recv_margin;
+        let halo = 1.5 * max_spacing * inv_size;
+        let recv_keep = shadow_receiver_keep(uv, depth, recv_depth, halo, k, size, inv_size, texel,
+                                             inv_depth, n, facing);
+        if (recv_keep <= 0.0) {
             return 0.0;
         }
+        let eff_weight = weight_scale * recv_keep;
         // Every texel of the samples below shadows the point: it lies in the shadow.
         if (tiles.z) {
             return eff_weight;
         }
-        let inv_size = 1.0 / size;
         // PCSS blocker search over a compact 8-tap Vogel disk (2x2 gather per tap = 32 texels)
         // within the conservative tile halo: sharp shadows right at contact, smoothly softer
         // penumbra further from the caster, and an early-out when no blocker lies in the disk.

@@ -303,6 +303,8 @@ body {
 /* not in the demo: shown for a game that has converted data */
 #prompt-data-box { display: none; cursor: pointer; }
 #prompt-data-box.is-shown { display: block; }
+#prompt-clear-box { cursor: pointer; }
+#prompt-clear-box.is-hidden { display: none; }
 #prompt-reset-box.is-hidden { display: none; }   /* a list of files has no defaults */
 .key {
   font-family: Orbitron;

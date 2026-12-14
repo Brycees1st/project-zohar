@@ -75,6 +75,7 @@
     <span class="status home-only" id="status"/>
     <div class="prompts settings-only">
       <span><span class="key" id="select-key-2">A</span><span id="prompt-select-2"/></span>
+      <span id="prompt-clear-box"><span class="key" id="clear-key">Y</span><span id="prompt-clear"/></span>
       <span id="prompt-reset-box"><span class="key" id="reset-key">X</span><span id="prompt-reset"/></span>
       <span><span class="key" id="back-key">B</span><span id="prompt-back"/></span>
     </div>

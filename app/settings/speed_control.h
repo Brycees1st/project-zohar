@@ -86,6 +86,10 @@ void speed_fast_forward_control(bool down);
  * interval that goes with it. */
 void speed_control_turn();
 
+/* The window moved to another display or display refresh rates changed: re-query the window's
+ * display refresh rate the next time the fast-forward present interval is computed. */
+void speed_on_display_changed();
+
 /* The debug layer. percent 0 or ZRT_SPEED_NORMAL asks for none. Applied at once. */
 void speed_set_debug(int percent);
 bool speed_debug_set();

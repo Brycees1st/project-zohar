@@ -1178,6 +1178,49 @@ void settings_row_reset(SettingsRows *s, const SettingsRow &row) {
     }
 }
 
+bool settings_row_can_clear(SettingsRows *s, const SettingsRow &row) {
+    if (!s || !s->input || !settings_row_enabled(s, row))
+        return false;
+    if (row.kind == SETTINGS_ROW_BIND) {
+        if (!row.program.empty())
+            return !input_program_sources(s->input, row.program).empty();
+        for (const char *profile : {ZI_PROFILE_KEYBOARD, ZI_PROFILE_GAMEPAD}) {
+            for (const ZiBinding &b : input_bindings(s->input, profile))
+                if (b.control == row.control)
+                    return true;
+        }
+        return false;
+    }
+    if (row.kind == SETTINGS_ROW_ITEM && row.page == SETTINGS_PAGE_SOURCES)
+        return !sources_of(s, row.control, row.program).empty();
+    return false;
+}
+
+void settings_row_clear(SettingsRows *s, const SettingsRow &row, int scope) {
+    if (!s || !s->input || !settings_row_enabled(s, row))
+        return;
+    if (row.kind == SETTINGS_ROW_BIND) {
+        if (!row.program.empty()) {
+            if (scope == SETTINGS_CLEAR_KEYBOARD)
+                input_program_clear_device(s->input, row.program, true);
+            else if (scope == SETTINGS_CLEAR_GAMEPAD)
+                input_program_clear_device(s->input, row.program, false);
+            else
+                input_program_clear(s->input, row.program);
+        } else {
+            if (scope == SETTINGS_CLEAR_ALL || scope == SETTINGS_CLEAR_KEYBOARD)
+                input_clear(s->input, ZI_PROFILE_KEYBOARD, row.control);
+            if (scope == SETTINGS_CLEAR_ALL || scope == SETTINGS_CLEAR_GAMEPAD)
+                input_clear(s->input, ZI_PROFILE_GAMEPAD, row.control);
+        }
+    } else if (row.kind == SETTINGS_ROW_ITEM && row.page == SETTINGS_PAGE_SOURCES) {
+        if (!row.program.empty())
+            input_program_clear(s->input, row.program);
+        else
+            input_clear(s->input, s->device, row.control);
+    }
+}
+
 std::vector<std::string> settings_gamepads(SettingsRows *s) {
     ZiDeviceInfo pads[16];
     const int count = std::min(zi_gamepad_list(pads, 16), 16);

@@ -122,8 +122,9 @@ struct Session {
      * a hidden or a deterministic run, whose windows have no focus to lose. */
     ZcfgOption *pause_unfocused = nullptr;
     ZcfgOption *background_gamepad_option = nullptr; /* input.background_gamepad */
-    bool unfocused = false;          /* the window lost the focus and has not had it back */
-    bool background_gamepad = false; /* gamepad events allowed while the window has lost the focus */
+    bool unfocused = false;            /* the window lost the focus and has not had it back */
+    bool background_gamepad = false;   /* gamepad events allowed while the window has lost the focus */
+    bool background_execution = false; /* OS background CPU/timer throttling opted out while running unfocused */
     uint64_t shot_frame = 0; /* the logic frame at which a camera shot asked for in a pause is saved, 0 for none */
     bool pause_loop = false; /* a pause loop of the main turn holds the sound outputs paused */
     /* The window is one a person looks at: pictures are presented only while it can be seen. */
@@ -144,6 +145,8 @@ struct Session {
     std::vector<std::string> notices_shown;   /* what the overlay shows now */
     std::map<int, std::string> pad_names;     /* the connected gamepads by device, for the notice when one goes */
     AutosaveRuntime *game_autosave = nullptr; /* the automatic save of the game */
+    bool overlay_set = false;                 /* the render context currently holds a non-null overlay list */
+    bool debug_geometry_set = false;          /* the render context currently holds world debug geometry */
 };
 
 /* Whether a button of a gamepad drives a control of the game in the profile in effect for that
@@ -580,12 +583,29 @@ uint64_t hash_game_memory(size_t bytes) {
     return hash;
 }
 
+/* Hide the mouse cursor over the game window during gameplay (in windowed, borderless, and
+ * exclusive fullscreen modes) whenever the window has focus and neither the settings menu nor the
+ * debug overlay is open. Restore it immediately on focus loss or when opening UI. */
+void update_cursor(Session *s) {
+    if (!s->window || !s->follow_window)
+        return;
+    if (zp_window_relative_mouse(s->window))
+        return;
+    const bool ui_open = game_menu_is_open(s->menu) || (s->overlay && zdbg_overlay_active(s->overlay));
+    const bool focused = !s->unfocused && zp_window_focused(s->window);
+    zp_set_cursor_visible(ui_open || !focused);
+}
+
 /* One event of the platform layer. Returns false for the request to quit. */
 bool handle_event(Session *s, ZpEvent &event) {
-    if (event.type == ZP_EVENT_FOCUS_LOST)
+    if (event.type == ZP_EVENT_FOCUS_LOST) {
         s->unfocused = true;
-    if (event.type == ZP_EVENT_FOCUS_GAINED)
+        update_cursor(s);
+    }
+    if (event.type == ZP_EVENT_FOCUS_GAINED) {
         s->unfocused = false;
+        update_cursor(s);
+    }
     if (s->unfocused && !s->background_gamepad && event.type == ZP_EVENT_GAMEPAD_BUTTON && event.c)
         return true;
     const bool press = event.type == ZP_EVENT_KEY_DOWN || event.type == ZP_EVENT_TEXT ||
@@ -626,7 +646,7 @@ bool handle_event(Session *s, ZpEvent &event) {
         if (!used) {
             if (game_menu_event(s->menu, &event) && press)
                 return true;
-            used = press;
+            used = press || event.type == ZP_EVENT_GAMEPAD_AXIS;
         } else if (release) {
             /* Releases still reach the settings overlay even if a debug panel captured the pointer or
              * keyboard, so a held value arrow or RmlUi button cannot stay stuck repeating. */
@@ -635,8 +655,11 @@ bool handle_event(Session *s, ZpEvent &event) {
     }
     if (event.type == ZP_EVENT_RESIZED)
         zr_context_resize(s->render, event.a, event.b);
-    if (event.type == ZP_EVENT_DISPLAY_CHANGED && s->display)
-        display_on_display_changed(s->display);
+    if (event.type == ZP_EVENT_DISPLAY_CHANGED) {
+        if (s->display)
+            display_on_display_changed(s->display);
+        speed_on_display_changed();
+    }
     /* The program's own controls (program_controls.h): the overlay, the settings page, the window mode,
      * the tester tools' speed keys and the free camera, and whatever else is registered there. A press
      * that one of them uses goes no further. */
@@ -677,12 +700,18 @@ bool handle_event(Session *s, ZpEvent &event) {
     return event.type != ZP_EVENT_QUIT;
 }
 
-/* While the game keeps running in the background (video.pause_unfocused is off) and the player has
- * opted in (input.background_gamepad), keep delivering controller inputs so a player who clicks
- * onto another monitor can still play with a gamepad. Keyboard and mouse still follow window focus. */
+/* While the game keeps running in the background (video.pause_unfocused is off), opt out of OS
+ * background CPU/timer throttling (e.g. Windows 11 EcoQoS) and, when the player has opted in
+ * (input.background_gamepad), keep delivering controller inputs for multi-monitor setups. Keyboard
+ * and mouse still follow window focus. */
 void update_background_gamepad(Session *s) {
-    const bool allow = s->pause_unfocused && s->background_gamepad_option && !s->no_input && !s->replay &&
-                       !zcfg_get_bool(s->pause_unfocused) && zcfg_get_bool(s->background_gamepad_option);
+    const bool run_unfocused = s->pause_unfocused && !zcfg_get_bool(s->pause_unfocused);
+    if (run_unfocused != s->background_execution) {
+        s->background_execution = run_unfocused;
+        zp_set_background_execution(run_unfocused);
+    }
+    const bool allow = run_unfocused && s->background_gamepad_option && !s->no_input && !s->replay &&
+                       zcfg_get_bool(s->background_gamepad_option);
     if (allow == s->background_gamepad)
         return;
     s->background_gamepad = allow;
@@ -698,6 +727,7 @@ bool pause_while_unfocused(Session *s) {
     if (!s->pause_unfocused || !s->unfocused || !zcfg_get_bool(s->pause_unfocused))
         return true;
     update_background_gamepad(s);
+    update_cursor(s);
     zlog_write(s->log, ZLOG_INFO, "the window lost the focus: the game pauses until it has it back");
     za_dev_pause_outputs(true);
     detectors_pause(true, "paused while the window has lost the focus");
@@ -751,12 +781,30 @@ void set_picture_rect(Session *s) {
 }
 
 /* Builds the overlay and gives it to the renderer, with the world drawing's geometry that the
- * scene in front hides. Both go with the next frame the game draws, from the camera this turn sees. */
+ * scene in front hides. Both go with the next frame the game draws, from the camera this turn sees.
+ * When only passive status/notice text is shown and unchanged, keep the cached overlay list on the
+ * renderer without calling zr_context_finish() or rebuilding ImGui every turn. */
 void set_overlay(Session *s) {
-    if (zdbg_overlay_drawn(s->overlay))
-        zr_context_finish(s->render);
-    zr_context_set_overlay(s->render, zdbg_overlay_build(s->overlay));
-    zr_context_set_debug_geometry(s->render, zdbg_world_any_on() ? zdbg_world_geometry() : nullptr);
+    const bool drawn = zdbg_overlay_drawn(s->overlay);
+    if (!drawn) {
+        if (s->overlay_set) {
+            zr_context_set_overlay(s->render, nullptr);
+            s->overlay_set = false;
+        }
+    } else {
+        const bool needs_build = zdbg_overlay_needs_build(s->overlay);
+        if (needs_build || !s->overlay_set) {
+            if (needs_build)
+                zr_context_finish(s->render);
+            zr_context_set_overlay(s->render, zdbg_overlay_build(s->overlay));
+            s->overlay_set = true;
+        }
+    }
+    const bool world_on = zdbg_world_any_on();
+    if (world_on || s->debug_geometry_set) {
+        zr_context_set_debug_geometry(s->render, world_on ? zdbg_world_geometry() : nullptr);
+        s->debug_geometry_set = world_on;
+    }
 }
 
 /* While the game is paused (the Speed panel, its keys or a speed action), the game's threads wait
@@ -794,6 +842,7 @@ bool hold_while_paused(Session *s) {
             set_overlay(s);
             zr_context_present_last(s->render);
         }
+        update_cursor(s);
         /* A capture asked for at the frame the game holds at shows the window while paused. */
         if (!s->capture_path.empty())
             take_captures(s, zr_context_submitted(s->render));
@@ -939,6 +988,7 @@ bool service(void *user) {
         keep_running = keep_running && !game_menu_quits(s->menu);
         set_overlay(s);
     }
+    update_cursor(s);
     perf_stats_turn(s->stats);
     debug_turn(s->debug, s->step || s->replay, s->unfocused, game_menu_is_open(s->menu));
     if (s->game_autosave)
@@ -1507,6 +1557,8 @@ int app_run_session(const AppArgs &args) {
         if (s.input)
             input_stop(s.input);
         zp_gamepad_set_background_events(false);
+        zp_set_background_execution(false);
+        zp_set_cursor_visible(true);
         zdbg_freecam_set_platform(nullptr, nullptr);
         zdbg_freecam_set_save(nullptr, nullptr);
         if (s.render)
@@ -1730,6 +1782,8 @@ int app_run_session(const AppArgs &args) {
     s.disc_packs = nullptr;
     display_stop(s.display);
     zp_gamepad_set_background_events(false);
+    zp_set_background_execution(false);
+    zp_set_cursor_visible(true);
     zp_set_window_hold_callback(nullptr, nullptr);
     audio_stop(s.audio);
     input_stop(input);
