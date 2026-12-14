@@ -357,6 +357,52 @@ enum {
     ZGAME_QUICK_HEAL_SKILLS_FIRST = 1,
 };
 
+enum {
+    ZGAME_QUICK_HEAL_PREVIEW_MAX_ITEMS = 16,
+    ZGAME_QUICK_HEAL_PREVIEW_MAX_SKILLS = 16,
+    ZGAME_QUICK_HEAL_PREVIEW_MAX_MEMBERS = 16,
+    ZGAME_QUICK_HEAL_NAME_SIZE = 64,
+};
+
+typedef struct ZGameQuickHealItemPreview {
+    char name[ZGAME_QUICK_HEAL_NAME_SIZE];
+    int used;
+    int stock_before;
+    int stock_after;
+} ZGameQuickHealItemPreview;
+
+typedef struct ZGameQuickHealSkillPreview {
+    char caster[ZGAME_QUICK_HEAL_NAME_SIZE];
+    char name[ZGAME_QUICK_HEAL_NAME_SIZE];
+    int casts;
+    int ep_cost;
+    int caster_ep_before;
+    int caster_ep_after;
+} ZGameQuickHealSkillPreview;
+
+typedef struct ZGameQuickHealMemberPreview {
+    char name[ZGAME_QUICK_HEAL_NAME_SIZE];
+    int hp_before;
+    int hp_after;
+    int max_hp;
+} ZGameQuickHealMemberPreview;
+
+/* Dry-run preview of a field quick heal, with game-localized item, skill, and character names. */
+typedef struct ZGameQuickHealPreview {
+    int outcome;  /* ZGAME_QUICK_HEAL_* */
+    int priority; /* ZGAME_QUICK_HEAL_ITEMS_FIRST or ZGAME_QUICK_HEAL_SKILLS_FIRST */
+    int items_used;
+    int skills_used;
+    int ep_spent;
+    int hp_restored;
+    int item_count;
+    ZGameQuickHealItemPreview items[ZGAME_QUICK_HEAL_PREVIEW_MAX_ITEMS];
+    int skill_count;
+    ZGameQuickHealSkillPreview skills[ZGAME_QUICK_HEAL_PREVIEW_MAX_SKILLS];
+    int member_count;
+    ZGameQuickHealMemberPreview members[ZGAME_QUICK_HEAL_PREVIEW_MAX_MEMBERS];
+} ZGameQuickHealPreview;
+
 typedef struct ZGameRunArgs {
     ZfsSystem *files; /* the game's packs are mounted */
     ZcfgRegistry *config;
@@ -414,6 +460,12 @@ typedef struct ZGameRunArgs {
      * which keys the game's saves, or null when the program could not tell (the game then takes
      * the program its code follows). */
     const char *program;
+    /* Whether quick heal should show a native in-game confirmation dialog before spending items/EP
+     * (the setting field.quick_heal_confirm). Null defaults to false. */
+    bool (*quick_heal_confirm_on)(void *user);
+    /* Reports a detailed quick-heal outcome (including item and skill names) for the top-right
+     * notice when field.quick_heal_notice is on. May be null (falls back to quick_heal_notice). */
+    void (*quick_heal_notice_detail)(void *user, const ZGameQuickHealPreview *preview);
 } ZGameRunArgs;
 
 /* The picture additions of ZGameModule.picture_additions. */

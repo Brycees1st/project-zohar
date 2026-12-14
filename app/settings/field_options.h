@@ -7,6 +7,7 @@
 struct FieldOptions {
     ZcfgOption *quick_heal = nullptr;          /* field.quick_heal: press R3 in the field to heal the party to max HP */
     ZcfgOption *quick_heal_priority = nullptr; /* field.quick_heal_priority: items or skills first */
+    ZcfgOption *quick_heal_confirm = nullptr;  /* field.quick_heal_confirm: show confirmation dialog before healing */
     ZcfgOption *quick_heal_notice = nullptr;   /* field.quick_heal_notice: show the overlay notice after quick heal */
 };
 

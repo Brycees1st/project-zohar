@@ -925,10 +925,11 @@ bool save_anywhere_on(void *user) {
     return g_save_anywhere && zcfg_get_bool(g_save_anywhere);
 }
 
-/* ZGameRunArgs.quick_heal_on and quick_heal_priority. */
+/* ZGameRunArgs.quick_heal_on, quick_heal_priority, quick_heal_confirm_on. */
 ZcfgOption *g_quick_heal = nullptr;
 ZcfgOption *g_quick_heal_priority = nullptr;
 ZcfgOption *g_quick_heal_notice = nullptr;
+ZcfgOption *g_quick_heal_confirm = nullptr;
 bool quick_heal_on(void *user) {
     (void)user;
     return g_quick_heal && zcfg_get_bool(g_quick_heal);
@@ -938,6 +939,10 @@ int quick_heal_priority(void *user) {
     return g_quick_heal_priority && zcfg_get_int(g_quick_heal_priority) == ZGAME_QUICK_HEAL_SKILLS_FIRST
                ? ZGAME_QUICK_HEAL_SKILLS_FIRST
                : ZGAME_QUICK_HEAL_ITEMS_FIRST;
+}
+bool quick_heal_confirm_on(void *user) {
+    (void)user;
+    return g_quick_heal_confirm && zcfg_get_bool(g_quick_heal_confirm);
 }
 
 /* ZGameRunArgs.quick_heal_notice: formats the outcome in the interface language and queues it for
@@ -980,6 +985,57 @@ void quick_heal_notice(void *user, int outcome, int items_used, int ep_spent) {
         break;
     default: return;
     }
+    std::lock_guard<std::mutex> lock(s->pending_notices_mutex);
+    s->pending_notices.push_back(std::move(text));
+}
+
+/* ZGameRunArgs.quick_heal_notice_detail: richer post-heal notice naming actual items and skills used. */
+void quick_heal_notice_detail(void *user, const ZGameQuickHealPreview *preview) {
+    Session *s = static_cast<Session *>(user);
+    if (!s || !s->overlay || !preview || (g_quick_heal_notice && !zcfg_get_bool(g_quick_heal_notice)))
+        return;
+    if (preview->outcome != ZGAME_QUICK_HEAL_FULL && preview->outcome != ZGAME_QUICK_HEAL_PARTIAL) {
+        quick_heal_notice(user, preview->outcome, preview->items_used, preview->ep_spent);
+        return;
+    }
+    std::vector<std::string> parts;
+    for (int i = 0; i < preview->item_count; i++) {
+        const ZGameQuickHealItemPreview &it = preview->items[i];
+        if (!it.name[0])
+            continue;
+        std::string entry = it.name;
+        if (it.used > 1)
+            entry += " \xC3\x97" + std::to_string(it.used);
+        parts.push_back(std::move(entry));
+    }
+    for (int i = 0; i < preview->skill_count; i++) {
+        const ZGameQuickHealSkillPreview &sk = preview->skills[i];
+        if (!sk.name[0])
+            continue;
+        std::string entry = sk.caster[0] ? (std::string(sk.caster) + " \xC2\xB7 " + sk.name) : std::string(sk.name);
+        if (sk.casts > 1)
+            entry += " \xC3\x97" + std::to_string(sk.casts);
+        if (sk.ep_cost > 0)
+            entry += " (-" + std::to_string(sk.ep_cost) + " EP)";
+        parts.push_back(std::move(entry));
+    }
+    if (parts.empty()) {
+        quick_heal_notice(user, preview->outcome, preview->items_used, preview->ep_spent);
+        return;
+    }
+    std::string detail;
+    const size_t shown = std::min<size_t>(parts.size(), 3);
+    for (size_t i = 0; i < shown; i++) {
+        if (i > 0)
+            detail += ", ";
+        detail += parts[i];
+    }
+    if (parts.size() > shown)
+        detail += ", " + ui_format("quick_heal.notice.more", {std::to_string(parts.size() - shown)});
+    std::string text = ui_format(
+        preview->outcome == ZGAME_QUICK_HEAL_FULL ? "quick_heal.notice.healed_detail"
+                                                  : "quick_heal.notice.partial_detail",
+        {detail});
     std::lock_guard<std::mutex> lock(s->pending_notices_mutex);
     s->pending_notices.push_back(std::move(text));
 }
@@ -1788,9 +1844,12 @@ int app_run_session(const AppArgs &args) {
     g_quick_heal = field_options.quick_heal;
     g_quick_heal_priority = field_options.quick_heal_priority;
     g_quick_heal_notice = field_options.quick_heal_notice;
+    g_quick_heal_confirm = field_options.quick_heal_confirm;
     run.quick_heal_on = quick_heal_on;
     run.quick_heal_priority = quick_heal_priority;
     run.quick_heal_notice = quick_heal_notice;
+    run.quick_heal_confirm_on = quick_heal_confirm_on;
+    run.quick_heal_notice_detail = quick_heal_notice_detail;
     run.program = data_identity.program[0] ? data_identity.program : nullptr;
     /* The game's own arguments, after its id in the place of a program name. */
     std::vector<const char *> game_argv;
@@ -1815,6 +1874,7 @@ int app_run_session(const AppArgs &args) {
     g_quick_heal = nullptr;
     g_quick_heal_priority = nullptr;
     g_quick_heal_notice = nullptr;
+    g_quick_heal_confirm = nullptr;
     heap_trim_stop(heap_trim);
     zdbg_freecam_set_save(nullptr, nullptr);
     detectors_end();

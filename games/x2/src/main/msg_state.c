@@ -14,6 +14,7 @@
 #include "main/msg_window_scroll.h"
 #include "main/msg_window_advance.h"
 #include "main/timecode_hms.h"
+#include "x2_quick_heal.h"
 
 /* Message-system state. msgWindow is the window object, msgChoice the choice
  * object and msgPanel the panel object; the init, close and show functions
@@ -38,6 +39,7 @@ void x2_msgStateReset(void) {
     x2_msgSlotIndex = -1;
     x2_msgChoiceTimer = 0;
     x2_talkStateReset();
+    x2_quick_heal_dialog_reset();
 }
 
 /* Same reset as msgStateReset, and the panel object is initialised too. */
@@ -51,6 +53,7 @@ void x2_msgResetAll(void) {
     x2_msgSlotIndex = -1;
     x2_msgChoiceTimer = 0;
     x2_talkStateReset();
+    x2_quick_heal_dialog_reset();
 }
 
 void x2_msgGameFlagClearUnlessKept(void) {
