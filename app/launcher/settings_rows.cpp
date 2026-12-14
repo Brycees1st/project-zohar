@@ -532,6 +532,11 @@ void add_saves(SettingsRows *s, std::vector<SettingsRow> *rows) {
         rows->push_back(named_row(SETTINGS_ROW_LINK, "launcher.saves.import", SETTINGS_LINK_IMPORT));
         rows->back().game = game.id;
         rows->back().about = ui_text("launcher.saves.import_help");
+        rows->push_back(named_row(SETTINGS_ROW_LINK, "launcher.saves.export_all", SETTINGS_LINK_EXPORT_ALL));
+        rows->back().game = game.id;
+        rows->back().about = ui_text("launcher.saves.export_all_help");
+        rows->back().off = std::none_of(game.slots.begin(), game.slots.end(),
+                                        [](const SaveFilesSlot &slot) { return slot.can_export; });
         for (const SaveFilesSlot &slot : game.slots) {
             rows->push_back(named_row(SETTINGS_ROW_ITEM, slot.name, SETTINGS_LINK_EXPORT));
             rows->back().text = slot.state;

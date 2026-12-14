@@ -40,6 +40,7 @@ enum SettingsLink {
     SETTINGS_LINK_DEFAULT,     /* the page's control, the device's bindings or the program's controls as they came */
     SETTINGS_LINK_IMPORT,   /* import saves into the row's game */
     SETTINGS_LINK_EXPORT,   /* export the row's save */
+    SETTINGS_LINK_EXPORT_ALL, /* export every save of the row's game into a card image */
     SETTINGS_LINK_LICENSES  /* open the row's folder of licenses */
 };
 

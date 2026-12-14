@@ -130,7 +130,7 @@ A tab for each category is at the top. Q and E, the shoulder buttons or a click 
 | Saves | The automatic save, save anywhere, and Import and export saves |
 | Advanced | The graphics backend, the tester tools, the folder for the dumped pictures, each game's debugging options, and the licenses of the program and its third-party components. Choosing a component opens the folder of its licenses |
 
-**Import and export saves** lists the saves of each game whose data is there, the autosave and each used slot with the date it was saved, in the computer's time zone. Import saves asks for a file (a memory card image, a `.psu` or a `.max` file) or a card folder, and imports every save of that game into the slots of the same numbers. When some of those slots are in use, it asks before it replaces them. Choosing a save exports it: the kind of file chosen in the system's dialog, or the name's extension, decides between a `.psu` file and a card image (`.ps2`, `.mcd`, `.mc2` or `.bin`), which gets the save added or is made as a new 8 MB card. To put several saves on one card, export each of them to the same card image. When the card image is chosen and the name still ends in `.psu`, the card gets the extension `.ps2`.
+**Import and export saves** lists the saves of each game whose data is there, the autosave and each used slot with the date it was saved, in the computer's time zone. Import saves asks for a file (a memory card image, a `.psu` or a `.max` file) or a card folder, and imports every save of that game into the slots of the same numbers. When some of those slots are in use, it asks before it replaces them. Export memory card puts every used slot of the game into one card image (`.ps2`, `.mcd`, `.mc2` or `.bin`), without the autosave. A card image that is already there gets the saves added, replacing those of the same slots, else a new 8 MB card is made. When the card has no room for all of them, the launcher says how many it took. Choosing a save exports it alone: the launcher asks whether to write a `.psu` file or into a card image, and then for the name. A name with the extension of the other kind decides the kind, except that a card image is never named `.psu`: it gets `.ps2` instead.
 
 ### The Mods screen
 
@@ -166,7 +166,7 @@ These words are for tests and pictures of a hidden run, which cannot be driven b
 | `down=N` | Moves N rows down on the screen that the other words open |
 | `mouse=XxY`, `click=XxY` | Holds the pointer at that point of the window, or clicks there once |
 | `add=PATH`, `remove=ID`, `yes` | With `mods`: adds that mod folder or pack as if the system's chooser had returned it, or asks to remove the mod with that id. `yes` answers the question that follows (Replace, Remove) at once |
-| `import=PATH`, `export=SLOT:PATH` | With `saves=ID`, the game: imports that source, or exports that slot to that file, as if the system's chooser had returned the path |
+| `import=PATH`, `export=SLOT:PATH`, `export=all:PATH` | With `saves=ID`, the game: imports that source, exports that slot to that file, or exports every save into that card image, as if the system's chooser had returned the path |
 | `disc=PATH`, `free=BYTES` | With `setup=ID`: acts as if the system's chooser had returned that disc. `free=BYTES` is the free space a conversion finds |
 
 ## Settings
