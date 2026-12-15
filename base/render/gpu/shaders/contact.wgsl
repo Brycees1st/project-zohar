@@ -478,7 +478,7 @@ fn shadow_recv_is_open(uv: vec2f, off: vec2f, feather_uv: f32, recv_depth: f32,
     let g = textureGather(shadow_receiver, shadow_sampler, gather_pt, layer);
     let d = recv_depth + dot(slope_uv, off);
     let open4 = (g < vec4f(0.99999)) & (g >= vec4f(d));
-    return dot(select(vec4f(0.0), vec4f(1.0), open4), vec4f(1.0)) >= 3.0;
+    return u32(open4.x) + u32(open4.y) + u32(open4.z) + u32(open4.w) >= 3u;
 }
 
 fn shadow_recv_refine(uv: vec2f, dir: vec2f, lo_in: f32, hi_in: f32, feather_uv: f32,
@@ -511,7 +511,7 @@ fn shadow_receiver_keep(uv: vec2f, depth: f32, recv_depth: f32, halo: f32, k: u3
     let gather_pt = (floor(uv * size - vec2f(0.5)) + vec2f(1.0)) * inv_size;
     let g = textureGather(shadow_receiver, shadow_sampler, gather_pt, k);
     let open_here = (g >= vec4f(recv_depth)) & (g < vec4f(0.99999));
-    if (dot(select(vec4f(0.0), vec4f(1.0), open_here), vec4f(1.0)) >= 3.0) {
+    if (u32(open_here.x) + u32(open_here.y) + u32(open_here.z) + u32(open_here.w) >= 3u) {
         return 1.0;
     }
     var min_recv = min(min(g.x, g.y), min(g.z, g.w));
