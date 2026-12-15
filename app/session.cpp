@@ -415,7 +415,16 @@ int save_camera_shot(void *user, const ZdbgFreecamPose *pose, char *result, size
             s->game, *pose,
             [s](const std::string &path) {
                 const Picture picture = read_game_picture(s->render);
-                return !picture.rgba.empty() && write_picture(path, picture, s->log);
+                if (picture.rgba.empty() || !write_picture(path, picture, s->log))
+                    return false;
+                /* The world layers are drawn over the window, never into the game picture: with one on, the
+                 * window's picture goes beside it, with the layers (and the panels on screen). */
+                if (zdbg_world_any_on()) {
+                    const Picture window = read_window_picture(s->render);
+                    if (!window.rgba.empty())
+                        write_picture(path.substr(0, path.size() - 4) + "-window.png", window, s->log);
+                }
+                return true;
             },
             &text);
     std::snprintf(result, size, "%s", text.c_str());
