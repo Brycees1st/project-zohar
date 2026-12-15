@@ -50,7 +50,7 @@ struct Codes {
     int page_up, page_down;
     int pad_up, pad_down, pad_left, pad_right, pad_south, pad_east, pad_west, pad_north, pad_prev, pad_next;
     int axis_x, axis_y, raxis_x, raxis_y;
-    int remove, home, end;
+    int remove, home, end, paste;
     int pad_start, pad_select;
 };
 
@@ -61,6 +61,7 @@ Codes read_codes() {
     c.remove = source_code("key:Delete");
     c.home = source_code("key:Home");
     c.end = source_code("key:End");
+    c.paste = source_code("key:V");
     c.page_up = source_code("key:PageUp");
     c.page_down = source_code("key:PageDown");
     c.left = source_code("key:Left");
@@ -646,6 +647,11 @@ bool field_key(LauncherHome *h, int code) {
     for (const auto &k : kKeys)
         if (code == k.code)
             press_key(h->context, k.key);
+    /* Pasting, a password from a password manager for one: RmlUi reads the clipboard on Control+V. */
+    if (code == c.paste && zp_shortcut_key_held()) {
+        h->context->ProcessKeyDown(Rml::Input::KI_V, Rml::Input::KM_CTRL);
+        h->context->ProcessKeyUp(Rml::Input::KI_V, Rml::Input::KM_CTRL);
+    }
     return true;
 }
 

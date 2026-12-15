@@ -639,6 +639,14 @@ void zp_window_text_input(ZpWindow *w, bool enabled) {
         SDL_StopTextInput(w->window);
 }
 
+bool zp_shortcut_key_held(void) {
+#ifdef __APPLE__
+    return (SDL_GetModState() & SDL_KMOD_GUI) != 0;
+#else
+    return (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
+#endif
+}
+
 void zp_window_set_relative_mouse(ZpWindow *w, bool enabled) {
     if (w && w->window)
         SDL_SetWindowRelativeMouseMode(w->window, enabled);

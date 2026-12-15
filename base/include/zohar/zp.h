@@ -147,6 +147,8 @@ bool zp_window_focused(ZpWindow *w);
 /* The platform library's own window object, for code that must hand it on (the debug overlay). */
 void *zp_window_library_handle(ZpWindow *w);
 void zp_window_text_input(ZpWindow *w, bool enabled);
+/* Whether the key of the system's shortcuts is held: Command on macOS, Control elsewhere. */
+bool zp_shortcut_key_held(void);
 /* Relative mouse mode: the pointer is hidden and held inside the window, and every motion arrives
  * as dx, dy of ZP_EVENT_MOUSE_MOVE with no limit at the window's edges. Off gives the pointer
  * back where it was. */
