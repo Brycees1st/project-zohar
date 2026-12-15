@@ -104,14 +104,16 @@ void screen(const ZrViewParams &view, float x, float y, float z, int32_t out[3])
     out[2] = to_fixed(view.screen_offset[2] + z * view.screen_scale[2], 0);
 }
 
-/* A vertex from its screen position: the drawing space's 16 bits of x and y less the drawing
- * origin, the depth clamped or cut to 24 bits. */
+/* A vertex from its screen position: signed x and y in sixteenths less the drawing origin (kept
+ * full-width rather than masked to 16 bits, because widescreen cameras scale screen_scale.x past
+ * 2048 so valid in-view coordinates can lie outside [0, 4096)), the depth clamped or cut to 24
+ * bits. */
 Zr2dVertex vertex(const ZrViewParams &view, const int32_t s[3], bool clamp_depth, const ZrEffectVertex &in, float q) {
     const int32_t origin_x = static_cast<int32_t>(view.draw_origin[0] * 16.0f);
     const int32_t origin_y = static_cast<int32_t>(view.draw_origin[1] * 16.0f);
     Zr2dVertex v = {};
-    v.x = static_cast<int32_t>(static_cast<uint32_t>(s[0]) & 0xFFFFu) - origin_x;
-    v.y = static_cast<int32_t>(static_cast<uint32_t>(s[1]) & 0xFFFFu) - origin_y;
+    v.x = static_cast<int32_t>(static_cast<uint32_t>(s[0]) - static_cast<uint32_t>(origin_x));
+    v.y = static_cast<int32_t>(static_cast<uint32_t>(s[1]) - static_cast<uint32_t>(origin_y));
     if (clamp_depth)
         v.z = s[2] < 0 ? 0u : (s[2] > 0xFFFFFF ? 0xFFFFFFu : static_cast<uint32_t>(s[2]));
     else
