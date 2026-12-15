@@ -43,6 +43,8 @@ extern const char *x3_gXcMdlMapCfTstNames[];
 extern const char *x3_gXcMdlMapCfChkNames[];
 
 #define XC_TABLE_END 284
+/* The key table of the common effect packages (ef\esp\default.esp and ef\esp\cfdef.esp). */
+#define XC_KEY_TABLE_EF_ESP 0x04000000u
 /* The key table of the minigame files (mg1\). */
 #define XC_KEY_TABLE_MINIGAME 0x10000000u
 
@@ -274,13 +276,53 @@ void x3_xcBlockClear(void *clearedBlock) {
     memset(clearedBlock, 0, sizeof(XcLoadCommand));
 }
 
+/* Builds the path for key without the language folder (e.g. "ef\esp\cfdef.esp"), for releases such as
+ * SLPS-25640 that keep a common effect package directly under ef\esp\ rather than ef\esp\<lang>\.
+ * Returns buffer when key belongs to a localized table and resolves to an entry, else 0. */
+static char *xcKeyBuildUnlocalizedPath(char *buffer, s32 key) {
+    s32 index = key & XC_KEY_INDEX_MASK;
+    u32 i;
+    XcKeyRecord *record = x3_gXcKeyRecords;
+
+    buffer[0] = 0;
+    for (i = 0; i < XC_KEY_RECORD_COUNT; i++, record++) {
+        if (record->key == (u32)(key & XC_KEY_ID_MASK)) {
+            if (record->appendText == 0 || record->maxIndex < index || xcKeyEntry(record, index) == 0) {
+                return 0;
+            }
+            strcpy(buffer, record->indexedTable[0]);
+            strcat(buffer, record->indexedTable[index]);
+            strcat(buffer, record->suffix);
+            return buffer;
+        }
+    }
+    return 0;
+}
+
+/* Resolves the load path of key: the standard path from xcKeyBuildFilePath first, falling back to
+ * the unlocalized ef\esp\<name> path for common effect packages when the language subfolder copy is
+ * not present in the mounted packs. */
+static char *xcResolveLoadPath(char *buffer, s32 key) {
+    if (x3_xcKeyBuildFilePath(buffer, key) == 0) {
+        return 0;
+    }
+    if ((u32)(key & XC_KEY_ID_MASK) == XC_KEY_TABLE_EF_ESP && x3_xglCdGetAlignedFileSize(buffer) < 0) {
+        char fallback[0x80];
+
+        if (xcKeyBuildUnlocalizedPath(fallback, key) != 0 && x3_xglCdGetAlignedFileSize(fallback) >= 0) {
+            strcpy(buffer, fallback);
+        }
+    }
+    return buffer;
+}
+
 /* Queues a read of the file named by command->key into command->buffer. Returns 0 when the key has no name, else the
  * result of xglCdReadRecordPrepare. */
 int x3_xcLoadFile(XcLoadCommand *command) {
     char name[0x80];
     CdFileRequest fileRequest;
 
-    if (x3_xcKeyBuildFilePath(name, command->key) == 0) {
+    if (xcResolveLoadPath(name, command->key) == 0) {
         return 0;
     }
     x3_xglCdFileRequestClear(&fileRequest);
@@ -304,7 +346,7 @@ void *x3_xcLoadToPool(XcLoadCommand *command) {
     void *fileBuffer;
     s32 fileSize;
 
-    if (x3_xcKeyBuildFilePath(name, command->key) == 0) {
+    if (xcResolveLoadPath(name, command->key) == 0) {
         return 0;
     }
     fileSize = x3_xglCdGetAlignedFileSize(name);
