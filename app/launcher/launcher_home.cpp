@@ -633,8 +633,21 @@ void stop_held(LauncherHome *h, Move move) {
         h->held = MOVE_NONE;
 }
 
+/* Whether a key press is the system's paste shortcut: Command+V on macOS, Control+V elsewhere. AltGr holds Control
+ * and Alt at once and types a character (@ on several layouts), so a press with Alt is not a paste. */
+bool paste_press(const Codes &c, const ZpEvent &event) {
+    if (event.a != c.paste || event.b)
+        return false;
+#ifdef __APPLE__
+    return (event.c & (ZP_KEY_MOD_GUI | ZP_KEY_MOD_CTRL | ZP_KEY_MOD_ALT)) == ZP_KEY_MOD_GUI;
+#else
+    return (event.c & (ZP_KEY_MOD_CTRL | ZP_KEY_MOD_ALT | ZP_KEY_MOD_GUI)) == ZP_KEY_MOD_CTRL;
+#endif
+}
+
 /* A key of the field that is typed in. Returns false for one that moves on: Enter, Escape, Up, Down, Tab. */
-bool field_key(LauncherHome *h, int code) {
+bool field_key(LauncherHome *h, const ZpEvent &event) {
+    const int code = event.a;
     const Codes &c = h->codes;
     if (code == c.enter || code == c.keypad_enter || code == c.escape || code == c.up || code == c.down ||
         code == c.data)
@@ -647,8 +660,9 @@ bool field_key(LauncherHome *h, int code) {
     for (const auto &k : kKeys)
         if (code == k.code)
             press_key(h->context, k.key);
-    /* Pasting, a password from a password manager for one: RmlUi reads the clipboard on Control+V. */
-    if (code == c.paste && zp_shortcut_key_held()) {
+    /* Pasting, a password from a password manager for one: RmlUi reads the clipboard on Control+V. A held
+     * shortcut pastes once, not once for each repeat of the key. */
+    if (paste_press(c, event)) {
         h->context->ProcessKeyDown(Rml::Input::KI_V, Rml::Input::KM_CTRL);
         h->context->ProcessKeyUp(Rml::Input::KI_V, Rml::Input::KM_CTRL);
     }
@@ -1127,7 +1141,7 @@ bool home_event(LauncherHome *h, const ZpEvent *event) {
             zui_event(h->ui, event);
         return true;
     case ZP_EVENT_KEY_DOWN: {
-        if (field_focused(h) && field_key(h, event->a))
+        if (field_focused(h) && field_key(h, *event))
             return true;
         const Move move = key_move(c, event->a);
         if (move == MOVE_NONE)

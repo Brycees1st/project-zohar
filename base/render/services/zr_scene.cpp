@@ -198,6 +198,7 @@ struct Block {
     float local_max[3] = {0, 0, 0};
     bool bounds_valid = false;
     bool skin_bounds_valid = false;
+    bool animates = false; /* a run shows a material with a texture animation (computed in parse_model) */
     uint32_t skin_max_bone = 0;
     float skin_weight_slack = 0.0f;
     std::vector<BoneBound> skin_bones;
@@ -581,6 +582,8 @@ bool parse_model(ZrModel &m, const char *&error) {
                 error = "a run lies outside the vertices of its block";
                 return false;
             }
+            if (m.materials[run.material].frame_count != 0)
+                b.animates = true;
         }
         for (int k = 0; k < 8; k++) {
             if (!(o.arrays & kArrays[k].bit))
@@ -4200,9 +4203,6 @@ struct InputMatch {
     }
 };
 
-/* Gives to w the bytes of everything prepare_item reads of the item and the scene: the fields that
- * tell items apart most often first, and of the tables by material, the entries of the materials
- * of the block's runs. */
 /* The material whose texture a run shows: for a material with a texture animation, the frame of the
  * logic frame, one frame per logic frame from the first, so that it plays at the same pace at
  * every frame rate. */
@@ -4213,14 +4213,9 @@ uint32_t shown_material(const ZrModel *model, uint32_t material, uint64_t logic)
     return m.frame_first + static_cast<uint32_t>(logic % m.frame_count);
 }
 
-/* Whether a run of the block shows a texture animation. */
-bool block_animates(const ZrModel *model, const Block &block) {
-    for (uint32_t r = 0; r < block.info.run_count; r++)
-        if (model->materials[model->runs[block.info.first_run + r].material].frame_count != 0)
-            return true;
-    return false;
-}
-
+/* Gives to w the bytes of everything prepare_item reads of the item and the scene: the fields that
+ * tell items apart most often first, and of the tables by material, the entries of the materials
+ * of the block's runs. */
 template <typename Sink> void prepare_inputs(const Scene &scene, const ZrDrawItem &item, Sink &w) {
     w.value(item.family);
     w.value(item.variant);
@@ -4254,9 +4249,11 @@ template <typename Sink> void prepare_inputs(const Scene &scene, const ZrDrawIte
     w.value(item.flat_color);
     w.bytes(item.multiply_color, sizeof(item.multiply_color));
     w.value(item.transparency);
-    /* The frame of a texture animation changes the item's texture. */
-    if (block_animates(item.model, item.model->blocks[item.block]))
-        w.value(scene.logic);
+    /* The frame each texture animation shows changes the item's textures: the frames, not the logic frame,
+     * so that the set-up of a frame is taken again when the animation comes back to it. */
+    if (const Block &block = item.model->blocks[item.block]; block.animates)
+        for (uint32_t r = 0; r < block.info.run_count; r++)
+            w.value(shown_material(item.model, item.model->runs[block.info.first_run + r].material, scene.logic));
     if (item.projection)
         w.value(item.projection->kind);
     if (const ZrHighlightParams *h = item.highlight) {
@@ -8103,7 +8100,7 @@ void zr_scene_shadow_draw(ZrFrame *f, const ZrDrawItem *item, const float sphere
         if (count == 0)
             continue;
         /* The cut-outs of a texture animation follow its frame. */
-        const uint32_t shown = shown_material(model, run.material, zrt_clock_frame_count());
+        const uint32_t shown = shown_material(model, run.material, scene.logic);
         const Material &material = model->materials[shown];
         ZrImage *image = nullptr;
         float map[4] = {1.0f, 0.0f, 1.0f, 0.0f};
@@ -8307,7 +8304,7 @@ void record_shadow_receiver(ZrFrame *f, Scene &scene, ZrModel *model, const Bloc
         if (count == 0)
             continue;
         /* The cut-outs of a texture animation follow its frame. */
-        const uint32_t shown = shown_material(model, run.material, zrt_clock_frame_count());
+        const uint32_t shown = shown_material(model, run.material, scene.logic);
         const Material &material = model->materials[shown];
         ZrImage *image = nullptr;
         float map[4] = {1.0f, 0.0f, 1.0f, 0.0f};

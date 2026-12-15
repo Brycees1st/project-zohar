@@ -639,14 +639,6 @@ void zp_window_text_input(ZpWindow *w, bool enabled) {
         SDL_StopTextInput(w->window);
 }
 
-bool zp_shortcut_key_held(void) {
-#ifdef __APPLE__
-    return (SDL_GetModState() & SDL_KMOD_GUI) != 0;
-#else
-    return (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
-#endif
-}
-
 void zp_window_set_relative_mouse(ZpWindow *w, bool enabled) {
     if (w && w->window)
         SDL_SetWindowRelativeMouseMode(w->window, enabled);
@@ -796,7 +788,10 @@ int zp_poll_event(ZpEvent *out) {
             out->type = ZP_EVENT_KEY_DOWN;
             out->a = static_cast<int>(e.key.scancode);
             out->b = e.key.repeat ? 1 : 0;
-            out->c = (e.key.mod & SDL_KMOD_ALT) ? 1 : 0;
+            out->c = ((e.key.mod & SDL_KMOD_ALT) ? ZP_KEY_MOD_ALT : 0) |
+                     ((e.key.mod & SDL_KMOD_CTRL) ? ZP_KEY_MOD_CTRL : 0) |
+                     ((e.key.mod & SDL_KMOD_SHIFT) ? ZP_KEY_MOD_SHIFT : 0) |
+                     ((e.key.mod & SDL_KMOD_GUI) ? ZP_KEY_MOD_GUI : 0);
             return 1;
         case SDL_EVENT_KEY_UP:
             out->type = ZP_EVENT_KEY_UP;

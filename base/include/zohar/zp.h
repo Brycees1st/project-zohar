@@ -60,7 +60,7 @@ enum {
     ZP_EVENT_FOCUS_LOST,
     ZP_EVENT_RESIZED,         /* a = drawable width, b = drawable height */
     ZP_EVENT_DISPLAY_CHANGED, /* the window moved to another display or displays changed */
-    ZP_EVENT_KEY_DOWN,        /* a = scancode, b = repeat flag, c = 1 while an Alt key is held */
+    ZP_EVENT_KEY_DOWN,        /* a = scancode, b = repeat flag, c = the modifier keys held (ZP_KEY_MOD_) */
     ZP_EVENT_KEY_UP,          /* a = scancode */
     ZP_EVENT_TEXT,            /* text holds UTF-8 */
     ZP_EVENT_MOUSE_MOVE,      /* x, y in drawable pixels, dx, dy the motion since the last one */
@@ -71,6 +71,9 @@ enum {
     ZP_EVENT_GAMEPAD_BUTTON,  /* a = device id, b = button, c = down flag */
     ZP_EVENT_GAMEPAD_AXIS     /* a = device id, b = axis, c = value -32768..32767 */
 };
+
+/* The modifier keys held when a key went down (c of ZP_EVENT_KEY_DOWN). AltGr counts as Control and Alt. */
+enum { ZP_KEY_MOD_ALT = 1, ZP_KEY_MOD_CTRL = 2, ZP_KEY_MOD_SHIFT = 4, ZP_KEY_MOD_GUI = 8 };
 
 typedef struct ZpEvent {
     int type;
@@ -147,8 +150,6 @@ bool zp_window_focused(ZpWindow *w);
 /* The platform library's own window object, for code that must hand it on (the debug overlay). */
 void *zp_window_library_handle(ZpWindow *w);
 void zp_window_text_input(ZpWindow *w, bool enabled);
-/* Whether the key of the system's shortcuts is held: Command on macOS, Control elsewhere. */
-bool zp_shortcut_key_held(void);
 /* Relative mouse mode: the pointer is hidden and held inside the window, and every motion arrives
  * as dx, dy of ZP_EVENT_MOUSE_MOVE with no limit at the window's edges. Off gives the pointer
  * back where it was. */
