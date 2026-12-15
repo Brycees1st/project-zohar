@@ -88,6 +88,15 @@ target_include_directories(test_settings_rows PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 target_include_directories(test_settings_rows SYSTEM PRIVATE "${ZOHAR_RCHEEVOS_INCLUDE}")
 target_compile_definitions(test_settings_rows PRIVATE ZOHAR_VERSION="test")
 add_test(NAME test_settings_rows COMMAND test_settings_rows ${CMAKE_CURRENT_BINARY_DIR})
+add_executable(test_achievements_disc test_achievements_disc.cpp ${PROJECT_SOURCE_DIR}/app/achievements/achievements.cpp
+               ${PROJECT_SOURCE_DIR}/app/achievements/achievements_module.cpp
+               ${PROJECT_SOURCE_DIR}/app/settings/achievement_options.cpp
+               ${PROJECT_SOURCE_DIR}/app/settings/ui_strings.cpp)
+target_link_libraries(test_achievements_disc PRIVATE zohar_app_headers zohar_base zohar_lang zohar_warnings SDL3::SDL3)
+target_include_directories(test_achievements_disc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(test_achievements_disc SYSTEM PRIVATE "${ZOHAR_RCHEEVOS_INCLUDE}")
+target_compile_definitions(test_achievements_disc PRIVATE ZOHAR_VERSION="test")
+add_test(NAME test_achievements_disc COMMAND test_achievements_disc ${CMAKE_CURRENT_BINARY_DIR})
 add_executable(test_mods_rows test_mods_rows.cpp ${PROJECT_SOURCE_DIR}/app/mods/mods_rows.cpp
                ${PROJECT_SOURCE_DIR}/app/settings/settings_autosave.cpp ${PROJECT_SOURCE_DIR}/app/settings/texture_dump.cpp
                ${PROJECT_SOURCE_DIR}/app/settings/audio_options.cpp

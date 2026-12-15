@@ -1677,6 +1677,7 @@ int app_run_session(const AppArgs &args) {
         achievements.options = &achievement_options;
         achievements.game = game;
         achievements.variant = data_identity.variant;
+        achievements.program = data_identity.program;
         achievements.dump_path = args.achievements_dump;
         achievements.log = zlog_channel("achievements");
         s.achievements = achievements_start(achievements);

@@ -229,6 +229,21 @@ void RC_CCONV signed_in(int result, const char *, rc_client_t *client, void *) {
 
 } // namespace
 
+std::string achievements_disc_hash(const ZGameAchievements *game, const std::string &variant,
+                                   const std::string &program, int disc) {
+    if (!game || !game->discs)
+        return "";
+    if (!variant.empty())
+        for (int i = 0; i < game->disc_count; i++)
+            if (variant == game->discs[i].variant && disc == game->discs[i].disc)
+                return game->discs[i].hash;
+    if (!program.empty())
+        for (int i = 0; i < game->disc_count; i++)
+            if (program == game->discs[i].variant && disc == game->discs[i].disc)
+                return game->discs[i].hash;
+    return "";
+}
+
 AchievementsRun *achievements_start(const AchievementsStart &start) {
     if (!start.options || !on(start.options->enabled) || !start.game || !start.game->achievements || g_run)
         return nullptr;
@@ -245,11 +260,10 @@ AchievementsRun *achievements_start(const AchievementsStart &start) {
     if (!a->data_folder.empty())
         a->list_path = a->data_folder + "achievements/" + start.game->id + ".list";
     g_run = a;
-    for (int i = 0; i < a->game->disc_count; i++)
-        if (start.variant == a->game->discs[i].variant && start.disc == a->game->discs[i].disc)
-            a->hash = a->game->discs[i].hash;
+    a->hash = achievements_disc_hash(a->game, start.variant, start.program, start.disc);
     if (a->hash.empty()) {
-        zlog_write(a->log, ZLOG_INFO, "the data \"%s\" are of a disc without a set", start.variant.c_str());
+        const std::string label = !start.variant.empty() ? start.variant : start.program;
+        zlog_write(a->log, ZLOG_INFO, "the data \"%s\" are of a disc without a set", label.c_str());
         tell(ui_text("achievements.unknown_disc"));
         return a;
     }

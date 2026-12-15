@@ -22,11 +22,18 @@ struct AchievementsRun;
 struct AchievementsStart {
     const AchievementOptions *options = nullptr;
     const ZGameModule *game = nullptr;
-    std::string variant; /* the catalog's name of the data (ZGameDataIdentity.variant) */
-    int disc = 0;        /* the disc the play is on, from 0 */
+    std::string variant;   /* the catalog's name of the data (ZGameDataIdentity.variant) */
+    std::string program;   /* the program the data belong to (ZGameDataIdentity.program) */
+    int disc = 0;          /* the disc the play is on, from 0 */
     std::string dump_path; /* for developers: where the set's definitions are written, "" for nowhere */
     int log = 0;
 };
+
+/* The RetroAchievements hash of the disc's set, or "" when no set matches. Matches by catalog
+ * variant first, then falls back to the release's program label so uncatalogued versions that keep
+ * a supported program (such as undubs of Episodes I, II, or III) still load their set. */
+std::string achievements_disc_hash(const ZGameAchievements *game, const std::string &variant,
+                                   const std::string &program, int disc);
 
 /* Null while achievements are off, or for a game without them. */
 AchievementsRun *achievements_start(const AchievementsStart &start);
