@@ -1149,6 +1149,57 @@ static void test_extremes(ZpkPack *pack) {
         load_and_drop(largest, mark, 0);
 }
 
+static void test_beach_exit_patch(void) {
+    TestVolume volume;
+    size_t mark = x1_xheap_used();
+    JavaClass *st2020;
+    JavaMethod *init_method = 0;
+    int i;
+
+    if (!load_volume(&volume, "data\\scene\\ST2020.evt")) {
+        CHECK(!"ST2020.evt loads");
+        return;
+    }
+    x1_classDB[2] = volume.reference;
+    st2020 = x1_loadClass(x1_loadConstString("ST2020", -1), 0);
+    CHECK(st2020 != 0);
+    if (st2020 != 0) {
+        for (i = 0; i < st2020->methodCount; i++) {
+            JavaMethod *m = &st2020->methods[i];
+            if (m->name && strcmp(m->name->bytes, "init") == 0 && m->descriptor &&
+                strcmp(m->descriptor->bytes, "()V") == 0) {
+                init_method = m;
+                break;
+            }
+        }
+    }
+    CHECK(init_method != 0);
+    if (init_method != 0) {
+        const unsigned char *c = init_method->code;
+        CHECK_INT(init_method->codeLength, 1682);
+        CHECK(c != 0);
+        if (c != 0 && init_method->codeLength == 1682) {
+            /* 1089: flag 315 != 0 jumps to shifted return at 1681 (+585 = 0x0249). */
+            CHECK(c[1089] == 0x11 && c[1090] == 0x01 && c[1091] == 0x3B);
+            CHECK(c[1096] == 0x9A && c[1097] == 0x02 && c[1098] == 0x49);
+            /* 1099: flag 7153 != 0 jumps past exit-event NPCs to 1455 (+349 = 0x015D). */
+            CHECK(c[1099] == 0x11 && c[1100] == 0x1B && c[1101] == 0xF1 && c[1102] == 0x04);
+            CHECK(c[1106] == 0x9A && c[1107] == 0x01 && c[1108] == 0x5D);
+            /* 1455: flag 7123 != 0 jumps past BAYBAY() to return at 1681 (+219 = 0x00DB). */
+            CHECK(c[1455] == 0x11 && c[1456] == 0x1B && c[1457] == 0xD3 && c[1458] == 0x05);
+            CHECK(c[1462] == 0x9A && c[1463] == 0x00 && c[1464] == 0xDB);
+            CHECK(c[1681] == 0xB1);
+        }
+    }
+    CHECK(memcmp(volume.image, volume.pristine, (size_t)volume.size) == 0);
+    x1_xheap_pop();
+    x1_classDB[2] = 0;
+    x1_xheap_push();
+    load_native_classes();
+    CHECK_INT(x1_xheap_used(), mark);
+    free_volume(&volume);
+}
+
 static ZpkPack *pack;
 
 void x1_ControlEntry(void *argument) {
@@ -1160,6 +1211,7 @@ void x1_ControlEntry(void *argument) {
     test_scenes();
     test_static_initialiser();
     test_damaged_volume();
+    test_beach_exit_patch();
     test_extremes(pack);
     printf("reports: %d invariant, %d limit, %d original bug. Last: %s\n", reports[0], reports[1], reports[2],
            last_report);
