@@ -109,8 +109,9 @@ const char *const kField[] = {"#settings.section.field", "field.fast_text",     
                               nullptr};
 const char *const kSaves[] = {"saves.autosave", "saves.autosave_minutes", "saves.autosave_notice",
                               "saves.save_anywhere", nullptr};
-const char *const kAdvanced[] = {"#settings.group.graphics", "video.backend", "video.vertex_stage",
-                                 "#settings.section.tools",  "debug.tester_tools", "files.dump_textures", nullptr};
+const char *const kAdvanced[] = {"#settings.group.graphics",  "video.backend",          "video.vertex_stage",
+                                 "#settings.section.tools",   "debug.tester_tools",     "files.dump_textures",
+                                 "#settings.section.updates", "launcher.check_updates", nullptr};
 
 /* The Achievements category: the options that show them and the sign-in row, which add_achievements puts in. */
 const char *const kAchievements[] = {"achievements.enabled",
@@ -1076,6 +1077,14 @@ std::vector<SettingsRow> settings_rows_list(SettingsRows *s, int category) {
                 portable.about = ui_text("launcher.storage.portable_help");
             }
             rows.push_back(std::move(portable));
+            /* The check by hand, under the setting of the check at the start. */
+            const ZcfgOption *check = zcfg_find(s->registry, "launcher.check_updates");
+            for (size_t i = 0; check && i < rows.size(); i++)
+                if (rows[i].option == check) {
+                    rows.insert(rows.begin() + static_cast<std::ptrdiff_t>(i) + 1,
+                                named_row(SETTINGS_ROW_LINK, "launcher.update.check_now", SETTINGS_LINK_CHECK_UPDATES));
+                    break;
+                }
         }
         for (const auto &game : s->games)
             add_game(s, &rows, game, true);

@@ -29,6 +29,8 @@
 #include "speed_control.h"
 #include "texture_dump.h"
 #include "ui_strings.h"
+#include "update.h"
+#include "update_options.h"
 
 #include "zohar/zcfg.h"
 #include "zohar/zd.h"
@@ -96,6 +98,7 @@ struct SettingsScreen {
     AudioOptions audio;
     InputOptions input;
     UiOptions ui;
+    UpdateOptions update;
     InputRuntime *input_runtime = nullptr;
     SettingsAutosave *autosave = nullptr;
     std::string path;
@@ -254,6 +257,11 @@ struct Launcher {
     bool pied_piper_prompt = false;      /* the question before the fan recreation's page is opened */
     std::string display;                 /* display_setting as the window followed it last */
     bool always_fullscreen = false;      /* there is no desktop to have a window on */
+    /* The look for a new release (update.h), null when it is off for this start. */
+    Updater *updater = nullptr;
+    bool update_shown = false;    /* its dialog was on the screen at the last frame */
+    bool update_answered = false; /* the last check's dialog was closed */
+    bool update_manual = false;   /* the last check was asked for on the Settings screen */
 };
 
 /* The game's data folder, where its packs are. */
@@ -679,6 +687,7 @@ void settings_open(SettingsScreen &screen, int log) {
     field_register_options(screen.registry, &field);
     AchievementOptions achievements;
     achievement_register_options(screen.registry, &achievements);
+    update_register_options(screen.registry, &screen.update);
     /* Every game's options too, so that the screen shows them and writing the file keeps them. */
     for (const ZGameModule *game : app_games()) {
         if (game->register_options)
@@ -2124,6 +2133,8 @@ void test_click(Launcher *l) {
 
 /* What a row of the settings screen asks for: a file or folder, a save to move, or a folder to
  * look at. */
+void update_check_now(Launcher *l);
+
 void follow_link(Launcher *l, int link, const SettingsRow &row) {
     if (path_pick_open(l->path_pick, link, l->settings.registry, l->window))
         return;
@@ -2131,6 +2142,7 @@ void follow_link(Launcher *l, int link, const SettingsRow &row) {
         return;
     switch (link) {
     case SETTINGS_LINK_LICENSES: open_licenses(l, row.folder); return;
+    case SETTINGS_LINK_CHECK_UPDATES: update_check_now(l); return;
     case SETTINGS_LINK_PORTABLE:
         if (portable_mode_set(!portable_mode_marker_exists())) {
             zlog_write(l->log, ZLOG_INFO, "portable mode marker %s (takes effect on next launch)",
@@ -2144,6 +2156,114 @@ void follow_link(Launcher *l, int link, const SettingsRow &row) {
 
 /* The main screen's frame: its list of episodes from the games' data, the dialog that sets a game up,
  * and what was chosen on them. */
+/* ---- The update check (update.h) ---- */
+
+enum { UPDATE_BUTTON_PAGE = 1, UPDATE_BUTTON_LATER, UPDATE_BUTTON_SKIP, UPDATE_BUTTON_CLOSE };
+
+void update_begin(Launcher *l) {
+    if (!l->updater) {
+        UpdateSetup setup;
+        setup.version = ZOHAR_VERSION;
+        setup.user_agent = std::string("ProjectZohar/") + ZOHAR_VERSION;
+        setup.source = l->args.update_source;
+        setup.log = l->log;
+        l->updater = update_create(setup);
+    }
+    l->update_answered = false;
+    update_check(l->updater);
+}
+
+/* At the start: looks for a new release only when the user turned the check on. Tests and automated
+ * runs look only when they ask for it, with --update-source or the word update of --launcher-open. */
+void update_start(Launcher *l) {
+    const bool test = !l->args.update_source.empty() || open_word(l->args.launcher_open, "update", nullptr);
+    const bool plain_start = l->args.launcher_open.empty() && l->args.launcher_frames == 0 && !l->args.hidden;
+    if (l->automatic || l->args.no_update_check || !zcfg_get_bool(l->settings.update.check) || (!plain_start && !test))
+        return;
+    update_begin(l);
+}
+
+/* Check for updates on the Settings screen: the answer shows whatever it is, over the settings. */
+void update_check_now(Launcher *l) {
+    if (update_busy(l->updater))
+        return;
+    l->update_manual = true;
+    update_begin(l);
+}
+
+/* Whether another of the launcher's dialogs or screens is in front: the question of a check at the
+ * start waits for it. */
+bool update_waits(Launcher *l) {
+    return l->pied_piper_prompt || saves_pick_active(&l->saves) || !l->notice.empty() ||
+           l->mods.stage != MODS_STAGE_IDLE || l->mods.failed || home_settings_shown(l->home) ||
+           home_account_asks(l->home) || home_mods(l->home) || l->setup.open;
+}
+
+/* The check's dialog, when one is to show. */
+bool update_dialog(Launcher *l, HomeDialog *d) {
+    if (!l->updater || !l->home || l->update_answered)
+        return false;
+    const UpdateState s = update_state(l->updater);
+    if (!l->update_manual &&
+        (s.stage != UPDATE_FOUND || update_waits(l) || s.version == zcfg_get_string(l->settings.update.skipped)))
+        return false;
+    d->title = ui_text("launcher.update.title");
+    switch (s.stage) {
+    case UPDATE_CHECKING:
+        d->text = ui_text("launcher.update.checking");
+        d->buttons = {{UPDATE_BUTTON_CLOSE, ui_text("launcher.update.close")}};
+        return true;
+    case UPDATE_FOUND:
+        d->text = message_text("launcher.update.text", {s.version, ZOHAR_VERSION});
+        d->buttons = {{UPDATE_BUTTON_PAGE, ui_text("launcher.update.page")},
+                      {UPDATE_BUTTON_LATER, ui_text("launcher.update.later")},
+                      {UPDATE_BUTTON_SKIP, ui_text("launcher.update.skip")}};
+        return true;
+    case UPDATE_CURRENT:
+        d->text = message_text("launcher.update.current", {ZOHAR_VERSION});
+        d->buttons = {{UPDATE_BUTTON_CLOSE, ui_text("launcher.update.close")}};
+        return true;
+    case UPDATE_FAILED:
+        d->text = ui_text("launcher.update.failed");
+        d->message = s.why;
+        d->buttons = {{UPDATE_BUTTON_CLOSE, ui_text("launcher.update.close")}};
+        return true;
+    default: return false;
+    }
+}
+
+void update_answer(Launcher *l, int choice) {
+    if (choice == HOME_DIALOG_NONE)
+        return;
+    const UpdateState s = update_state(l->updater);
+    static const char *const kChoices[] = {"", "open the release page", "later", "skip this version", "close"};
+    zlog_write(l->log, ZLOG_INFO, "update check: answered %s",
+               choice >= UPDATE_BUTTON_PAGE && choice <= UPDATE_BUTTON_CLOSE ? kChoices[choice] : "by leaving");
+    if (choice == UPDATE_BUTTON_PAGE && !zp_open_url(s.page.c_str()))
+        zlog_write(l->log, ZLOG_WARN, "the browser could not be opened for '%s'", s.page.c_str());
+    if (choice == UPDATE_BUTTON_SKIP)
+        zcfg_set_string(l->settings.update.skipped, s.version.c_str());
+    l->update_answered = true;
+    l->update_manual = false;
+}
+
+/* --launcher-open update=page|later|skip answers the question for tests (page logs the address
+ * instead of opening the browser). */
+void update_poll(Launcher *l) {
+    std::string answer;
+    if (!l->updater || l->update_answered || !open_word(l->args.launcher_open, "update", &answer))
+        return;
+    const UpdateState s = update_state(l->updater);
+    if (s.stage != UPDATE_FOUND && s.stage != UPDATE_CURRENT && s.stage != UPDATE_FAILED)
+        return;
+    if (s.stage == UPDATE_FOUND && answer == "page") {
+        zlog_write(l->log, ZLOG_INFO, "update check: the test would open %s", s.page.c_str());
+        l->update_answered = true;
+    } else {
+        update_answer(l, s.stage == UPDATE_FOUND && answer == "skip" ? UPDATE_BUTTON_SKIP : UPDATE_BUTTON_LATER);
+    }
+}
+
 void home_frame(Launcher *l) {
     /* Not while the window's size changes: reading the data takes longer than a frame. */
     if (!home_resizing(l->home) && read_data_state(l, false))
@@ -2192,6 +2312,8 @@ void home_frame(Launcher *l) {
     if (l->automatic) {
         if (choice == SETUP_BUTTON_STOP)
             l->conversion.cancel.store(true);
+    } else if (l->update_shown) {
+        update_answer(l, choice);
     } else if (l->pied_piper_prompt) {
         if (choice == 1 && !zp_open_url(kPiedPiperUrl)) {
             zlog_write(l->log, ZLOG_WARN, "the browser could not be opened for '%s'", kPiedPiperUrl);
@@ -2215,6 +2337,7 @@ void home_frame(Launcher *l) {
         setup_button(l, choice);
     wipe_secret(typed);
     mods_poll(l);
+    update_poll(l);
     bool saves_reload = false;
     saves_pick_poll(&l->saves, saves_target(l), &saves_reload);
     if (saves_reload)
@@ -2246,10 +2369,13 @@ void home_frame(Launcher *l) {
     case HOME_NONE: break;
     }
     HomeDialog question;
+    bool update_now = false;
     if (l->automatic) {
         question = conversion_dialog(l);
         question.text.clear(); /* it speaks of Hide */
         question.buttons = {{SETUP_BUTTON_STOP, ui_text("launcher.convert.stop")}};
+        home_set_dialog(l->home, &question);
+    } else if ((update_now = update_dialog(l, &question))) {
         home_set_dialog(l->home, &question);
     } else if (l->pied_piper_prompt) {
         question.title = ui_text("launcher.pied_piper.modal_title");
@@ -2276,6 +2402,7 @@ void home_frame(Launcher *l) {
     } else {
         home_set_dialog(l->home, nullptr);
     }
+    l->update_shown = update_now;
     if (home_typing(l->home) != l->typing) {
         l->typing = !l->typing;
         zp_window_text_input(l->window, l->typing);
@@ -2657,6 +2784,8 @@ int app_run_launcher(const AppArgs &args) {
     }
     if (l.automatic)
         start_automatic(&l);
+    else if (l.home)
+        update_start(&l);
 
     l.width = w;
     l.height = h;
@@ -2688,7 +2817,7 @@ int app_run_launcher(const AppArgs &args) {
         }
         const bool home_moves = l.home && home_moving(l.home);
         bool busy = l.automatic || l.conversion.running.load() || l.play_requested ||
-                    l.mods.stage == MODS_STAGE_COPYING || l.setup.check.started || home_moves;
+                    l.mods.stage == MODS_STAGE_COPYING || l.setup.check.started || home_moves || update_busy(l.updater);
         if (l.hidden_for_game)
             zp_wait_event(kHiddenWaitNs);
         else if (!busy && settle == 0)
@@ -2796,6 +2925,7 @@ int app_run_launcher(const AppArgs &args) {
     if (l.conversion.thread.joinable())
         l.conversion.thread.join();
     art_stop(&l);
+    update_destroy(l.updater);
     if (l.setup.check.thread.joinable())
         l.setup.check.thread.join();
     /* A game still playing goes on without the launcher. */

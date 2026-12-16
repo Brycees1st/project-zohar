@@ -15,7 +15,8 @@ It also reports the number of inline assembly statements. That number does not
 fail the scan.
 
 The binary scan fails on title, publisher and character names inside the program, on
-imports of network functions and, with --text, on any string of the game text tables in
+imports of network functions and libraries (the achievements module may need any, and the
+program zohar.exe WinHTTP for its opt-in update check) and, with --text, on any string of the game text tables in
 the folder that the program holds as a whole string of its own (the text
 lives in the project data pack, not in the program). Strings shorter than six bytes or
 with fewer than three letters are not looked for, they match words of the code by chance.
@@ -28,7 +29,7 @@ license texts and the player's README), no
 file is disc data or converted from a disc (known first bytes, packs other than the project
 data pack, pictures, sounds, movies, saves and recordings), no development kit name, no
 title, publisher or character name and no emulator name in any file or file name (the
-project data packs are exempt: they hold the game text tables), no network import, the
+project data packs are exempt: they hold the game text tables), no network import beyond those, the
 license texts of every component of the repository's licenses/ (with --repo, byte for
 byte), every shared library belongs to a listed component, every library a program needs is
 in the archive or part of the system, run paths are relative to the program, and no file
@@ -363,12 +364,12 @@ def scan_binary(paths, text_folders=()):
             imports |= elf["imports"]
             for needed in elf["needed"]:
                 leaf = re.split(r"[\\/]", needed)[-1]
-                if NETWORK_LIBRARIES.match(leaf) and leaf_of(path) not in ACHIEVEMENTS_MODULES:
+                if NETWORK_LIBRARIES.match(leaf) and not network_library_allowed(path, needed):
                     problems.append(f"{path}: needs the network library '{needed}'")
         if pe is not None:
             imports |= pe["imports"]
             for needed in pe["needed"]:
-                if NETWORK_LIBRARIES.match(needed) and leaf_of(path) not in ACHIEVEMENTS_MODULES:
+                if NETWORK_LIBRARIES.match(needed) and not network_library_allowed(path, needed):
                     problems.append(f"{path}: needs the network library '{needed}'")
         for tool in ([] if pe is not None else [["nm", "-D", "--undefined-only", path], ["nm", "--undefined-only", path]]):
             try:
@@ -406,8 +407,23 @@ ALLOWED_FILES = [
     (re.compile(r"licenses/README\.md"), "license index"),
     (re.compile(r"licenses/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.txt"), "license text"),
 ]
-# The achievements module, by the name each platform gives it. It is the one library that may speak to the network.
+# The achievements module, by the name each platform gives it. It may speak to the network for RetroAchievements.
 ACHIEVEMENTS_MODULES = ("zohar-achievements.dll", "zohar-achievements.so", "zohar-achievements.dylib")
+# The program may need the system's HTTP library of Windows for the launcher's opt-in update check
+# (app/update/update.h), which only asks where GitHub's latest release is. On Linux and macOS it loads
+# libcurl while it runs, so nothing is imported there.
+UPDATE_CHECK_PROGRAMS = ("zohar.exe",)
+UPDATE_CHECK_LIBRARIES = re.compile(r"^winhttp(\.dll)?$", re.IGNORECASE)
+
+
+def network_library_allowed(path, needed):
+    """Whether a program or library may need a network library: the achievements module any, and the
+    program the HTTP library of its update check."""
+    leaf = leaf_of(path)
+    name = re.split(r"[\\/]", needed)[-1]
+    return leaf in ACHIEVEMENTS_MODULES or (leaf in UPDATE_CHECK_PROGRAMS and bool(UPDATE_CHECK_LIBRARIES.match(name)))
+
+
 # Extensions of disc images, pictures, sounds, movies, saves and recordings.
 DATA_EXT = (".iso", ".chd", ".cso", ".zso", ".img", ".bin", ".mdf", ".pss", ".ipu", ".png", ".jpg", ".jpeg", ".bmp",
             ".tga", ".ppm", ".gif", ".dds", ".ktx2", ".wav", ".ogg", ".mp3", ".flac", ".opus", ".vag", ".mp4", ".mkv",
@@ -893,7 +909,7 @@ def scan_archive(path, repo=None, text_folders=(), forbid=(), listing=False, exp
                 leaf = re.split(r"[\\/]", needed)[-1]
                 if kinds[rel] == "program":
                     program_needs.add(leaf)
-                if NETWORK_LIBRARIES.match(leaf) and leaf_of(rel) not in ACHIEVEMENTS_MODULES:
+                if NETWORK_LIBRARIES.match(leaf) and not network_library_allowed(rel, needed):
                     results["network"].append(f"{rel}: needs the network library '{needed}'")
                 if leaf not in present and not SYSTEM_LIBRARIES.match(needed) and not SYSTEM_LIBRARIES.match(leaf):
                     results["libraries"].append(f"{rel}: needs '{needed}', which is neither in the archive nor a "

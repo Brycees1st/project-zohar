@@ -1,6 +1,7 @@
 /* The achievements module as the program sees it: loaded from the program's folder when the player
  * signs in or plays with achievements on, and its functions found by name. The program itself never
- * links it, so a program with achievements off holds no network code at all (zach.h).
+ * links it, so a program with achievements off holds none of RetroAchievements' code (zach.h). The
+ * launcher's opt-in update check (update.h) has its own one request and never loads the module.
  *
  * Main thread only. */
 #ifndef ZOHAR_APP_ACHIEVEMENTS_MODULE_H

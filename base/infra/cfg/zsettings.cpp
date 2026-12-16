@@ -160,7 +160,9 @@ const char *const kUnlisted[] = {
     /* the fast forward's older key and button, moved into the program control input.program.fast_forward */
     /* who is signed in to RetroAchievements: the Achievements category shows it in a row of its own */
     "achievements.user",
-    "input.fast_forward.key", "input.fast_forward.pad"};
+    "input.fast_forward.key", "input.fast_forward.pad",
+    /* the release the user chose to skip in the launcher's update check: set by its dialog */
+    "launcher.update_skipped"};
 
 /* The options of a picture addition that needs calls of the game's own (ZGameModule.picture_additions). */
 struct AdditionOption {

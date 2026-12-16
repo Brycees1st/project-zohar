@@ -13,7 +13,14 @@ target_include_directories(zohar_app_headers INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/debug
     ${CMAKE_CURRENT_SOURCE_DIR}/launcher
     ${CMAKE_CURRENT_SOURCE_DIR}/mods
-    ${CMAKE_CURRENT_SOURCE_DIR}/settings)
+    ${CMAKE_CURRENT_SOURCE_DIR}/settings
+    ${CMAKE_CURRENT_SOURCE_DIR}/update)
+
+# The part of the launcher's update check that needs no network (update/update_core.h): the versions and
+# the address of the latest release. Shared by the program and its test.
+add_library(zohar_update_core STATIC update/update_core.cpp)
+target_include_directories(zohar_update_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/update)
+target_link_libraries(zohar_update_core PRIVATE zohar_warnings)
 
 # The steps that convert any game's disc through its converter (conversion.h), shared by the
 # launcher, zconv and the tests. It knows no game: the converters are given to it.
@@ -83,10 +90,14 @@ add_executable(zohar
     settings/settings_autosave.cpp
     settings/speed_control.cpp
     settings/texture_dump.cpp
-    settings/ui_strings.cpp)
+    settings/ui_strings.cpp
+    settings/update_options.cpp
+    update/update.cpp
+    update/update_http.cpp)
 # The achievements module (achievements/zach.h): RetroAchievements' rcheevos and the HTTPS requests,
-# the one part of the program that talks to the network. A shared library beside the program, which
-# loads it only while the player has achievements on; the program itself links no network library.
+# the one part of the program that talks to RetroAchievements. A shared library beside the program, which
+# loads it only while the player has achievements on. The program's own one request is the opt-in update
+# check (update/update_http.h): WinHTTP on Windows, the system's libcurl loaded while it runs elsewhere.
 find_package(Threads REQUIRED)
 add_library(zohar_achievements SHARED achievements/module/zach_module.cpp ${ZOHAR_RCHEEVOS_SOURCES})
 set_target_properties(zohar_achievements PROPERTIES
@@ -105,6 +116,13 @@ endif()
 
 # A program with windows of its own: Windows opens no console beside it. It starts at main all the
 # same, and writes to the terminal it was started from (zp_attach_console).
+# The update check's one request (update/update_http.h): WinHTTP on Windows, libcurl loaded by name elsewhere.
+if(WIN32)
+    target_link_libraries(zohar PRIVATE winhttp)
+else()
+    target_link_libraries(zohar PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
 if(WIN32)
     set_target_properties(zohar PROPERTIES WIN32_EXECUTABLE ON)
     target_link_options(zohar PRIVATE "LINKER:/ENTRY:mainCRTStartup")
@@ -112,7 +130,7 @@ endif()
 zohar_add_windows_resources(zohar
     DESCRIPTION "Project Zohar"
     ICON "${CMAKE_CURRENT_SOURCE_DIR}/package/zohar.ico")
-target_link_libraries(zohar PRIVATE zohar_app_headers zohar_utf8 zohar_app_convert zohar_x1_saves zohar_lang zohar_base zohar_imgui zohar_rmlui zohar_stb zohar_xxhash zohar_warnings)
+target_link_libraries(zohar PRIVATE zohar_app_headers zohar_utf8 zohar_app_convert zohar_x1_saves zohar_lang zohar_base zohar_imgui zohar_rmlui zohar_stb zohar_xxhash zohar_update_core zohar_warnings)
 
 # The About section of the launcher shows the program's version and, for each third-party
 # component, the version it is pinned at and the license and notice texts the release carries for

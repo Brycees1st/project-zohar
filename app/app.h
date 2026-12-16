@@ -53,6 +53,10 @@ struct AppArgs {
     std::string debug_layout;         /* the debug panels' layout file, also in a hidden run (--debug-layout) */
     /* Start data of a program the game's code does not follow (--start-unsupported, for experts). */
     bool start_unsupported = false;
+    /* The launcher's update check (update.h): none at this start even when it is on (--no-update-check),
+     * and a file in place of GitHub for tests (--update-source). */
+    bool no_update_check = false;
+    std::string update_source;
 };
 
 /* The game modules linked into the program. */
