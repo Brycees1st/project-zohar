@@ -2656,7 +2656,7 @@ void open_screen(Launcher *l) {
             home_event(l->home, &event);
     }
     if (open_word(l->args.launcher_open, "pad", &pad)) {
-        if (pad == "shapes" || pad == "ps" || pad == "playstation")
+        if (pad == "shapes" || pad == "ps")
             home_set_pad_family(l->home, ZP_GAMEPAD_SHAPES);
         else if (pad == "xbox")
             home_set_pad_family(l->home, ZP_GAMEPAD_XBOX);
