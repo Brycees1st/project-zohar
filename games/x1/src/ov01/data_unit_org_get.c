@@ -1222,6 +1222,13 @@ void x1_dataNBreadCB(int result) {
     }
     if (result == 4) {
         if (dataReadQueuePop(&read)) {
+            int size = x1_xglCdGetFileSize(read.path);
+
+            /* PORT: the file has overwritten what an earlier battle read to this memory, often at other
+             * addresses. The twins of those files go now, or their pictures would stay for the session. */
+            if (size > 0) {
+                x1_nml_twin_release_range(read.data, (size_t)size);
+            }
             dataTwinRegister(read.path, read.data);
         }
         if (--cdReqNum == 0) {
