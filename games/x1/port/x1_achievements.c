@@ -85,6 +85,7 @@ static struct {
     int16_t map, entrance;
 } seen_place;
 static int32_t seen_event;
+static int16_t previous_map; /* the map number of the check before */
 static int place_seen;
 
 static const void *map_number(uint32_t *limit) {
@@ -93,13 +94,6 @@ static const void *map_number(uint32_t *limit) {
         return &x1_GameLoopState.map_number;
     seen_place.entrance = x1_GameLoopState.entrance;
     return &seen_place;
-}
-
-static void new_frame(void) {
-    if (!place_seen || seen_event == x1_GameLoopState.current_event_id)
-        seen_place.map = x1_GameLoopState.map_number;
-    seen_event = x1_GameLoopState.current_event_id;
-    place_seen = 1;
 }
 
 WHERE(battle_cursor, x1_achBattleCursor())
@@ -295,6 +289,19 @@ static uint32_t read_mapped(uint32_t address, uint8_t *buffer, uint32_t size) {
 /* Overlay 2 is the title and, while the program says so, the U.M.N. terminal. */
 static int at_title(void) {
     return x1_overlay_current() == 2 && !x1_overlay_umn_running();
+}
+
+/* At the title nothing is kept, so that the place left does not show as the old map of a save loaded next. */
+static void new_frame(void) {
+    if (at_title()) {
+        place_seen = 0;
+        return;
+    }
+    seen_place.map = place_seen && seen_event != x1_GameLoopState.current_event_id ? previous_map
+                                                                                    : x1_GameLoopState.map_number;
+    previous_map = x1_GameLoopState.map_number;
+    seen_event = x1_GameLoopState.current_event_id;
+    place_seen = 1;
 }
 
 const ZGameAchievements x1_achievements = {
