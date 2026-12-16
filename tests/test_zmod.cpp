@@ -190,6 +190,8 @@ int main(int argc, char **argv) {
         };
         const Case cases[] = {
             {"textures/data/chara/kosmos.xtx/03.png", "data\\chara\\kosmos.xtx.edit\\03.png", ZMOD_KIND_TEXTURES},
+            {"textures/data/chara/kosmos.xtx/03.dds", "data\\chara\\kosmos.xtx.edit\\03.dds", ZMOD_KIND_TEXTURES},
+            {"textures/data/chara/kosmos.xtx/03_n.dds", "data\\chara\\kosmos.xtx.edit\\03_n.dds", ZMOD_KIND_TEXTURES},
             {"textures/data/scene/ST0210.a#2/01.png", "data\\scene\\ST0210.a#2.edit\\01.png", ZMOD_KIND_TEXTURES},
             {"textures/data/chara/kosmos.lex#set/00.png", "data\\chara\\kosmos.lex#set.edit\\00.png",
              ZMOD_KIND_TEXTURES},
@@ -259,6 +261,8 @@ int main(int argc, char **argv) {
         ZTEST_CHECK_STR(zmod_kind_folder(ZMOD_KIND_TEXTURES), "textures");
         ZTEST_CHECK(zmod_kind_folder(ZMOD_KIND_NONE) == nullptr);
         ZTEST_CHECK_EQ(zmod_form_kind("bank0/03.WAV"), ZMOD_KIND_SOUNDS);
+        ZTEST_CHECK_EQ(zmod_form_kind("03.DDS"), ZMOD_KIND_TEXTURES);
+        ZTEST_CHECK_EQ(zmod_form_kind("03_n.dds"), ZMOD_KIND_TEXTURES);
         ZTEST_CHECK_EQ(zmod_form_kind("index.txt"), ZMOD_KIND_NONE);
         ZTEST_CHECK_EQ(zmod_form_kind("ST2510.txt"), ZMOD_KIND_FILES);
         ZTEST_CHECK_STR(zmod_kind_folder(ZMOD_KIND_TABLES), "tables");
@@ -629,6 +633,29 @@ int main(int argc, char **argv) {
         ZTEST_CHECK_EQ(zmod_layer_prepare(&job), Z_OK);
         ZTEST_CHECK_EQ(job.containers, 0);
         ZTEST_CHECK_EQ(notes.lines.size(), 1);
+        /* Cross-extension conflict: PNG in lower mod vs DDS in higher mod for the same twin picture,
+         * and DDS pictures are runtime-only (not passed to the form importer). */
+        write_file(root / "dds-lo" / "mod.toml", manifest("dds-lo", "t1"));
+        write_file(root / "dds-lo" / "textures" / "data" / "pic.xtx" / "00.png", "png lo");
+        write_file(root / "dds-hi" / "mod.toml", manifest("dds-hi", "t1"));
+        write_file(root / "dds-hi" / "textures" / "data" / "pic.xtx" / "00.dds", "dds hi");
+        write_file(root / "dds-hi" / "textures" / "data" / "pic.xtx" / "00_n.dds", "dds normal hi");
+        ZmodList *dds_pair = zmod_list_create();
+        zmod_list_add(dds_pair, (root / "dds-lo").string().c_str(), "t1");
+        zmod_list_add(dds_pair, (root / "dds-hi").string().c_str(), "t1");
+        {
+            Conflicts dc;
+            ZTEST_CHECK_EQ(zmod_conflicts(dds_pair, &kModding, nullptr, add_conflict, &dc), 1);
+            ZTEST_CHECK_EQ(dc.list.size(), 1u);
+            ZTEST_CHECK_EQ(dc.list[0].kind, ZMOD_CONFLICT_IMAGE);
+            ZTEST_CHECK(dc.list[0].winner == 1 && dc.list[0].loser == 0);
+            ZTEST_CHECK_STR(dc.paths[0].c_str(), "textures/data/pic.xtx/00.dds");
+            ZTEST_CHECK_STR(dc.keys[0].c_str(), "data\\pic.xtx.edit\\00.dds");
+            ZTEST_CHECK_EQ(prepare(dds_pair, job), Z_OK);
+            ZTEST_CHECK(!job.needed);
+        }
+        zmod_list_destroy(dds_pair);
+
         zmod_list_destroy(far);
         zmod_list_destroy(plain);
         zmod_list_destroy(under);

@@ -213,18 +213,39 @@ bool forms_folder(const std::string &folder) {
     return folder.size() > mark && folder.compare(folder.size() - mark, mark, ZMOD_FORMS_SUFFIX) == 0;
 }
 
-/* A picture of the twin of a game path: "<path>.edit\\NN.png", NN the image's index in decimal. */
-bool is_image(const std::string &path) {
+/* Canonical stem of a twin picture or companion PBR map ("<path>.edit\\NN.png",
+ * "<path>.edit\\NN.dds", "<path>.edit\\NN_(n|r|m|orm|h).(png|dds)"), without its .png/.dds
+ * extension, or empty when path is not a twin image. */
+std::string image_stem(const std::string &path) {
     const size_t slash = path.rfind('\\');
     if (slash == std::string::npos || slash == 0 || path.size() - slash < 6 || !forms_folder(path.substr(0, slash)))
-        return false;
+        return std::string();
     const std::string name = lower_text(path.substr(slash + 1));
-    if (name.compare(name.size() - 4, 4, ".png") != 0)
-        return false;
-    for (size_t i = 0; i + 4 < name.size(); i++)
-        if (name[i] < '0' || name[i] > '9')
-            return false;
-    return true;
+    if (name.size() <= 4)
+        return std::string();
+    const std::string ext = name.substr(name.size() - 4);
+    if (ext != ".png" && ext != ".dds")
+        return std::string();
+    std::string stem = name.substr(0, name.size() - 4);
+    static const char *const kCompanions[] = {"_orm", "_n", "_r", "_m", "_h"};
+    for (const char *sfx : kCompanions) {
+        const size_t n = std::strlen(sfx);
+        if (stem.size() > n && stem.compare(stem.size() - n, n, sfx) == 0) {
+            stem.resize(stem.size() - n);
+            break;
+        }
+    }
+    if (stem.empty())
+        return std::string();
+    for (char c : stem)
+        if (c < '0' || c > '9')
+            return std::string();
+    return lower_text(path.substr(0, path.size() - 4));
+}
+
+/* A picture of the twin of a game path (or its companion PBR map): "<path>.edit\\NN.(png|dds)". */
+bool is_image(const std::string &path) {
+    return !image_stem(path).empty();
 }
 
 std::string datum_text(const toml_datum_t &table, const char *key, bool &wrong_type) {
@@ -347,7 +368,7 @@ int zmod_form_kind(const char *name) {
     const std::string last = lower_text(slash == std::string::npos ? text : text.substr(slash + 1));
     if (last == "index.txt")
         return ZMOD_KIND_NONE;
-    if (ends_with_lower(last, ".png"))
+    if (ends_with_lower(last, ".png") || ends_with_lower(last, ".dds"))
         return ZMOD_KIND_TEXTURES;
     if (ends_with_lower(last, ".gltf") || ends_with_lower(last, ".bin") || ends_with_lower(last, ".glb"))
         return ZMOD_KIND_MODELS;
@@ -835,9 +856,17 @@ int zmod_conflicts(const ZmodList *list, const ZGameModding *modding, ZfsSystem 
                    void (*conflict)(void *user, const ZmodConflict *c), void *user) {
     if (!list)
         return 0;
-    /* Every key, with the mods that hold it, lowest first, and its place in the layout. */
+    /* Every key, with the mods that hold it, lowest first, and its place in the layout.
+     * Twin images are grouped by canonical stem (without .png/.dds) so a .png and a .dds for the
+     * same picture in two mods report a conflict. */
+    struct ImageHolder {
+        int mod;
+        std::string key;
+        std::string place;
+    };
     std::map<std::string, std::vector<int>> holders;
     std::map<std::string, std::string> places;
+    std::map<std::string, std::vector<ImageHolder>> image_holders;
     std::map<std::string, std::map<int, std::string>> sources; /* of the text tables, by mod */
     for (size_t i = 0; i < list->mods.size(); i++) {
         if (!list->mods[i].valid)
@@ -849,6 +878,20 @@ int zmod_conflicts(const ZmodList *list, const ZGameModding *modding, ZfsSystem 
             const std::string name = lower_text(f.path.substr(f.path.find_last_of('\\') + 1));
             if (f.path.empty() || (name == "index.txt" && f.path.find(ZMOD_FORMS_SUFFIX "\\") != std::string::npos))
                 continue;
+            const std::string stem = image_stem(f.path);
+            if (!stem.empty()) {
+                auto &list_h = image_holders[stem];
+                if (!list_h.empty() && list_h.back().mod == static_cast<int>(i)) {
+                    /* Within the same mod, .dds takes precedence over .png. */
+                    if (ends_with_lower(f.path, ".dds")) {
+                        list_h.back().key = f.path;
+                        list_h.back().place = f.place;
+                    }
+                } else {
+                    list_h.push_back({static_cast<int>(i), f.path, f.place});
+                }
+                continue;
+            }
             std::vector<int> &mods = holders[f.path];
             if (mods.empty() || mods.back() != static_cast<int>(i))
                 mods.push_back(static_cast<int>(i));
@@ -868,6 +911,17 @@ int zmod_conflicts(const ZmodList *list, const ZGameModding *modding, ZfsSystem 
             conflict(user, &c);
         count++;
     };
+    for (const auto &entry : image_holders) {
+        const auto &mods = entry.second;
+        for (size_t k = 0; k + 1 < mods.size(); k++) {
+            const ImageHolder &win = mods.back();
+            ZmodConflict c = {ZMOD_CONFLICT_IMAGE, win.place.c_str(), win.key.c_str(), nullptr, nullptr, win.mod,
+                              mods[k].mod};
+            if (conflict)
+                conflict(user, &c);
+            count++;
+        }
+    }
     for (const auto &entry : holders) {
         const std::string &path = entry.first;
         const std::vector<int> &mods = entry.second;

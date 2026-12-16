@@ -521,6 +521,89 @@ int main(int argc, char **argv) {
     write_text(second / "files" / "data" / "box.bin#1", "2222");
     ZTEST_CHECK_EQ(run({"check", second.string()}, common), 0);
 
+    /* DDS textures: diff copies .dds and companion _n.dds/_r.dds, check validates valid DDS and
+     * refuses invalid DDS (e.g. BC4 as diffuse or wrong size), and extract --with-mods writes .dds. */
+    {
+        auto make_dds = [](int w, int h, uint32_t dxgi_fmt, size_t payload_bytes) {
+            std::string out(148 + payload_bytes, '\0');
+            auto put32 = [&](size_t off, uint32_t v) {
+                out[off + 0] = static_cast<char>(v & 0xFFu);
+                out[off + 1] = static_cast<char>((v >> 8) & 0xFFu);
+                out[off + 2] = static_cast<char>((v >> 16) & 0xFFu);
+                out[off + 3] = static_cast<char>((v >> 24) & 0xFFu);
+            };
+            out[0] = 'D';
+            out[1] = 'D';
+            out[2] = 'S';
+            out[3] = ' ';
+            put32(4 + 0, 124u);
+            put32(4 + 4, 0x1007u);
+            put32(4 + 8, static_cast<uint32_t>(h));
+            put32(4 + 12, static_cast<uint32_t>(w));
+            put32(4 + 72, 32u);
+            put32(4 + 76, 0x4u);
+            out[84] = 'D';
+            out[85] = 'X';
+            out[86] = '1';
+            out[87] = '0';
+            put32(4 + 104, 0x1000u);
+            put32(128 + 0, dxgi_fmt);
+            put32(128 + 4, 3u);
+            put32(128 + 12, 1u);
+            return out;
+        };
+        /* Picture 0 of data/pic.xtx is 4 x 2 -> 2x is 8 x 4 (2 x 1 BC blocks). */
+        const std::string bc7_2x = make_dds(8, 4, 98u, 2 * 16);
+        const std::string bc5_2x = make_dds(8, 4, 83u, 2 * 16);
+        const std::string bc4_2x = make_dds(8, 4, 80u, 2 * 8);
+        const fs::path dds_tree = root / "dds_tree";
+        ZTEST_CHECK_EQ(run({"extract", dds_tree.string(), "data/pic.xtx"}, common), 0);
+        write_text(dds_tree / "textures" / "data" / "pic.xtx" / "00.dds", bc7_2x);
+        write_text(dds_tree / "textures" / "data" / "pic.xtx" / "00_n.dds", bc5_2x);
+        write_text(dds_tree / "textures" / "data" / "pic.xtx" / "00_r.dds", bc4_2x);
+        const fs::path dds_mod = root / "dds_mod";
+        ZTEST_CHECK_EQ(run({"diff", dds_tree.string(), dds_mod.string(), "--id", "ddsmod"}, common), 0);
+        ZTEST_CHECK(fs::exists(dds_mod / "textures" / "data" / "pic.xtx" / "00.dds"));
+        ZTEST_CHECK(fs::exists(dds_mod / "textures" / "data" / "pic.xtx" / "00_n.dds"));
+        ZTEST_CHECK(fs::exists(dds_mod / "textures" / "data" / "pic.xtx" / "00_r.dds"));
+        ZTEST_CHECK_EQ(run({"check", dds_mod.string()}, common), 0);
+
+        /* Bad DDS diffuse: BC4 (single channel) must fail check. */
+        const fs::path bad_dds = root / "bad_dds";
+        fs::copy(dds_mod, bad_dds, fs::copy_options::recursive, ec);
+        write_text(bad_dds / "textures" / "data" / "pic.xtx" / "00.dds", bc4_2x);
+        ZTEST_CHECK_EQ(run({"check", bad_dds.string()}, common), 1);
+
+        /* Bad DDS size: 12 x 4 is not a whole factor of 4 x 2. */
+        fs::remove_all(bad_dds, ec);
+        fs::copy(dds_mod, bad_dds, fs::copy_options::recursive, ec);
+        write_text(bad_dds / "textures" / "data" / "pic.xtx" / "00.dds", make_dds(12, 4, 98u, 3 * 16));
+        ZTEST_CHECK_EQ(run({"check", bad_dds.string()}, common), 1);
+
+        /* Bad extension/content mismatch: DDS bytes in 00.png or PNG bytes in 00.dds must fail check. */
+        fs::remove_all(bad_dds, ec);
+        fs::copy(dds_mod, bad_dds, fs::copy_options::recursive, ec);
+        fs::remove(bad_dds / "textures" / "data" / "pic.xtx" / "00.dds", ec);
+        write_text(bad_dds / "textures" / "data" / "pic.xtx" / "00.png", bc7_2x);
+        ZTEST_CHECK_EQ(run({"check", bad_dds.string()}, common), 1);
+
+        /* Uppercase picture file name (00.DDS) must fail check (runtime lookups are lowercase). */
+        fs::remove_all(bad_dds, ec);
+        fs::copy(dds_mod, bad_dds, fs::copy_options::recursive, ec);
+        fs::remove(bad_dds / "textures" / "data" / "pic.xtx" / "00.dds", ec);
+        write_text(bad_dds / "textures" / "data" / "pic.xtx" / "00.DDS", bc7_2x);
+        ZTEST_CHECK_EQ(run({"check", bad_dds.string()}, common), 1);
+
+        /* extract --with-mods writes 00.dds when the active mod provides 00.dds. */
+        fs::copy(dds_mod, mods / "ddsmod", fs::copy_options::recursive, ec);
+        write_text(root / "user" / "config" / "settings.toml", "[files.mods]\nt1 = \"ddsmod\"\n");
+        const fs::path dds_out = root / "dds_extracted";
+        ZTEST_CHECK_EQ(run({"extract", dds_out.string(), "data/pic.xtx", "--with-mods"}, common), 0);
+        CHECK_TEXT(read_text(dds_out / "textures" / "data" / "pic.xtx" / "00.dds"), bc7_2x);
+        /* Restore settings.toml for subsequent tests. */
+        write_text(root / "user" / "config" / "settings.toml", "[files.mods]\nt1 = \"made\"\n");
+    }
+
     /* text tables: the extraction wrote the game's lines; a row edited in the tree goes into the mod
      * alone, and an extraction again keeps the edit */
     const fs::path table = tree / "text" / "scenes" / "script.csv";
