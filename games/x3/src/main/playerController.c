@@ -23,6 +23,7 @@
 #include "main/interactTargets.h"
 #include "main/playerController.h"
 #include "main/xgl_thread.h"
+#include "x3_original_defect.h"
 #include "x3_step_audit.h"
 
 /* The player is the map unit of key 0 (kind 1) of the table (rg_dispmodel.h). Its controller state is the player block
@@ -937,8 +938,9 @@ void x3_playerFocusTargetUpdate(RgDispModel *actor) {
     if (focusCandidate->actor == 0) {
         return;
     }
-    /* An actor without a model has no matrices. The original reads low memory through the null pointer here. */
+    /* B58: an actor without a model has no matrices. The original read its matrix through the null pointer. */
     if (focusCandidate->actor->pGlobalMat == 0) {
+        X3_ORIGINAL_DEFECT(B58, "the player looks at a person without a model");
         return;
     }
     if (x3_xrgObjectHasHumanSkeleton(focusCandidate->actor)) {

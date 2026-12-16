@@ -3,6 +3,7 @@
 #include "shared.h"
 #include "main/rg_dispmodel.h"
 #include "main/xenoActor.h"
+#include "zohar/zlog.h"
 #include "ztest.h"
 
 void x3_playerFocusTargetUpdate(RgDispModel *actor);
@@ -47,6 +48,7 @@ int main(void) {
     person.actor = &person_actor;
     x3_playerFocusTargetUpdate(&player);
     ZTEST_CHECK_EQ(focus_count, 0);
+    ZTEST_CHECK_EQ((int)zdbg_assert_count(ZDBG_KIND_ORIGINAL_BUG), 1); /* B58 */
 
     /* With a model: the translation of matrix 1, y times 1.7, at the actor's position. */
     person_actor.pGlobalMat = (void *)matrices;
