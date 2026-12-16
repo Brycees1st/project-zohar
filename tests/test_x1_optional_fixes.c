@@ -7,8 +7,6 @@
  * areas are made once per process, so the raised layout is checked in a second run of this
  * program (argument "raised"). game.x1.fix.card_attack_palette: the card game's overlapping
  * load of its attack effect is made by default and not with the option on.
- * game.x1.fix.utic_card_question: the question of the return visit gets its missing end with the
- * option on, and no other text does.
  * game.x1.debug.menus: the session's start leaves the original's debug tools off by default and
  * switches them on with the option, and the game argument debug= overrides the option.
  *
@@ -20,7 +18,6 @@
 #include "x1_card_files.h"
 #include "x1_debug_tools.h"
 #include "x1_options.h"
-#include "x1_utic_question.h"
 #include "zohar/zcfg.h"
 #include "zohar/zfs.h"
 #include "zohar/zlog.h"
@@ -80,38 +77,6 @@ static void check_registry(void) {
         zcfg_reset(o);
         CHECK(x1_option((X1Option)i) == 0);
     }
-    x1_options_register(0);
-    zcfg_registry_destroy(registry);
-}
-
-/* ---- game.x1.fix.utic_card_question ---- */
-
-static void check_utic_question(void) {
-    static const char question[] = "Use it?\n";
-    const int length = (int)sizeof(question) - 1;
-    ZcfgRegistry *registry = zcfg_registry_create();
-    const char *ending;
-
-    /* The default is the original: nothing is added. */
-    x1_options_register(0);
-    CHECK(x1_utic_question_ending(1059, question, -1) == 0);
-    x1_options_register(registry);
-    CHECK(x1_utic_question_ending(1059, question, -1) == 0);
-    CHECK(zcfg_set_from_text(zcfg_find(registry, "game.x1.fix.utic_card_question"), "true") == Z_OK);
-    ending = x1_utic_question_ending(1059, question, -1);
-    CHECK(ending != 0 && !strcmp(ending, "/[waitkey(64)]/[close()]"));
-    CHECK(x1_utic_question_ending(1059, question, length) != 0);
-    /* The length counts, not the null byte, and the ending itself gets no second one. */
-    CHECK(x1_utic_question_ending(1059, question, length - 1) == 0);
-    CHECK(x1_utic_question_ending(1059, question, 0) == 0);
-    CHECK(x1_utic_question_ending(1059, "\n", -1) == 0);
-    CHECK(x1_utic_question_ending(1059, "", -1) == 0);
-    CHECK(x1_utic_question_ending(1059, 0, -1) == 0);
-    CHECK(ending != 0 && x1_utic_question_ending(1059, ending, -1) == 0);
-    /* Other texts and the first visit. */
-    CHECK(x1_utic_question_ending(1059, "Use it?", -1) == 0);
-    CHECK(x1_utic_question_ending(1059, "It is closed.\n", -1) == 0);
-    CHECK(x1_utic_question_ending(1050, question, -1) == 0);
     x1_options_register(0);
     zcfg_registry_destroy(registry);
 }
@@ -321,7 +286,6 @@ int main(int argc, char **argv) {
     }
 
     check_registry();
-    check_utic_question();
     check_debug_menus();
     check_sizes();
     check_block(0);

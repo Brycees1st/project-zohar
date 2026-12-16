@@ -4,8 +4,6 @@
 #include "msg_init.h"
 #include "main/twsys_init.h"
 #include "main/js_init.h"
-#include "main/game_loop_state.h"
-#include "x1_utic_question.h"
 
 #define MIF2_FONT_ESCAPE_BYTE 0x19u
 #define MIF2_FONT_BEGIN_BYTE 0x01u
@@ -171,7 +169,6 @@ void x1_MSG_init(void) {
  */
 void x1_MSG_print2(TComponent *window, const char *text, int length) {
     unsigned char message[MSG_TEXT_MAX];
-    const char *ending;
 
     /* The whole halfword is compared: the scene kind, group 0 and slot 0. */
     if (window->kindAndGroup == TCOMP_KIND_TEXT_SCENE) {
@@ -182,11 +179,6 @@ void x1_MSG_print2(TComponent *window, const char *text, int length) {
         x1_MSG_convert(message, MSG_TEXT_MAX, text, length);
     }
     x1_MSG_queuePush(&window->queue, message, MSG_TEXT_MAX, -1);
-    /* PORT: an optional fix (ORIGINAL_DEFECTS.txt, C2). */
-    ending = x1_utic_question_ending(x1_GameLoopState.current_event_id, text, length);
-    if (ending != 0) {
-        x1_MSG_print2(window, ending, -1);
-    }
 }
 
 void x1_MSG_send(void) {}

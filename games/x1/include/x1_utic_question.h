@@ -6,9 +6,22 @@
 #ifndef X1_UTIC_QUESTION_H
 #define X1_UTIC_QUESTION_H
 
-/* The tags that the text printed to a message window lacks, or null: for that question, with
- * game.x1.fix.utic_card_question on. event is the number of the scene's event script. length is the number of bytes
- * of text, or negative for a text that ends with its null byte. */
-const char *x1_utic_question_ending(int event, const char *text, int length);
+#include "main/jni.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct TComponent;
+
+/* Called by Window.print(String[], int) after it has printed the count strings. When the caller is the method of
+ * ST1059 that asks the question and no string closes the window, prints the missing wait and close with
+ * game.x1.fix.utic_card_question on, and reports C2 with it off. Does nothing for any other caller. */
+void x1_utic_question_printed(const JThread *thread, struct TComponent *window, const zref *strings,
+                              unsigned int count);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
