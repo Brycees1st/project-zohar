@@ -275,6 +275,7 @@ The input settings are described in [Input and remapping](#input-and-remapping).
 | `debug.tester_tools` | `false` | Shows the debug panels and actions that change the game, and the problem mark in the corner of the window |
 | `game.x1.limit.battle_file_areas` | `false` | Raises a limit of Episode I's battle file areas. Read at start |
 | `game.x1.fix.card_attack_palette` | `false` | Fixes a palette defect of Episode I's card game. Applies at the next card game |
+| `game.x1.fix.utic_card_question` | `false` | Lets the question of the U-TIC Card close on a return visit to the U-TIC battleship, where it stops the game. Applies the next time the question opens: one that already stands on the screen stays |
 | `game.x1.debug.menus` | `false` | Starts Episode I with the game's own debug menus reachable. Read at start |
 | `game.x1.debug.english` | `false` | Shows the labels of Episode I's debug tools in English |
 
