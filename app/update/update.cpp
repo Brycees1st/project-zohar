@@ -17,6 +17,9 @@ struct Updater {
     std::atomic<bool> running{false};
     std::mutex mutex;
     UpdateState state;
+    UpdateHttpCancel *cancel = nullptr; /* ends the request in flight when the launcher closes */
+    bool prepared = false;              /* update_http_prepare said yes */
+    std::string unprepared;             /* or why not */
 };
 
 namespace {
@@ -34,7 +37,11 @@ bool latest_location(Updater *u, std::string *location, std::string *why) {
             location->pop_back();
         return true;
     }
-    const int status = update_http_redirect(UPDATE_LATEST_URL, u->setup.user_agent, location, why);
+    if (!u->prepared) {
+        *why = u->unprepared;
+        return false;
+    }
+    const int status = update_http_redirect(UPDATE_LATEST_URL, u->setup.user_agent, u->cancel, location, why);
     if (status == 0)
         return false;
     if (status < 300 || status >= 400 || location->empty()) {
@@ -73,14 +80,20 @@ void check(Updater *u) {
 Updater *update_create(const UpdateSetup &setup) {
     Updater *u = new Updater;
     u->setup = setup;
+    u->cancel = update_http_cancel_create();
+    /* Here, on the main thread: older libcurl versions cannot be started on a thread of their own. */
+    if (setup.source.empty())
+        u->prepared = update_http_prepare(&u->unprepared);
     return u;
 }
 
 void update_destroy(Updater *u) {
     if (!u)
         return;
+    update_http_cancel(u->cancel); /* a check in flight ends now, not at its time-out */
     if (u->thread.joinable())
         u->thread.join();
+    update_http_cancel_destroy(u->cancel);
     delete u;
 }
 
@@ -89,6 +102,7 @@ void update_check(Updater *u) {
         return;
     if (u->thread.joinable())
         u->thread.join();
+    update_http_cancel_reset(u->cancel);
     {
         std::lock_guard<std::mutex> hold(u->mutex);
         u->state = UpdateState();

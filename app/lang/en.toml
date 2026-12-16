@@ -31,6 +31,7 @@
 "launcher.update.current" = "You have the newest version, {1}."
 "launcher.update.failed" = "GitHub could not be asked for the newest release."
 "launcher.update.check_now" = "Check for updates now"
+"launcher.update.open_failed" = "The system could not open the web browser. The release page is at {1}"
 "launcher.unsupported_program" = "These data are from the {1} release. The game supports {2}, so it cannot start with them."
 "launcher.disc" = "Disc"
 "launcher.saves.need_data" = "Convert the game's data first."

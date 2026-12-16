@@ -37,7 +37,7 @@ struct UpdateState {
 
 struct Updater;
 Updater *update_create(const UpdateSetup &setup);
-/* Waits for a check that runs (at most its time-out). */
+/* Cancels a check that runs and waits for its thread, which ends at once. */
 void update_destroy(Updater *u);
 /* Starts a check, unless one runs. May be called again after one ended. */
 void update_check(Updater *u);

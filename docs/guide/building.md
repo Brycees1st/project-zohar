@@ -138,4 +138,3 @@ The target `zohar_archive` installs the release files into `build/release/packag
 | `licenses/` | The folders of `licenses/` with the license and notice texts of every component, and the index |
 
 The archive never holds game data. A test checks that: when Python is present, `ctest` writes the archive and runs `tools/ci/legal_scan.py archive` on it, which unpacks it and fails on any file that is not a release file, any disc data, any forbidden name, any network import, a missing license text, a library that belongs to no listed component, a run path that does not stay inside the archive, or a file that names a folder of the build machine. [Automated checks](checks.md) describes the scan.
-

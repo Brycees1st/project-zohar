@@ -2185,9 +2185,11 @@ void update_start(Launcher *l) {
 
 /* Check for updates on the Settings screen: the answer shows whatever it is, over the settings. */
 void update_check_now(Launcher *l) {
-    if (update_busy(l->updater))
-        return;
     l->update_manual = true;
+    if (update_busy(l->updater)) {
+        l->update_answered = false; /* the dialog follows the check that runs, from the start or before */
+        return;
+    }
     update_begin(l);
 }
 
@@ -2239,8 +2241,11 @@ void update_answer(Launcher *l, int choice) {
     static const char *const kChoices[] = {"", "open the release page", "later", "skip this version", "close"};
     zlog_write(l->log, ZLOG_INFO, "update check: answered %s",
                choice >= UPDATE_BUTTON_PAGE && choice <= UPDATE_BUTTON_CLOSE ? kChoices[choice] : "by leaving");
-    if (choice == UPDATE_BUTTON_PAGE && !zp_open_url(s.page.c_str()))
+    if (choice == UPDATE_BUTTON_PAGE && !zp_open_url(s.page.c_str())) {
         zlog_write(l->log, ZLOG_WARN, "the browser could not be opened for '%s'", s.page.c_str());
+        l->notice_title = ui_text("launcher.update.title");
+        l->notice = message_text("launcher.update.open_failed", {s.page});
+    }
     if (choice == UPDATE_BUTTON_SKIP)
         zcfg_set_string(l->settings.update.skipped, s.version.c_str());
     l->update_answered = true;

@@ -86,6 +86,7 @@ const Place kPlaces[] = {
     {"ui.font_size", "ui", ""},
     {"files.dump_textures", "mods", "tools"},
     {"debug.tester_tools", "advanced", "tools"},
+    {"launcher.check_updates", "advanced", "updates"},
     {"achievements.enabled", "achievements", ""},
     {"achievements.popups", "achievements", "show"},
     {"achievements.popup_position", "achievements", "show"},
@@ -111,7 +112,7 @@ const GroupOrder kGroups[] = {
     {"game", {"speed", "saves", "field"}},
     {"ui", {""}},
     {"mods", {"mod_lists", "tools"}},
-    {"advanced", {"tools"}},
+    {"advanced", {"tools", "updates"}},
     {"achievements", {"", "show"}},
 };
 
