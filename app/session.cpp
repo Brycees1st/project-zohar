@@ -1097,8 +1097,10 @@ bool service(void *user) {
     refresh_notices(s);
     /* A minimised or covered window is given no pictures: the game goes on and draws, and the
      * picture comes back with the window. */
-    if (s->follow_window && s->window && s->render)
+    if (s->follow_window && s->window && s->render) {
         zr_context_set_window_shown(s->render, zp_window_shown(s->window));
+        zr_context_set_window_focused(s->render, !s->unfocused && zp_window_focused(s->window));
+    }
     if (keep_running)
         keep_running = pause_while_unfocused(s);
     if (keep_running)

@@ -342,6 +342,11 @@ void zr_context_set_present_min_interval(ZrContext *c, uint64_t interval_ns);
  * but none is presented: a system that shows nothing of a window hands no picture back, and
  * presenting to it only piles pictures up. On by default. Any thread. */
 void zr_context_set_window_shown(ZrContext *c, bool shown);
+/* Whether the window has input focus. While unfocused at normal speed, if the OS or driver
+ * throttles presentation (e.g. background frame-rate cap or composed flip), intermediate
+ * presents are skipped adaptively so the game and FMV clock stay at full speed. On by default.
+ * Any thread. */
+void zr_context_set_window_focused(ZrContext *c, bool focused);
 /* Skips GPU drawing and presenting for frames before the given frame count while still applying
  * texture uploads and releases, so hidden capture runs can reach a later frame quickly. Any thread. */
 void zr_context_set_skip_draw_until(ZrContext *c, uint64_t frame);

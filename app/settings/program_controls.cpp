@@ -243,12 +243,15 @@ bool program_controls_event(ProgramControls *pc, const ZpEvent *event, bool over
         break;
     }
     case ZP_EVENT_FOCUS_LOST:
-        /* What was released while another window had the focus never says so. */
+        /* What was released while another window had the focus never says so, except gamepad
+         * controls when background gamepad events are enabled. */
         pc->keys.clear();
         pc->mouse.clear();
-        for (auto &p : pc->pads) {
-            p.second.buttons.clear();
-            std::memset(p.second.axes, 0, sizeof(p.second.axes));
+        if (!zp_gamepad_background_events()) {
+            for (auto &p : pc->pads) {
+                p.second.buttons.clear();
+                std::memset(p.second.axes, 0, sizeof(p.second.axes));
+            }
         }
         break;
     default: return false;

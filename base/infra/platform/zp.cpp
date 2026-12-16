@@ -938,9 +938,23 @@ bool zp_gamepad_background_events(void) {
 void zp_set_background_execution(bool keep_active) {
 #ifdef _WIN32
     /* On Windows 11, an unfocused window (e.g. clicking onto a second monitor while playing with
-     * "Gamepad in the background") triggers EcoQoS CPU throttling (E-core/clock demotion) and
-     * timer-resolution throttling (clamping sleeps to 15.6 ms), severely hurting performance and
-     * frame pacing. Opt out of both while the session is configured to keep running unfocused. */
+     * "Gamepad in the background") triggers EcoQoS CPU throttling (E-core/clock demotion),
+     * timer-resolution throttling (clamping sleeps to 15.6 ms), and foreground priority boost for
+     * the focused app that can starve background execution. Opt out of power throttling and raise
+     * process priority from Normal to Above Normal while keeping unfocused execution active
+     * (without clobbering a priority class externally raised by the user, e.g. High). */
+    HANDLE proc = GetCurrentProcess();
+    static bool elevated_priority = false;
+    const DWORD prio = GetPriorityClass(proc);
+    if (keep_active) {
+        if (prio == NORMAL_PRIORITY_CLASS && SetPriorityClass(proc, ABOVE_NORMAL_PRIORITY_CLASS))
+            elevated_priority = true;
+    } else if (elevated_priority) {
+        if (prio == ABOVE_NORMAL_PRIORITY_CLASS)
+            SetPriorityClass(proc, NORMAL_PRIORITY_CLASS);
+        elevated_priority = false;
+    }
+
     struct PowerThrottlingState {
         ULONG version;
         ULONG control_mask;
@@ -949,17 +963,17 @@ void zp_set_background_execution(bool keep_active) {
     using SetProcessInfoFn = BOOL(WINAPI *)(HANDLE, UINT, LPVOID, DWORD);
     static const auto set_info = reinterpret_cast<SetProcessInfoFn>(
         GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation"));
-    if (!set_info)
-        return;
-    constexpr UINT kProcessPowerThrottling = 4;
-    constexpr ULONG kVersion = 1;
-    constexpr ULONG kExecutionSpeed = 0x1;
-    constexpr ULONG kIgnoreTimerResolution = 0x4;
-    PowerThrottlingState state = {kVersion, keep_active ? (kExecutionSpeed | kIgnoreTimerResolution) : 0ul, 0ul};
-    if (!set_info(GetCurrentProcess(), kProcessPowerThrottling, &state, sizeof(state)) && keep_active) {
-        /* Windows 10 does not recognize IGNORE_TIMER_RESOLUTION; fall back to EXECUTION_SPEED alone. */
-        state.control_mask = kExecutionSpeed;
-        set_info(GetCurrentProcess(), kProcessPowerThrottling, &state, sizeof(state));
+    if (set_info) {
+        constexpr UINT kProcessPowerThrottling = 4;
+        constexpr ULONG kVersion = 1;
+        constexpr ULONG kExecutionSpeed = 0x1;
+        constexpr ULONG kIgnoreTimerResolution = 0x4;
+        PowerThrottlingState state = {kVersion, keep_active ? (kExecutionSpeed | kIgnoreTimerResolution) : 0ul, 0ul};
+        if (!set_info(proc, kProcessPowerThrottling, &state, sizeof(state)) && keep_active) {
+            /* Windows 10 does not recognize IGNORE_TIMER_RESOLUTION; fall back to EXECUTION_SPEED alone. */
+            state.control_mask = kExecutionSpeed;
+            set_info(proc, kProcessPowerThrottling, &state, sizeof(state));
+        }
     }
 #else
     (void)keep_active;

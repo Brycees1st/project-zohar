@@ -631,7 +631,10 @@ void clock_wait_fields(int fields_per_frame, int *late, bool count, uint32_t num
             if (audio) {
                 /* The audio position advances in device blocks, so wait in short timer sleeps.
                  * Convert remaining audio time to wall time when speed > normal, and cap each
-                 * step to 0.5 ms so fast-forwarded movies do not overshoot the deadline. */
+                 * step above zp_sleep_until_ns()'s 0.5 ms spin margin so the wait actually sleeps
+                 * in the kernel instead of busy-spinning 100% CPU (which starves unfocused
+                 * execution and competes with the audio/GPU threads). */
+                const uint64_t max_step = speed > ZRT_SPEED_NORMAL ? 1000000ull : 2000000ull;
                 for (;;) {
                     const uint64_t cur = audio_ns(audio_user);
                     if (cur >= deadline)
@@ -641,7 +644,7 @@ void clock_wait_fields(int fields_per_frame, int *late, bool count, uint32_t num
                         speed > ZRT_SPEED_NORMAL
                             ? std::max<uint64_t>(1, left * ZRT_SPEED_NORMAL / static_cast<uint64_t>(speed))
                             : left;
-                    zp_sleep_until_ns(zp_time_ns() + (left_wall < 500000 ? left_wall : 500000));
+                    zp_sleep_until_ns(zp_time_ns() + (left_wall < max_step ? left_wall : max_step));
                 }
             } else {
                 zp_sleep_until_ns(deadline);
@@ -676,14 +679,20 @@ void clock_wait_fields(int fields_per_frame, int *late, bool count, uint32_t num
                  * remainder carries cleanly into the next frame without losing audio sync.
                  * In whole-frame audio mode, keep next_start at deadline on minor late frames (including
                  * fast-forward) so non-presented frames catch back up to the exact audio timeline. */
+                /* Allow up to ~2 s (120 NTSC fields) of audio catch-up so transient focus-loss or
+                 * DWM stalls do not permanently throw away FMV audio/video sync, while still
+                 * re-anchoring after huge pauses. */
+                constexpr uint64_t kAudioCatchupMaxFields = 120;
                 if (actual_millionths) {
                     const uint64_t frame_ns = static_cast<uint64_t>(fields_per_frame) * field_ns;
                     const uint64_t elapsed = now > frame_start ? now - frame_start : 0;
                     *actual_millionths = elapsed_millionths(elapsed, frame_ns, 0);
-                    next_start = (audio && extra <= 30 && elapsed > frame_ns) ? (frame_start + frame_ns) : now;
+                    next_start =
+                        (audio && extra <= kAudioCatchupMaxFields && elapsed > frame_ns) ? (frame_start + frame_ns)
+                                                                                         : now;
                 } else {
                     if (audio) {
-                        next_start = extra > 30 ? now : deadline;
+                        next_start = extra > kAudioCatchupMaxFields ? now : deadline;
                     } else if (extra > 30 || !whole || speed > ZRT_SPEED_NORMAL) {
                         next_start = now;
                     }
@@ -792,10 +801,14 @@ uint32_t zrt_clock_mark_span(int fields_per_frame, bool tick) {
     /* During fast-forward in unlimited-FPS mode, a presented frame can overrun a single sped-up
      * frame budget while subsequent skipped-draw frames finish quickly. Keep frame_start at
      * frame_start + frame_ns for minor overruns (<= 150 ms) so those skipped frames catch back
-     * up to the requested fast-forward speed instead of discarding the overrun. */
+     * up to the requested fast-forward speed instead of discarding the overrun. In audio mode,
+     * preserve up to ~2 s (120 fields) of catch-up debt across transient stalls. */
     uint64_t next_start = now;
-    if (!audio && mode != ZRT_CLOCK_STEP && speed > ZRT_SPEED_NORMAL && started &&
-        now > frame_start + frame_ns && (now - (frame_start + frame_ns)) <= 150000000ull) {
+    if (audio && started && now > frame_start + frame_ns &&
+        (now - (frame_start + frame_ns)) <= 120ull * field_ns) {
+        next_start = frame_start + frame_ns;
+    } else if (!audio && mode != ZRT_CLOCK_STEP && speed > ZRT_SPEED_NORMAL && started &&
+               now > frame_start + frame_ns && (now - (frame_start + frame_ns)) <= 150000000ull) {
         next_start = frame_start + frame_ns;
     }
     {

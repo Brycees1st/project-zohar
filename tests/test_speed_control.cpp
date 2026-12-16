@@ -240,6 +240,20 @@ void test_options_and_layer() {
     send(pad_axis(kRightTrigger, 0), false);
     speed_control_turn();
     ZTEST_CHECK_EQ(zrt_clock_speed(), 100);
+    /* With background gamepad events enabled, focus loss clears keyboard/mouse state but keeps
+     * held gamepad controls active. */
+    zp_gamepad_set_background_events(true);
+    press_tab();
+    send(pad_axis(kRightTrigger, 32767));
+    speed_control_turn();
+    ZTEST_CHECK_EQ(zrt_clock_speed(), 200);
+    send(lost);
+    speed_control_turn();
+    ZTEST_CHECK_EQ(zrt_clock_speed(), 200);
+    send(pad_axis(kRightTrigger, 0));
+    speed_control_turn();
+    ZTEST_CHECK_EQ(zrt_clock_speed(), 100);
+    zp_gamepad_set_background_events(false);
     zcfg_reset(sources);
 
     /* The battle speed applies while the game says a battle runs, and only then. */

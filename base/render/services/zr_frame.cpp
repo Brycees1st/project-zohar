@@ -403,6 +403,9 @@ struct ZrContext {
     uint64_t ff_last_draw_ns = 0;                        /* render side: last drawn frame time during FFW */
     bool ff_skipped_drawn = false;                       /* render side: a drawn frame was skipped since last draw */
     std::atomic<bool> window_shown{true};                /* zr_context_set_window_shown */
+    std::atomic<bool> window_focused{true};              /* zr_context_set_window_focused */
+    uint64_t unfocused_present_interval = 0;             /* render side: adaptive skip interval when unfocused */
+    uint32_t unfocused_fast_presents = 0;                /* render side: consecutive fast presents while unfocused */
     std::atomic<int> line_blend{255};                    /* zr_frame_line_blend: lines << 8 | weight */
     int shown_blend_lines = 0, shown_blend_weight = 255; /* of the frame on screen */
     ZpPacer limiter = {};                                /* render side: the frame limiter */
@@ -3561,10 +3564,18 @@ void ZrContext::present_picture(bool pace) {
         zr_gpu_flush(gpu);
         return;
     }
+    const bool focused = window_focused.load();
+    const uint64_t min_interval = present_min_interval.load();
+    if (focused || min_interval != 0) {
+        unfocused_present_interval = 0;
+        unfocused_fast_presents = 0;
+    }
     if (pace) {
-        if (const uint64_t min_interval = present_min_interval.load()) {
+        const uint64_t active_interval = min_interval != 0 ? min_interval : unfocused_present_interval;
+        if (active_interval != 0) {
+            const uint64_t now = zp_time_ns();
             std::lock_guard<std::mutex> lock(present_mutex);
-            if (last_present_ns != 0 && zp_time_ns() - last_present_ns < min_interval) {
+            if (last_present_ns != 0 && now >= last_present_ns && now - last_present_ns < active_interval) {
                 zr_gpu_flush(gpu);
                 return;
             }
@@ -3600,10 +3611,11 @@ void ZrContext::present_picture(bool pace) {
     desc.styled = use_styled ? &styled : nullptr;
     if (pace) {
         /* The frame limiter: at most one present per period of its schedule. Skipped while
-         * fast-forward is active (present_min_interval != 0) so the limiter does not throttle the
+         * fast-forward is active (present_min_interval != 0) or while unfocused presentation is
+         * being OS/driver-throttled so the limiter does not compound the stall or throttle the
          * game thread behind audio; clearing limiter_num/den re-initializes the pacer cleanly on
          * resume. */
-        if (options.limit_period_den != 0 && present_min_interval.load() == 0) {
+        if (options.limit_period_den != 0 && min_interval == 0 && unfocused_present_interval == 0) {
             if (options.limit_period_num != limiter_num || options.limit_period_den != limiter_den) {
                 if (limiter_den == 0)
                     zp_pacer_init(&limiter, options.limit_period_num, options.limit_period_den);
@@ -3622,14 +3634,47 @@ void ZrContext::present_picture(bool pace) {
     ZrGpuTexture *picture = targets[shown_target];
     if (zr_views::level(views) != zr_views::kNone)
         picture = zr_views::picture(views, picture, depth);
+    const uint64_t present_start = (pace && !focused && min_interval == 0) ? zp_time_ns() : 0;
     zr_gpu_present(gpu, picture, &desc);
     shown_once = true;
     if (pace) {
         const uint64_t now = zp_time_ns();
-        std::lock_guard<std::mutex> lock(present_mutex);
-        if (last_present_ns != 0 && present_us.size() < kPresentHistory)
-            present_us.push_back(static_cast<uint32_t>(std::min<uint64_t>((now - last_present_ns) / 1000, UINT32_MAX)));
-        last_present_ns = now;
+        uint64_t prev_present_ns = 0;
+        {
+            std::lock_guard<std::mutex> lock(present_mutex);
+            prev_present_ns = last_present_ns;
+            if (last_present_ns != 0 && present_us.size() < kPresentHistory)
+                present_us.push_back(static_cast<uint32_t>(std::min<uint64_t>((now - last_present_ns) / 1000, UINT32_MAX)));
+            last_present_ns = now;
+        }
+        if (!focused && min_interval == 0) {
+            /* Detect OS/driver background presentation throttling (e.g. NVIDIA Background
+             * Application Max Frame Rate at 20-30 FPS or DWM Composed Flip stalls) and skip
+             * intermediate presents adaptively so the game and FMV loop run at full speed while
+             * the unfocused window still updates at the rate the driver allows. */
+            const uint64_t present_dur = now >= present_start ? now - present_start : 0;
+            constexpr uint64_t kDetectSlowNs = 20000000ull;  /* >20 ms triggers unfocused skip */
+            constexpr uint64_t kSustainSlowNs = 12000000ull; /* >12 ms while active refreshes interval */
+            constexpr uint64_t kMaxIntervalNs = 66666667ull; /* keep >= 15 FPS visible updates */
+            constexpr uint64_t kDecayStepNs = 4000000ull;
+            constexpr uint32_t kFastPresentsBeforeDecay = 8;
+            const uint64_t slow_threshold = unfocused_present_interval != 0 ? kSustainSlowNs : kDetectSlowNs;
+            if (present_dur > slow_threshold) {
+                const uint64_t period =
+                    (prev_present_ns != 0 && now > prev_present_ns) ? (now - prev_present_ns) : present_dur;
+                const uint64_t target = std::max(present_dur, period);
+                unfocused_present_interval = std::clamp<uint64_t>(target, kDetectSlowNs, kMaxIntervalNs);
+                unfocused_fast_presents = 0;
+            } else if (unfocused_present_interval != 0) {
+                if (++unfocused_fast_presents >= kFastPresentsBeforeDecay) {
+                    unfocused_fast_presents = 0;
+                    if (unfocused_present_interval > kDetectSlowNs + kDecayStepNs)
+                        unfocused_present_interval -= kDecayStepNs;
+                    else
+                        unfocused_present_interval = 0;
+                }
+            }
+        }
     }
 }
 
@@ -4398,6 +4443,10 @@ void zr_context_finish(ZrContext *c) {
 
 void zr_context_set_window_shown(ZrContext *c, bool shown) {
     c->window_shown.store(shown);
+}
+
+void zr_context_set_window_focused(ZrContext *c, bool focused) {
+    c->window_focused.store(focused);
 }
 
 void zr_context_set_skip_draw_until(ZrContext *c, uint64_t frame) {
