@@ -85,6 +85,8 @@ These options are short forms of `--set` for the display settings described [bel
 | --- | --- |
 | `--launcher-open LIST` | Opens a screen of the launcher at the start, or runs a conversion and quits. The words are listed [below](#opening-screens-from-the-command-line) |
 | `--launcher-frames N` | Shows the launcher for `N` frames and quits. With `--capture FILE.png` its window is written at the end |
+| `--no-update-check` | Does not look for a new release when the launcher opens, even with `launcher.check_updates` on ([Updates](updates.md)) |
+| `--update-source FILE` | For tests of the update check: takes the first line of `FILE` as the address GitHub's latest release redirects to ([Updates](updates.md#for-developers)) |
 | `--strings` | Prints every interface string with its English text, as a language file to start a translation from, and quits |
 | `--check-language FILE` | Lists the problems of a language file and quits, with status 1 when there is any |
 | `--help`, `-h` | Prints the help text and the arguments of each game |
@@ -108,6 +110,8 @@ The launcher opens on its main screen: the list of games, the menu (Play, Settin
 
 Tab, the left face button or a click on "Game data" in the bar opens the data of a game that has some: their size and the free space, Check data, which reads every file back and says whether one is damaged, Open folder, and Delete data, which asks first. Deleting removes the converted packs and what a stopped conversion left. The saves, the mods and the disc image stay. It is not offered while the game plays.
 
+The launcher can ask GitHub whether a newer release of the program is out and offer to open its page, at its start when the user turns that on, or by hand from the Settings screen: see [Updates](updates.md). It downloads and installs nothing.
+
 Settings and Mods open [the Settings screen](#the-settings-screen) and [the Mods screen](#the-mods-screen). Escape or the right face button goes back, one step at a time. The bar at the bottom names the keys or buttons that act on what is chosen.
 
 The launcher opens as a window of 900 x 600 pixels, and its screens grow with the window. F11 (the program control Window mode) or Alt+Enter makes it cover the display and back, and so does Launcher window on the Display tab. The choice is kept in `ui.launcher_window`. The launcher opens on the display that Display chooses and moves there when the setting changes. On Wayland, where the system places the windows, only the full screen follows it. Inside gamescope, as in the Steam Deck's Game Mode, it always covers the display. Its files are in the folder `ui/` beside the program. Without them it says so and quits.
@@ -128,7 +132,7 @@ A tab for each category is at the top. Q and E, the shoulder buttons or a click 
 | Controls | The control profile for all games and its keys and buttons, the tuning of the sticks, and More control settings, described in [Remapping](#remapping) |
 | Gameplay | The fast forward and the battle speed, the quick heal in the field, and a section for each game with its options |
 | Saves | The automatic save, save anywhere, and Import and export saves |
-| Advanced | The graphics backend, the tester tools, the folder for the dumped pictures, each game's debugging options, and the licenses of the program and its third-party components. Choosing a component opens the folder of its licenses |
+| Advanced | The graphics backend, the tester tools, the folder for the dumped pictures, the update check, each game's debugging options, and the licenses of the program and its third-party components. Choosing a component opens the folder of its licenses |
 
 **Import and export saves** lists the saves of each game whose data is there, the autosave and each used slot with the date it was saved, in the computer's time zone. Import saves asks for a file (a memory card image, a `.psu` or a `.max` file) or a card folder, and imports every save of that game into the slots of the same numbers. When some of those slots are in use, it asks before it replaces them. Export memory card puts every used slot of the game into one card image (`.ps2`, `.mcd`, `.mc2` or `.bin`), without the autosave. A card image that is already there gets the saves added, replacing those of the same slots, else a new 8 MB card is made. When the card has no room for all of them, the launcher says how many it took. Choosing a save exports it alone: the launcher asks whether to write a `.psu` file or into a card image, and then for the name. A name with the extension of the other kind decides the kind, except that a card image is never named `.psu`: it gets `.ps2` instead.
 
@@ -168,6 +172,7 @@ These words are for tests and pictures of a hidden run, which cannot be driven b
 | `add=PATH`, `remove=ID`, `yes` | With `mods`: adds that mod folder or pack as if the system's chooser had returned it, or asks to remove the mod with that id. `yes` answers the question that follows (Replace, Remove) at once |
 | `import=PATH`, `export=SLOT:PATH`, `export=all:PATH` | With `saves=ID`, the game: imports that source, exports that slot to that file, or exports every save into that card image, as if the system's chooser had returned the path |
 | `disc=PATH`, `free=BYTES` | With `setup=ID`: acts as if the system's chooser had returned that disc. `free=BYTES` is the free space a conversion finds |
+| `update=page`, `update=later`, `update=skip` | Checks for a new release, also in a hidden run, and answers the question at once (`page` logs the release page instead of opening it, [Updates](updates.md#for-developers)) |
 
 ## Settings
 
@@ -254,6 +259,7 @@ The input settings are described in [Input and remapping](#input-and-remapping).
 | `audio.latency` | `normal` | The output buffer: `normal`, `low` (512 frames) or `high` (4096 frames) |
 | `audio.mute_unfocused` | `false` | Silence the sound while the window does not have the focus and the game keeps running. It acts only while `video.pause_unfocused` is off |
 | `ui.language` | `auto` | The interface language by the code of its file, `en` for English, `auto` for the system's language |
+| `launcher.check_updates` | `false` | Whether the launcher asks GitHub for the newest release at its start ([Updates](updates.md)). Off, the program contacts nothing unless Check for updates now is pressed. `launcher.update_skipped`, not listed on the screen, holds the version the user chose to skip |
 | `ui.launcher_window` | `windowed` | The launcher's own window: `windowed` or `fullscreen` (the whole display, no mode change). The game's window has `video.window_mode` |
 | `ui.font` | empty | A TrueType or OpenType font file for the debug tools and the messages over a game. Empty for the built-in font |
 | `ui.font_size` | 0 | Pixels added to the size of those letters, 0 to 12. 0 for the built-in size of 13 |

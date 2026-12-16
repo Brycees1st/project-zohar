@@ -1,4 +1,4 @@
-/* The achievements module: the one part of the program that talks to the network.
+/* The achievements module: the one part of the program that talks to RetroAchievements.
  *
  * It is a shared library of its own (zohar_achievements), loaded by the program only while the
  * player has achievements on (achievements.h). It holds RetroAchievements' rcheevos library, whose

@@ -24,6 +24,7 @@
 #include "settings_autosave.h"
 #include "speed_control.h"
 #include "ui_strings.h"
+#include "update_options.h"
 
 #include "zohar/za_dev.h"
 #include "zohar/zcfg.h"
@@ -1485,6 +1486,9 @@ int app_run_session(const AppArgs &args) {
     field_register_options(settings, &field_options);
     AchievementOptions achievement_options;
     achievement_register_options(settings, &achievement_options);
+    /* The launcher's update check: registered here too, so that a save of the settings in a game keeps it. */
+    UpdateOptions update_options;
+    update_register_options(settings, &update_options);
     std::vector<std::string> game_ids;
     for (const ZGameModule *known : app_games()) {
         game_ids.push_back(known->id);

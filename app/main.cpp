@@ -12,6 +12,7 @@
 #include "texture_dump.h"
 #include "speed_control.h"
 #include "ui_strings.h"
+#include "update_options.h"
 
 #include "x1_module.h"
 #include "x2_module.h"
@@ -83,6 +84,8 @@ void register_all_strings() {
     field_register_options(r, &field);
     AchievementOptions achievements;
     achievement_register_options(r, &achievements);
+    UpdateOptions update;
+    update_register_options(r, &update);
     for (const ZGameModule *game : app_games()) {
         if (game->register_options)
             game->register_options(r);
@@ -164,6 +167,10 @@ const char kHelp[] = "Usage: zohar [options]\n"
                      "                         chooser had returned it, remove=ID asks to remove that\n"
                      "                         mod, yes answers the question that follows with Replace\n"
                      "                         or Remove\n"
+                     "  --no-update-check      do not look for a new release when the launcher opens, even\n"
+                     "                         with the setting launcher.check_updates on\n"
+                     "  --update-source FILE   tests of the update check: FILE's first line is taken as the\n"
+                     "                         address GitHub's latest release redirects to\n"
                      "  --overlay-settings L   open the settings over the game at the start (Escape or a gamepad's\n"
                      "                         guide button opens and closes them) at the category L: display,\n"
                      "                         graphics, sound, controls, gameplay, saves, advanced, an older\n"
@@ -273,6 +280,10 @@ int main(int argc, char **argv) {
             args.launcher_open = value();
         else if (!std::strcmp(argv[i], "--from-launcher")) /* the launcher's own, not in the help */
             args.from_launcher = true;
+        else if (!std::strcmp(argv[i], "--no-update-check"))
+            args.no_update_check = true;
+        else if (!std::strcmp(argv[i], "--update-source"))
+            args.update_source = value();
         else if (!std::strcmp(argv[i], "--overlay-settings")) {
             args.settings_page = true;
             args.settings_category = value();

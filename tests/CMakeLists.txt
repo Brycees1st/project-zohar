@@ -114,6 +114,10 @@ add_executable(test_save_files test_save_files.cpp ${PROJECT_SOURCE_DIR}/app/lau
 target_link_libraries(test_save_files PRIVATE zohar_app_headers zohar_base zohar_lang zohar_imgui zohar_warnings)
 target_include_directories(test_save_files PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME test_save_files COMMAND test_save_files ${CMAKE_CURRENT_BINARY_DIR})
+add_executable(test_update test_update.cpp)
+target_link_libraries(test_update PRIVATE zohar_update_core zohar_warnings)
+target_include_directories(test_update PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME test_update COMMAND test_update)
 # The mod module: manifests, discovery, the active list, conflicts, mounting and the generated
 # layer with a small game of its own.
 zohar_test(test_zmod test_zmod.cpp)
