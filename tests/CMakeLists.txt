@@ -1313,6 +1313,18 @@ if(TARGET zohar_x1_main AND ZOHAR_GAME_LINK_TESTS)
         set_tests_properties(test_x1_optional_fixes PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 
+    # The map number that the achievement set sees over a scene change.
+    if(TARGET zohar_x1_ov01)
+        add_executable(test_x1_achievements test_x1_achievements.c)
+        foreach(_unit port main ssd ov01 ov02 ov10 ov11 ov12)
+            if(TARGET zohar_x1_${_unit})
+                target_link_libraries(test_x1_achievements PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,zohar_x1_${_unit}>")
+            endif()
+        endforeach()
+        target_link_libraries(test_x1_achievements PRIVATE zohar_x1_flags zohar_lang zohar_base zohar_stb)
+        add_test(NAME test_x1_achievements COMMAND test_x1_achievements)
+    endif()
+
     # The file dialogs of the script debug menu (script.c, DB_scriptFileSelect): an empty list
     # and a list of one .rc file, on a test scheduler (no game data needed).
     add_executable(test_x1_script_dialog test_x1_script_dialog.c)
