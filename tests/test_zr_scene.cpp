@@ -130,6 +130,8 @@ struct TestMaterial {
      * image second_image of the test set. */
     bool second = false;
     uint32_t second_image = kNone;
+    /* A texture animation, in a twin of version 3 or later: the materials of its frames. */
+    uint32_t frame_first = 0, frame_count = 0;
 };
 
 struct TestBlock {
@@ -142,7 +144,8 @@ struct TestBlock {
     float multiply_color[4] = {1, 1, 1, 1};
 };
 
-/* A model twin, version 2: a header of 0x108 bytes with a table of 16 sections. With emboss vectors
+/* A model twin, version 2: a header of 0x108 bytes with a table of 16 sections. Of version 3 the
+ * material record has 0x140 bytes, with the frames of a texture animation. With emboss vectors
  * (9 per vertex) a twin of version 7: a header of 0x110 bytes, 17 sections, the longer material
  * record of 0x160 bytes. */
 std::vector<uint8_t> build_model_twin(const uint8_t key[16], const std::vector<TestBlock> &blocks,
@@ -151,7 +154,7 @@ std::vector<uint8_t> build_model_twin(const uint8_t key[16], const std::vector<T
     if (emboss)
         version = 7;
     const int sections = emboss ? 17 : 16;
-    const size_t material_size = emboss ? 0x160 : 0x100;
+    const size_t material_size = emboss ? 0x160 : version == 3 ? 0x140 : 0x100;
     std::vector<uint8_t> section[17];
     uint32_t count[17] = {};
     uint32_t vertex_total = 0, run_total = 0;
@@ -261,6 +264,10 @@ std::vector<uint8_t> build_model_twin(const uint8_t key[16], const std::vector<T
         for (int k = 0; k < 4; k++)
             put_f32(out, at + 0xD8 + k * 4, m.color[k]);
         put_f32(out, at + 0xFC, m.alpha_scale);
+        if (material_size >= 0x140) {
+            put_u32(out, at + 0x120, m.frame_first);
+            put_u32(out, at + 0x124, m.frame_count);
+        }
         if (material_size >= 0x160)
             put_u32(out, at + 0x15C, m.vertex_format);
         count[2]++;
@@ -2504,6 +2511,83 @@ void material_keep_beyond(ZrTextureSet *set, const uint8_t set_key[16]) {
     zr_scene_set_vertex_stage(ctx, stage_before, 0);
 }
 
+/* A texture animation: a material with three frames shows the frame of the logic frame (the count of
+ * logic frames modulo the number of frames), and an item's set-up is kept by the frame it shows, so
+ * that the set-up of a frame is taken again when the animation comes back to it. */
+void texture_animation() {
+    uint8_t set_key[16], key[16];
+    for (int i = 0; i < 16; i++) {
+        set_key[i] = static_cast<uint8_t>(0x30 + i);
+        key[i] = static_cast<uint8_t>(0xE0 + i);
+    }
+    /* Three images of 16 x 16: red, green and blue. */
+    const uint8_t colors[3][3] = {{200, 0, 0}, {0, 200, 0}, {0, 0, 200}};
+    std::vector<TestImage> images(3);
+    for (uint32_t i = 0; i < 3; i++) {
+        images[i] = TestImage{16, 16, i * 8, 1, 0, 0, 0, kNone, std::vector<uint8_t>(16 * 16 * 4)};
+        for (int p = 0; p < 16 * 16; p++) {
+            std::memcpy(&images[i].rgba[p * 4], colors[i], 3);
+            images[i].rgba[p * 4 + 3] = 128;
+        }
+    }
+    const std::vector<uint8_t> set_twin = build_texture_twin(set_key, images);
+    /* Material 0 is the animation, 1 to 3 its frames, each with one of the images. */
+    std::vector<TestMaterial> materials(4);
+    for (uint32_t i = 0; i < 4; i++) {
+        TestMaterial &m = materials[i];
+        m.textured = true;
+        m.log2_width = m.log2_height = 4;
+        m.width = m.height = 16;
+        m.bound_image = i == 0 ? 0 : i - 1;
+        m.base_block = m.bound_image * 8;
+    }
+    materials[0].frame_first = 1;
+    materials[0].frame_count = 3;
+    std::vector<TestVertex> v;
+    quad(v, 100, 100, 164, 164, 0, 1);
+    std::vector<TestBlock> blocks(1);
+    blocks[0] = {"animated", false, false, ZR_FAMILY_PLAIN, ZR_VARIANT_VERTEX_COLOR, {{0, v}}};
+    const std::vector<uint8_t> twin = build_model_twin(key, blocks, materials, set_key, 3);
+    ZrModel *model = zr_model_open_memory(ctx, twin.data(), twin.size());
+    ZrTextureSet *set = zr_texture_set_open_memory(ctx, set_twin.data(), set_twin.size());
+    ZTEST_CHECK(model != nullptr);
+    ZTEST_CHECK(set != nullptr);
+    if (model && set) {
+        const ZrViewParams view = pixel_view();
+        const ZrtClockMode mode = zrt_clock_mode();
+        zrt_clock_set_mode(ZRT_CLOCK_STEP);
+        /* Two turns of the animation, each logic frame drawn twice. */
+        for (int n = 0; n < 6; n++) {
+            const uint64_t before = zrt_clock_frame_count();
+            zrt_clock_mark_span(2, true);
+            const uint64_t logic = zrt_clock_frame_count();
+            ZTEST_CHECK_EQ(logic, before + 1);
+            const uint8_t *expected = colors[logic % 3];
+            for (int draw = 0; draw < 2; draw++) {
+                ZrDrawItem it;
+                zr_draw_item_default(&it, model, set, 0);
+                it.key = 0xA100u;
+                ZrFrame *f = begin_frame();
+                zr_scene_begin_view(f, &view);
+                zr_scene_draw(f, &it, 1);
+                zr_scene_end_view(f);
+                ZrSceneStats stats;
+                zr_scene_stats(f, &stats);
+                zr_frame_submit(f);
+                read();
+                ZTEST_CHECK(near(132, 132, expected[0], expected[1], expected[2], 5));
+                /* A frame drawn again, or a frame of the second turn, takes the kept set-up. */
+                ZTEST_CHECK_EQ(stats.items_prepared, (draw == 0 && n < 3) ? 1u : 0u);
+            }
+        }
+        zrt_clock_set_mode(mode);
+    }
+    if (model)
+        zr_model_close(model);
+    if (set)
+        zr_texture_set_close(set);
+}
+
 /* stage_ground_guard / ground_skip: a flat horizontal triangle with a vertex beyond the original's
  * clip volume is kept when upward-facing below the camera (ground) or when all vertices have w > 0,
  * and dropped when it has w <= 0 and either lies wholly above the camera's world Y (overhead prop)
@@ -2935,6 +3019,7 @@ int main(int argc, char **argv) {
     camera_history();
     view_depths();
     view_culling();
+    texture_animation();
 
     /* ---- The texture set: a red ramp, and a sheet with a green ramp in a region ---- */
     uint8_t set_key[16], other_key[16], model_key[16];

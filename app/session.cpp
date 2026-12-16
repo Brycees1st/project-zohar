@@ -397,6 +397,13 @@ bool write_picture(const std::string &path, const Picture &picture, int log) {
     return written;
 }
 
+/* The name of a picture beside another: the suffix before the extension of the other's name. */
+std::string beside_name(const std::string &path, const char *suffix) {
+    const size_t slash = path.find_last_of("/\\"), dot = path.find_last_of('.');
+    const size_t at = dot != std::string::npos && (slash == std::string::npos || dot > slash) ? dot : path.size();
+    return path.substr(0, at) + suffix + path.substr(at);
+}
+
 /* The free camera's "Save camera shot". A paused game shows a moved camera only in the frames after it: it
  * runs two logic frames first, so that the picture and the pose belong together (camera_shot_turn). */
 int save_camera_shot(void *user, const ZdbgFreecamPose *pose, char *result, size_t size) {
@@ -415,7 +422,16 @@ int save_camera_shot(void *user, const ZdbgFreecamPose *pose, char *result, size
             s->game, *pose,
             [s](const std::string &path) {
                 const Picture picture = read_game_picture(s->render);
-                return !picture.rgba.empty() && write_picture(path, picture, s->log);
+                if (picture.rgba.empty() || !write_picture(path, picture, s->log))
+                    return false;
+                /* The world layers are drawn over the window, never into the game picture: with one on, the
+                 * window's picture goes beside it, with the layers (and the panels on screen). */
+                if (zdbg_world_any_on()) {
+                    const Picture window = read_window_picture(s->render);
+                    if (!window.rgba.empty())
+                        write_picture(beside_name(path, "-window"), window, s->log);
+                }
+                return true;
             },
             &text);
     std::snprintf(result, size, "%s", text.c_str());
@@ -867,13 +883,9 @@ bool hold_while_paused(Session *s) {
         ZpEvent event;
         while (zp_poll_event(&event))
             keep_running = handle_event(s, event) && keep_running;
-        camera_shot_turn(s);
-        debug_hold_turn(s->debug);
         detectors_held_turn();
         bug_note_turn(s);
         zdbg_freecam_turn(zp_time_ns(), input_taken(s));
-        if (!debug_holding(s->debug))
-            break;
         if (s->overlay) {
             zi_set_blocked(s->no_input || input_taken(s));
             set_picture_rect(s);
@@ -882,6 +894,12 @@ bool hold_while_paused(Session *s) {
             set_overlay(s);
             zr_context_present_last(s->render);
         }
+        /* After the overlay: a camera shot saved after the frames of a step reads the window of the frame
+         * the game holds at, with the world layers of that frame. */
+        camera_shot_turn(s);
+        debug_hold_turn(s->debug);
+        if (!debug_holding(s->debug))
+            break;
         update_cursor(s);
         /* A capture asked for at the frame the game holds at shows the window while paused. */
         if (!s->capture_path.empty())

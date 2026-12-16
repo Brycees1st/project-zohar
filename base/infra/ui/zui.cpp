@@ -56,6 +56,13 @@ class SystemInterface : public Rml::SystemInterface {
         else
             zp_set_cursor(ZP_CURSOR_DEFAULT);
     }
+    /* Pasting into a line to type in (Control+V, Command+V on macOS). */
+    void GetClipboardText(Rml::String &text) override {
+        char *clipboard = SDL_GetClipboardText();
+        text = clipboard ? clipboard : "";
+        SDL_free(clipboard);
+    }
+    void SetClipboardText(const Rml::String &text) override { SDL_SetClipboardText(text.c_str()); }
 
   private:
     uint64_t start_ = zp_time_ns();

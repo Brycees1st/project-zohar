@@ -2550,8 +2550,9 @@ bool switch_fullscreen(void *user, bool down) {
 
 bool alt_enter(const ZpEvent &event) {
     ZiBinding enter = {}, keypad = {};
-    return event.type == ZP_EVENT_KEY_DOWN && event.c && zi_source_parse("key:Return", &enter) == Z_OK &&
-           zi_source_parse("key:KeypadEnter", &keypad) == Z_OK && (event.a == enter.code || event.a == keypad.code);
+    return event.type == ZP_EVENT_KEY_DOWN && (event.c & ZP_KEY_MOD_ALT) &&
+           zi_source_parse("key:Return", &enter) == Z_OK && zi_source_parse("key:KeypadEnter", &keypad) == Z_OK &&
+           (event.a == enter.code || event.a == keypad.code);
 }
 
 /* The setting Display, as a text that changes with it. The window follows a change of the setting only, so

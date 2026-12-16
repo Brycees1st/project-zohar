@@ -60,7 +60,7 @@ enum {
     ZP_EVENT_FOCUS_LOST,
     ZP_EVENT_RESIZED,         /* a = drawable width, b = drawable height */
     ZP_EVENT_DISPLAY_CHANGED, /* the window moved to another display or displays changed */
-    ZP_EVENT_KEY_DOWN,        /* a = scancode, b = repeat flag, c = 1 while an Alt key is held */
+    ZP_EVENT_KEY_DOWN,        /* a = scancode, b = repeat flag, c = the modifier keys held (ZP_KEY_MOD_) */
     ZP_EVENT_KEY_UP,          /* a = scancode */
     ZP_EVENT_TEXT,            /* text holds UTF-8 */
     ZP_EVENT_MOUSE_MOVE,      /* x, y in drawable pixels, dx, dy the motion since the last one */
@@ -71,6 +71,9 @@ enum {
     ZP_EVENT_GAMEPAD_BUTTON,  /* a = device id, b = button, c = down flag */
     ZP_EVENT_GAMEPAD_AXIS     /* a = device id, b = axis, c = value -32768..32767 */
 };
+
+/* The modifier keys held when a key went down (c of ZP_EVENT_KEY_DOWN). AltGr counts as Control and Alt. */
+enum { ZP_KEY_MOD_ALT = 1, ZP_KEY_MOD_CTRL = 2, ZP_KEY_MOD_SHIFT = 4, ZP_KEY_MOD_GUI = 8 };
 
 typedef struct ZpEvent {
     int type;
