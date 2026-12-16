@@ -20,6 +20,7 @@
 #include "perf_stats.h"
 #include "problem_report.h"
 #include "program_controls.h"
+#include "save_files.h"
 #include "settings_autosave.h"
 #include "speed_control.h"
 #include "ui_strings.h"
@@ -1843,7 +1844,22 @@ int app_run_session(const AppArgs &args) {
             if (each->achievements)
                 rows.achievement_games.push_back(each->id);
         }
-        s.menu = game_menu_create(s.window, s.render, rows, s.log);
+        const std::string program = data_identity.program[0] ? data_identity.program : "";
+        if (game->save_transfer) {
+            rows.saves = [game, program]() {
+                SettingsSaves saves;
+                saves.id = game->id;
+                saves.label = game->label;
+                saves.ready = true;
+                saves.readable = save_files_list(game->save_transfer, program, &saves.slots);
+                return std::vector<SettingsSaves>{std::move(saves)};
+            };
+        }
+        GameMenuSaves menu_saves;
+        menu_saves.game = game;
+        menu_saves.program = program;
+        menu_saves.main_pack = pack;
+        s.menu = game_menu_create(s.window, s.render, rows, menu_saves, s.log);
         zdbg_overlay_set_settings(s.overlay, [](void *menu) { game_menu_open(static_cast<GameMenu *>(menu), ""); }, s.menu);
         if (args.settings_page)
             game_menu_open(s.menu, args.settings_category);

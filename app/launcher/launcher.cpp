@@ -23,6 +23,7 @@
 #include "program_controls.h"
 #include "mods_rows.h"
 #include "perf_stats.h"
+#include "saves_pick.h"
 #include "settings_rows.h"
 #include "settings_autosave.h"
 #include "speed_control.h"
@@ -36,9 +37,6 @@
 #include "zohar/zp.h"
 #include "zohar/zstr.h"
 #include "zohar/zr.h"
-#include "zohar/zsv.h"
-#include "zohar/zsv_card.h"
-#include "zohar/zsv_transfer.h"
 
 #include <algorithm>
 #include <cctype>
@@ -88,33 +86,6 @@ enum SetupView {
     SETUP_VIEW_DATA,     /* its data: their size, checking and deleting them */
     SETUP_VIEW_DELETE,   /* the question before they are deleted */
     SETUP_VIEW_DEST      /* choosing where converted data are stored */
-};
-
-/* Moving saves in and out from the settings screen's page of the saves (save_files.h): what its dialog shows.
- * A file chosen in the system's dialog waits in pick, whose callback may run on another thread. */
-enum SavesStage {
-    SAVES_IDLE = 0,
-    SAVES_ASK_SOURCE,  /* a file or a folder */
-    SAVES_ASK_KIND,    /* a save file or a card image */
-    SAVES_ASK_REPLACE, /* slots that are in use */
-    SAVES_RESULT
-};
-struct SavesPick {
-    std::mutex mutex;
-    bool open = false, ready = false;
-    std::string path; /* empty when cancelled */
-};
-struct SavesScreen {
-    SavesStage stage = SAVES_IDLE;
-    const ZGameModule *game = nullptr;
-    bool exporting = false;
-    bool all = false;  /* export: every save, into a card image */
-    bool card = false; /* export: a card image is the kind chosen */
-    int slot = 0;
-    std::string source; /* what is imported */
-    SaveFilesResult result;
-    /* Heap-allocated so an async OS dialog callback never use-after-frees on launcher exit. */
-    SavesPick *pick = new SavesPick;
 };
 
 /* The settings screen: every option of the settings file, read when the launcher opens and
@@ -673,187 +644,11 @@ std::vector<SettingsSaves> saves_list(Launcher *l) {
     return list;
 }
 
-void saves_chosen(void *user, const char *path) {
-    SavesPick *pick = static_cast<SavesPick *>(user);
-    std::lock_guard<std::mutex> lock(pick->mutex);
-    pick->path = path ? path : "";
-    pick->ready = true;
-}
-
-void saves_target_chosen(void *user, const char *path, int) {
-    saves_chosen(user, path);
-}
-
-/* Whether a system dialog may open now: one at a time. */
-bool saves_pick_begin(SavesPick &pick) {
-    std::lock_guard<std::mutex> lock(pick.mutex);
-    if (pick.open)
-        return false;
-    pick.open = true;
-    pick.ready = false;
-    return true;
-}
-
-/* Whether the saves are free for a new question: no other one is shown and no system dialog is open. */
-bool saves_free(const SavesScreen &s) {
-    std::lock_guard<std::mutex> lock(s.pick->mutex);
-    return s.stage == SAVES_IDLE && !s.pick->open;
-}
-
-void saves_ask_import(Launcher *l, const ZGameModule *game) {
-    if (!game || !saves_free(l->saves))
-        return;
-    l->saves.game = game;
-    l->saves.exporting = false;
-    l->saves.stage = SAVES_ASK_SOURCE;
-}
-
-void saves_ask_export(Launcher *l, const ZGameModule *game, int slot) {
-    SavesScreen &s = l->saves;
-    if (!game || !saves_free(s))
-        return;
-    s.game = game;
-    s.exporting = true;
-    s.all = false;
-    s.slot = slot;
-    s.stage = SAVES_ASK_KIND;
-}
-
-/* Opens the system's dialog for the file of an export. The kind is known by then: some systems do not say which
- * one was chosen in their dialog. */
-void saves_choose_target(Launcher *l) {
-    SavesScreen &s = l->saves;
-    if (!saves_pick_begin(*s.pick))
-        return;
-    std::string file = s.game->label;
-    if (!s.all) {
-        char folder[33];
-        zsv_transfer_folder_name(s.game->save_transfer, s.slot, folder);
-        file = folder;
-    }
-    file += s.card ? ".ps2" : ".psu";
-    const char *const name = ui_text(s.card ? "launcher.saves.filter_card" : "launcher.saves.filter_psu");
-    const char *const extensions = s.card ? "ps2;mcd;mc2;bin" : "psu";
-    zp_save_file_dialog(l->window, ui_text(s.all ? "launcher.saves.export_all" : "launcher.saves.export_dialog"),
-                        file.c_str(), &name, &extensions, 1, saves_target_chosen, s.pick);
-}
-
-void saves_export_all(Launcher *l, const ZGameModule *game) {
-    SavesScreen &s = l->saves;
-    if (!game || !saves_free(s))
-        return;
-    s.game = game;
-    s.exporting = s.all = s.card = true;
-    saves_choose_target(l);
-}
-
-/* Imports the chosen source. Saves whose slots are in use are asked about after the others are in. */
-void saves_import(Launcher *l, bool replace) {
-    SavesScreen &s = l->saves;
-    std::string program;
-    s.stage = SAVES_IDLE;
-    if (!saves_program(l, s.game, &program))
-        return;
-    s.result = save_files_import(s.game->save_transfer, program, s.source, replace);
-    s.stage = s.result.in_use ? SAVES_ASK_REPLACE : SAVES_RESULT;
-    home_reload_settings(l->home);
-}
-
-/* A file was chosen since the last frame. */
-void saves_poll(Launcher *l) {
-    SavesScreen &s = l->saves;
-    std::string path;
-    {
-        std::lock_guard<std::mutex> lock(s.pick->mutex);
-        if (!s.pick->ready)
-            return;
-        s.pick->ready = s.pick->open = false;
-        path.swap(s.pick->path);
-    }
-    std::string program;
-    if (path.empty() || !saves_program(l, s.game, &program))
-        return;
-    if (s.exporting) {
-        const std::string pack = game_pack_path(l, s.game);
-        s.result = s.all ? save_files_export_all(s.game->save_transfer, program, path, pack)
-                         : save_files_export(s.game->save_transfer, program, s.slot, path, s.card, pack);
-        s.stage = SAVES_RESULT;
-    } else {
-        s.source = path;
-        saves_import(l, false);
-    }
-}
-
-enum SavesButton {
-    SAVES_BUTTON_FILE = 1,
-    SAVES_BUTTON_FOLDER,
-    SAVES_BUTTON_PSU,
-    SAVES_BUTTON_CARD,
-    SAVES_BUTTON_REPLACE,
-    SAVES_BUTTON_CLOSE
-};
-
-/* The dialog over the settings screen. Returns false when there is nothing to show. */
-bool saves_dialog(const Launcher *l, HomeDialog *d) {
-    const SavesScreen &s = l->saves;
-    if (s.stage == SAVES_IDLE)
-        return false;
-    d->title = !s.exporting ? ui_format("launcher.saves.import_title", {s.game->label})
-               : s.all      ? ui_text("launcher.saves.export_all")
-                            : ui_text("launcher.saves.export_dialog");
-    switch (s.stage) {
-    case SAVES_ASK_SOURCE:
-        d->text = ui_text("launcher.saves.import_help");
-        d->buttons = {{SAVES_BUTTON_FILE, ui_text("launcher.setup.choose_file")},
-                      {SAVES_BUTTON_FOLDER, ui_text("launcher.setup.choose_folder")},
-                      {SAVES_BUTTON_CLOSE, ui_text("launcher.setup.close")}};
-        break;
-    case SAVES_ASK_KIND:
-        d->text = ui_text("launcher.saves.export_help");
-        d->buttons = {{SAVES_BUTTON_PSU, ui_text("launcher.saves.filter_psu")},
-                      {SAVES_BUTTON_CARD, ui_text("launcher.saves.filter_card")},
-                      {SAVES_BUTTON_CLOSE, ui_text("launcher.setup.close")}};
-        break;
-    case SAVES_ASK_REPLACE:
-        d->text = ui_format("launcher.saves.replace_text", {std::to_string(s.result.in_use)});
-        d->buttons = {{SAVES_BUTTON_CLOSE, ui_text("launcher.saves.keep")},
-                      {SAVES_BUTTON_REPLACE, ui_text("launcher.saves.replace")}};
-        break;
-    default:
-        d->message = s.result.message;
-        d->message_good = s.result.good;
-        d->buttons = {{SAVES_BUTTON_CLOSE, ui_text("launcher.setup.close")}};
-        break;
-    }
-    return true;
-}
-
-void saves_answer(Launcher *l, int choice) {
-    SavesScreen &s = l->saves;
-    switch (choice) {
-    case HOME_DIALOG_NONE: break;
-    case SAVES_BUTTON_FILE:
-    case SAVES_BUTTON_FOLDER:
-        s.stage = SAVES_IDLE;
-        if (!saves_pick_begin(*s.pick))
-            break;
-        if (choice == SAVES_BUTTON_FILE)
-            zp_open_file_dialog(l->window, ui_text("launcher.saves.source_dialog"), saves_chosen, s.pick);
-        else
-            zp_open_folder_dialog(l->window, ui_text("launcher.saves.source_dialog"), saves_chosen, s.pick);
-        break;
-    case SAVES_BUTTON_PSU:
-    case SAVES_BUTTON_CARD:
-        s.stage = SAVES_IDLE;
-        s.card = choice == SAVES_BUTTON_CARD;
-        saves_choose_target(l);
-        break;
-    case SAVES_BUTTON_REPLACE: saves_import(l, true); break;
-    default:
-        /* With the saves in use kept, the rest of the import is still to be told. */
-        s.stage = s.stage == SAVES_ASK_REPLACE ? SAVES_RESULT : SAVES_IDLE;
-        break;
-    }
+SavesTarget saves_target(const Launcher *l) {
+    SavesTarget target;
+    target.program = [l](const ZGameModule *game, std::string *program) { return saves_program(l, game, program); };
+    target.main_pack = [l](const ZGameModule *game) { return game_pack_path(l, game); };
+    return target;
 }
 
 void settings_open(SettingsScreen &screen, int log) {
@@ -2332,10 +2127,9 @@ void test_click(Launcher *l) {
 void follow_link(Launcher *l, int link, const SettingsRow &row) {
     if (path_pick_open(l->path_pick, link, l->settings.registry, l->window))
         return;
+    if (saves_pick_open(&l->saves, link, game_by_id(row.game), row.slot, l->window))
+        return;
     switch (link) {
-    case SETTINGS_LINK_IMPORT: saves_ask_import(l, game_by_id(row.game)); return;
-    case SETTINGS_LINK_EXPORT: saves_ask_export(l, game_by_id(row.game), row.slot); return;
-    case SETTINGS_LINK_EXPORT_ALL: saves_export_all(l, game_by_id(row.game)); return;
     case SETTINGS_LINK_LICENSES: open_licenses(l, row.folder); return;
     case SETTINGS_LINK_PORTABLE:
         if (portable_mode_set(!portable_mode_marker_exists())) {
@@ -2406,9 +2200,10 @@ void home_frame(Launcher *l) {
         }
         if (choice != HOME_DIALOG_NONE)
             l->pied_piper_prompt = false;
-    } else if (l->saves.stage != SAVES_IDLE)
-        saves_answer(l, choice);
-    else if (!l->notice.empty())
+    } else if (saves_pick_active(&l->saves)) {
+        if (saves_pick_answer(&l->saves, choice, l->window, saves_target(l)))
+            home_reload_settings(l->home);
+    } else if (!l->notice.empty())
         l->notice = choice == HOME_DIALOG_NONE ? l->notice : "";
     else if (l->mods.stage != MODS_STAGE_IDLE || l->mods.failed)
         mods_answer(l, choice);
@@ -2420,7 +2215,10 @@ void home_frame(Launcher *l) {
         setup_button(l, choice);
     wipe_secret(typed);
     mods_poll(l);
-    saves_poll(l);
+    bool saves_reload = false;
+    saves_pick_poll(&l->saves, saves_target(l), &saves_reload);
+    if (saves_reload)
+        home_reload_settings(l->home);
     path_pick_take(l->path_pick);
     SettingsRow row;
     const int link = home_take_link(l->home, &row);
@@ -2458,7 +2256,7 @@ void home_frame(Launcher *l) {
         question.text = std::string(ui_text("launcher.pied_piper.modal_text")) + "\n" + kPiedPiperUrl;
         question.buttons = {{1, ui_text("launcher.pied_piper.accept")}, {2, ui_text("launcher.pied_piper.cancel")}};
         home_set_dialog(l->home, &question);
-    } else if (saves_dialog(l, &question)) {
+    } else if (saves_pick_dialog(&l->saves, &question)) {
         home_set_dialog(l->home, &question);
     } else if (!l->notice.empty()) {
         question.title = l->notice_title;
@@ -2678,20 +2476,20 @@ void open_saves(Launcher *l) {
     home_show_settings(l->home, category_index("saves"));
     home_open_page(l->home, page);
     std::string path;
-    SavesScreen &s = l->saves;
-    s.game = app_games()[open_game(l, "saves")];
+    const ZGameModule *game = app_games()[open_game(l, "saves")];
     const bool import = open_word(l->args.launcher_open, "import", &path);
-    s.exporting = !import && open_word(l->args.launcher_open, "export", &path);
+    const bool exporting = !import && open_word(l->args.launcher_open, "export", &path);
     const size_t colon = path.find(':');
-    if (!import && (!s.exporting || colon == std::string::npos))
+    if (!import && (!exporting || colon == std::string::npos))
         return;
-    if (s.exporting) {
-        s.all = path.substr(0, colon) == "all";
-        s.slot = std::atoi(path.substr(0, colon).c_str());
+    bool all = false;
+    int slot = 0;
+    if (exporting) {
+        all = path.substr(0, colon) == "all";
+        slot = std::atoi(path.substr(0, colon).c_str());
         path = path.substr(colon + 1);
     }
-    saves_pick_begin(*s.pick);
-    saves_chosen(s.pick, path.c_str());
+    saves_pick_inject(&l->saves, game, exporting, all, slot, path);
 }
 
 /* The screen that --launcher-open names: settings=CATEGORY, mods=ID, or a page of the settings (saves, controls,
@@ -3029,15 +2827,7 @@ int app_run_launcher(const AppArgs &args) {
         if (!open)
             delete l.mods.dialog;
     }
-    {
-        bool open = false;
-        {
-            std::lock_guard<std::mutex> lock(l.saves.pick->mutex);
-            open = l.saves.pick->open;
-        }
-        if (!open)
-            delete l.saves.pick;
-    }
+    saves_pick_destroy(&l.saves);
     if (!l.path_pick->option)
         delete l.path_pick;
     zp_shutdown();

@@ -65,6 +65,7 @@ add_executable(zohar
     launcher/launcher_settings.cpp
     launcher/path_pick.cpp
     launcher/save_files.cpp
+    launcher/saves_pick.cpp
     launcher/settings_rows.cpp
     launcher/ui_art.cpp
     launcher/ui_glow.cpp

@@ -193,7 +193,7 @@ In a game, Escape, a gamepad's guide button, or its right shoulder button held w
 
 - A setting whose change waits says so in its description: for the next start of the game, or for the next scene.
 - On a setting of the picture that applies at once, Enter or the bottom face button puts the window away and leaves a strip with that one setting, so that the whole picture is in view while it is changed. Enter, Escape or the same button goes back to the window.
-- Import and export saves and the licenses are in the launcher only.
+- Import and export saves lists the running game's saves alone; the licenses are in the launcher only.
 - Quit to launcher, at the bottom left, asks first, since progress that is not saved is lost. It ends the game and brings the launcher to the front, or starts it when it is not running.
 
 Escape, the right face button or Resume closes the page, and so do the buttons that opened it.
