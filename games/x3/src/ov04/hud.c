@@ -222,8 +222,8 @@ void x3_placedRecordFadeOutRange(s16 firstSprite, s16 lastSprite) {
     }
 }
 
-/* Shows text as one record per glyph (A-Z, digits and a few signs; a space only advances x), each flying in from a
-   random position. glyphSet 0 and any other value pick the two digit and colon glyph sets. */
+/* Shows text as one record per glyph (A-Z, digits and a few signs), each flying in from a random position. A space and
+   a character without a glyph only advance x. glyphSet 0 and any other value pick the two digit and colon glyph sets. */
 void x3_recordTextShow(char *text, s16 glyphRecord, s16 x, s16 y, s16 glyphWidth, f32 glyphScale, signed char glyphSet,
                        s16 lifetimeFrames) {
     s16 digitBase;
@@ -299,7 +299,9 @@ void x3_recordTextShow(char *text, s16 glyphRecord, s16 x, s16 y, s16 glyphWidth
                 glyphKind = -1;
                 break;
             }
-            exit(1);
+            /* PORT: the original exits here. A mod can write any character into the messages (text/puzzle/Message.csv),
+               so one without a glyph only advances x, as a space does. */
+            glyphKind = -1;
         } while (0);
         if (glyphKind != -1) {
             randomX = x3_Get_Rnd(0, RECORD_SPACE_WIDTH);
