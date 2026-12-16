@@ -937,6 +937,10 @@ void x3_playerFocusTargetUpdate(RgDispModel *actor) {
     if (focusCandidate->actor == 0) {
         return;
     }
+    /* An actor without a model has no matrices. The original reads low memory through the null pointer here. */
+    if (focusCandidate->actor->pGlobalMat == 0) {
+        return;
+    }
     if (x3_xrgObjectHasHumanSkeleton(focusCandidate->actor)) {
         targetModel = focusCandidate->actor;
         matrices = &((Matrix4 *)targetModel->pGlobalMat)[29];
