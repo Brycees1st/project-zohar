@@ -493,8 +493,10 @@ static void xglCameraViewScreen(StudioCamera *studio, const Vector4 *offset) {
     float centerX;
     float centerY;
 
+    const int dots_per_pixel = ((int)(x1_DispEnv.display >> 23) & 0xf) + 1;
+
     centerX = (screen->window.z + screen->window.x) * 0.5f - screen->resolution.x * 0.5f;
-    magnify = zgs_console_div(54.0f, (float)(((int)(x1_DispEnv.display >> 23) & 0xf) + 1));
+    magnify = zgs_console_div(54.0f, (float)dots_per_pixel);
     aspect = zgs_console_div(12.272727f, magnify);
     centerY = (screen->window.w + screen->window.y) * 0.5f - screen->resolution.y * 0.5f;
     if ((int)near >= 0) {
@@ -511,16 +513,26 @@ static void xglCameraViewScreen(StudioCamera *studio, const Vector4 *offset) {
         depth[1] = half + half;
     }
     if (screen->resolution.z > screen->resolution.w) {
-        /* PORT: the clip volume reaches as far past the picture's edges as on the original's 512 pixels, by
-         * the same factor across and down: on a wider picture the drawing space's 4096 pixels would bring
-         * the edges of the volume nearer than the original's, and triangles that it drew (such as close
-         * glass panes or ground near the camera) would be left out. Matches Episode II and III. */
-        const float width =
-            screen->resolution.z > (float)ZR_GAME_WIDTH ? (float)ZR_GAME_WIDTH : screen->resolution.z;
+        const float guard = CAMERA_GS_COORD_SIZE - __builtin_fabsf(2.0f * centerX);
+        const float display_width = (float)(2560 / dots_per_pixel);
+        const float native_width = display_width > (float)ZR_GAME_WIDTH ? display_width : (float)ZR_GAME_WIDTH;
+        if (screen->resolution.z > native_width) {
+            /* PORT: keep the original 4:3 camera-space clip guard band on both axes in widescreen.
+             * Widening X past 4096/resolution.z enlarges the horizontal guard band past ±2048 GS
+             * pixels, letting close walls right against the camera (e.g. ev1430 MC_VOK15 naka(10))
+             * slip past stage_ground_guard and block the screen; clamping Y to 4096/native_width
+             * keeps the vertical guard band from shrinking in widescreen. Side-wall triangles
+             * strictly on one side of the screen stay kept by stage_ground_guard's side-guard rule. */
+            const float x_scale = zgs_console_div(guard, screen->resolution.z);
+            const float y_scale = zgs_console_div(guard, native_width);
 
-        x1_xglVectorScale(
-            &scaled, &screen->resolution,
-            zgs_console_div(CAMERA_GS_COORD_SIZE - __builtin_fabsf(2.0f * centerX), width));
+            scaled.x = screen->resolution.x * x_scale;
+            scaled.y = screen->resolution.y * y_scale;
+            scaled.z = screen->resolution.z * x_scale;
+            scaled.w = screen->resolution.w * y_scale;
+        } else {
+            x1_xglVectorScale(&scaled, &screen->resolution, zgs_console_div(guard, screen->resolution.z));
+        }
     } else {
         x1_xglVectorScale(
             &scaled, &screen->resolution,
