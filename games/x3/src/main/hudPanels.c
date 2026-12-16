@@ -4309,8 +4309,8 @@ void x3_sceneSlotQueuePop(s32 slotNumber) {
     }
     if (x3_gTurnOrderLane.groups[slotNumber].enabled != 0) {
         x3_gTurnOrderLane.groups[3] = x3_gTurnOrderLane.groups[slotNumber];
-        slotHomeX = x3_gSceneOriginTable[slotNumber * 2];
-        slotHomeY = x3_gSceneOriginTable[slotNumber * 2 + 1];
+        slotHomeX = x3_gSceneOriginTable[slotNumber * 2 + 2];
+        slotHomeY = x3_gSceneOriginTable[slotNumber * 2 + 3];
         x3_gTurnOrderLane.groups[3].enabled = x3_gTurnOrderLane.groups[slotNumber].enabled;
         x3_gTurnOrderLane.groups[3].activityMode = x3_gTurnOrderLane.groups[slotNumber].activityMode;
         x3_gTurnOrderLane.groups[3].y = slotHomeY;
@@ -4400,9 +4400,9 @@ void x3_sceneSlotActivate(s32 slotNumber) {
                     x3_gTurnOrderLane.groups[2].activityMode = x3_gTurnOrderLane.groups[0].activityMode;
                     x3_gTurnOrderLane.groups[2] = x3_gTurnOrderLane.groups[0];
                     x3_gTurnOrderLane.groups[2].depth = 6.0f;
-                    x3_gTurnOrderLane.groups[2].x = x3_gSceneOriginTable[0];
+                    x3_gTurnOrderLane.groups[2].x = x3_gSceneOriginTable[2];
                     x3_gTurnOrderLane.groups[2].labelX = x3_gSceneOriginTable[0];
-                    x3_gTurnOrderLane.groups[2].y = x3_gSceneOriginTable[1];
+                    x3_gTurnOrderLane.groups[2].y = x3_gSceneOriginTable[3];
                     x3_gTurnOrderLane.groups[2].labelY = x3_gSceneOriginTable[1];
                     x3_gTurnOrderLane.groups[0].highlightFlag = 0;
                     x3_gTurnOrderLane.groups[2].scale = 0;
@@ -4415,9 +4415,9 @@ void x3_sceneSlotActivate(s32 slotNumber) {
                     x3_gTurnOrderLane.groups[2].activityMode = x3_gTurnOrderLane.groups[1].activityMode;
                     x3_gTurnOrderLane.groups[2] = x3_gTurnOrderLane.groups[1];
                     x3_gTurnOrderLane.groups[2].depth = 6.0f;
-                    x3_gTurnOrderLane.groups[2].x = x3_gSceneOriginTable[2];
+                    x3_gTurnOrderLane.groups[2].x = x3_gSceneOriginTable[4];
                     x3_gTurnOrderLane.groups[2].labelX = x3_gSceneOriginTable[0];
-                    x3_gTurnOrderLane.groups[2].y = x3_gSceneOriginTable[3];
+                    x3_gTurnOrderLane.groups[2].y = x3_gSceneOriginTable[5];
                     x3_gTurnOrderLane.groups[2].labelY = x3_gSceneOriginTable[1];
                     x3_gTurnOrderLane.groups[1].highlightFlag = 0;
                     x3_gTurnOrderLane.groups[2].scale = 0;
