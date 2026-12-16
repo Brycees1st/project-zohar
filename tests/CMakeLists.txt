@@ -1551,6 +1551,9 @@ add_test(NAME test_zscript_disasm
     COMMAND ${CMAKE_COMMAND} -DZSCRIPT=$<TARGET_FILE:zscript> -DPACK=${ZOHAR_X1_DATA_DIR}/main.zpk
             -DOUT=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_zscript_disasm.cmake)
 set_tests_properties(test_zscript_disasm PROPERTIES SKIP_REGULAR_EXPRESSION "skipped")
+add_test(NAME test_zscript_cat
+    COMMAND ${CMAKE_COMMAND} -DZSCRIPT=$<TARGET_FILE:zscript> -DZPACK=$<TARGET_FILE:zpack>
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_zscript_cat.cmake)
 
 # The first game's saves on memory cards: import, export and the save screen's block check, on synthetic data.
 zohar_test(test_x1_save_card test_x1_save_card.c)
