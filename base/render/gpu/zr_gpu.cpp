@@ -285,6 +285,10 @@ struct ZrGpuTexture {
     /* The highest alpha byte the texture can hold: of the writes so far for an image, 255 for a
      * target, whose draws are not followed. */
     int alpha_high = 0;
+    /* True when alpha is stored normalized so 1.0 equals the console's opaque 128 (e.g. BC DDS). */
+    bool alpha_norm = false;
+    /* Optional 3-bit ZrPbrRmhFlag channel-presence mask for RMH companion maps (0 = use rmh.a). */
+    uint8_t rmh_flags = 0;
 };
 
 struct ZrGpuShadowMap {
@@ -531,6 +535,8 @@ struct ZrGpuDevice {
     WGPUSubmissionIndex last_submission = 0;
     bool submitted = false;
     bool pending_writes = false;
+    WGPUSubmissionIndex pending_upload_submission = 0;
+    bool has_pending_upload = false;
     std::deque<WGPUSubmissionIndex> frames_in_flight;
     uint32_t live_textures = 0;
     uint64_t live_texture_bytes = 0;
@@ -1516,6 +1522,11 @@ WGPUTextureFormat library_format(int format) {
     case ZR_GPU_FORMAT_R16UI: return WGPUTextureFormat_R16Uint;
     case ZR_GPU_FORMAT_BC7: return WGPUTextureFormat_BC7RGBAUnorm;
     case ZR_GPU_FORMAT_R8: return WGPUTextureFormat_R8Unorm;
+    case ZR_GPU_FORMAT_BC1: return WGPUTextureFormat_BC1RGBAUnorm;
+    case ZR_GPU_FORMAT_BC2: return WGPUTextureFormat_BC2RGBAUnorm;
+    case ZR_GPU_FORMAT_BC3: return WGPUTextureFormat_BC3RGBAUnorm;
+    case ZR_GPU_FORMAT_BC4: return WGPUTextureFormat_BC4RUnorm;
+    case ZR_GPU_FORMAT_BC5: return WGPUTextureFormat_BC5RGUnorm;
     default: return kColorFormat;
     }
 }
@@ -3379,6 +3390,8 @@ void end_frame(ZrGpuDevice *d) {
         d->frames_in_flight.pop_front();
         PhaseTimer timer(ZR_GPU_PHASE_WAIT);
         wgpuDevicePoll(d->device, true, &index);
+        if (d->has_pending_upload && index >= d->pending_upload_submission)
+            d->has_pending_upload = false;
     }
 }
 
@@ -4296,6 +4309,11 @@ int zr_gpu_format_bytes(int format) {
     case ZR_GPU_FORMAT_RG8:
     case ZR_GPU_FORMAT_R16UI: return 2;
     case ZR_GPU_FORMAT_BC7:
+    case ZR_GPU_FORMAT_BC1:
+    case ZR_GPU_FORMAT_BC2:
+    case ZR_GPU_FORMAT_BC3:
+    case ZR_GPU_FORMAT_BC4:
+    case ZR_GPU_FORMAT_BC5:
     case ZR_GPU_FORMAT_R8: return 1;
     default: return 4;
     }
@@ -4314,13 +4332,30 @@ int zr_gpu_output_format(int kind) {
 
 namespace {
 
+uint32_t bc_block_bytes(int format) {
+    switch (format) {
+    case ZR_GPU_FORMAT_BC1:
+    case ZR_GPU_FORMAT_BC4: return 8;
+    case ZR_GPU_FORMAT_BC2:
+    case ZR_GPU_FORMAT_BC3:
+    case ZR_GPU_FORMAT_BC5:
+    case ZR_GPU_FORMAT_BC7: return 16;
+    default: return 0;
+    }
+}
+
 /* The bytes a texture takes with its levels. */
 uint64_t texture_bytes(const ZrGpuTexture *t) {
+    const uint32_t block = bc_block_bytes(t->format);
     uint64_t bytes = 0;
-    for (int level = 0; level < t->levels; level++)
-        bytes += static_cast<uint64_t>(std::max(t->width >> level, 1)) *
-                 static_cast<uint64_t>(std::max(t->height >> level, 1)) *
-                 static_cast<uint64_t>(zr_gpu_format_bytes(t->format));
+    for (int level = 0; level < t->levels; level++) {
+        const uint64_t mw = static_cast<uint64_t>(std::max(t->width >> level, 1));
+        const uint64_t mh = static_cast<uint64_t>(std::max(t->height >> level, 1));
+        if (block)
+            bytes += ((mw + 3u) / 4u) * ((mh + 3u) / 4u) * block;
+        else
+            bytes += mw * mh * static_cast<uint64_t>(zr_gpu_format_bytes(t->format));
+    }
     return bytes;
 }
 
@@ -4470,6 +4505,7 @@ void zr_gpu_trim(ZrGpuDevice *d) {
     zr_gpu_flush(d);
     zr_gpu_styled_trim(d->styled);
     wgpuDevicePoll(d->device, true, nullptr);
+    d->has_pending_upload = false;
 }
 
 uint32_t zr_gpu_styled_make_textures(ZrGpuDevice *d, const ZrGpuStyledList *list, ZrGpuStyledOp *ops) {
@@ -4509,6 +4545,27 @@ void zr_gpu_texture_set_scale(ZrGpuTexture *t, int scale) {
 
 int zr_gpu_texture_scale(const ZrGpuTexture *t) {
     return t ? t->scale : 1;
+}
+
+void zr_gpu_texture_set_alpha_norm(ZrGpuTexture *t, bool norm) {
+    if (!t)
+        return;
+    t->alpha_norm = norm;
+    if (norm && t->alpha_high > 128)
+        t->alpha_high = 128;
+}
+
+bool zr_gpu_texture_alpha_norm(const ZrGpuTexture *t) {
+    return t && t->alpha_norm;
+}
+
+void zr_gpu_texture_set_rmh_flags(ZrGpuTexture *t, uint8_t flags) {
+    if (t)
+        t->rmh_flags = flags & 7u;
+}
+
+uint8_t zr_gpu_texture_rmh_flags(const ZrGpuTexture *t) {
+    return t ? t->rmh_flags : 0u;
 }
 
 void zr_gpu_texture_set_pbr(ZrGpuDevice *d, ZrGpuTexture *t, ZrGpuTexture *normal, ZrGpuTexture *pbr_rmh) {
@@ -4635,6 +4692,8 @@ void zr_gpu_texture_write(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, int wid
 
 void zr_gpu_texture_write_packed(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, int width, int height,
                                  const void *pixels) {
+    if (!d || !t || !pixels || bc_block_bytes(t->format) != 0)
+        return;
     const int pixel_bytes = zr_gpu_format_bytes(t->format);
     if (pixel_bytes <= 0 || t->format == ZR_GPU_FORMAT_DEPTH24_STENCIL8 || width <= 0 || height <= 0)
         return;
@@ -4655,24 +4714,39 @@ bool zr_gpu_has_bc7(ZrGpuDevice *d) {
     return d && d->bc7;
 }
 
-void zr_gpu_texture_write_blocks(ZrGpuDevice *d, ZrGpuTexture *t, const void *blocks) {
-    if (t->format != ZR_GPU_FORMAT_BC7)
+void zr_gpu_texture_write_blocks_level(ZrGpuDevice *d, ZrGpuTexture *t, int level, const void *blocks) {
+    if (!d || !t || !blocks)
         return;
+    const uint32_t block = bc_block_bytes(t->format);
+    if (!block || level < 0 || level >= t->levels)
+        return;
+    const uint32_t lw = std::max(static_cast<uint32_t>(t->width) >> level, 1u);
+    const uint32_t lh = std::max(static_cast<uint32_t>(t->height) >> level, 1u);
+    const uint32_t bx = (lw + 3u) / 4u;
+    const uint32_t by = (lh + 3u) / 4u;
     WGPUTexelCopyTextureInfo destination = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     destination.texture = t->texture;
+    destination.mipLevel = static_cast<uint32_t>(level);
     WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    layout.bytesPerRow = static_cast<uint32_t>(t->width / 4 * 16);
-    layout.rowsPerImage = static_cast<uint32_t>(t->height / 4);
-    WGPUExtent3D size = {static_cast<uint32_t>(t->width), static_cast<uint32_t>(t->height), 1};
-    const uint64_t bytes = static_cast<uint64_t>(t->width) * static_cast<uint64_t>(t->height);
+    layout.bytesPerRow = bx * block;
+    layout.rowsPerImage = by;
+    WGPUExtent3D size = {bx * 4u, by * 4u, 1u};
+    const uint64_t bytes = static_cast<uint64_t>(bx) * by * block;
     d->stats.texture_write_bytes += bytes;
-    t->alpha_high = 255;
+    t->alpha_high = t->alpha_norm ? 128 : 255;
     wgpuQueueWriteTexture(d->queue, &destination, blocks, static_cast<size_t>(bytes), &layout, &size);
     d->pending_writes = true;
 }
 
+void zr_gpu_texture_write_blocks(ZrGpuDevice *d, ZrGpuTexture *t, const void *blocks) {
+    zr_gpu_texture_write_blocks_level(d, t, 0, blocks);
+}
+
 void zr_gpu_texture_write_level(ZrGpuDevice *d, ZrGpuTexture *t, int level, const void *pixels) {
-    if (level < 0 || level >= t->levels)
+    if (!d || !t || !pixels || bc_block_bytes(t->format) != 0 || level < 0 || level >= t->levels)
+        return;
+    const int pixel_bytes = zr_gpu_format_bytes(t->format);
+    if (pixel_bytes <= 0 || t->format == ZR_GPU_FORMAT_DEPTH24_STENCIL8)
         return;
     const uint32_t width = std::max(static_cast<uint32_t>(t->width) >> level, 1u);
     const uint32_t height = std::max(static_cast<uint32_t>(t->height) >> level, 1u);
@@ -4680,15 +4754,17 @@ void zr_gpu_texture_write_level(ZrGpuDevice *d, ZrGpuTexture *t, int level, cons
     destination.texture = t->texture;
     destination.mipLevel = static_cast<uint32_t>(level);
     WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    layout.bytesPerRow = width * 4;
+    layout.bytesPerRow = width * static_cast<uint32_t>(pixel_bytes);
     layout.rowsPerImage = height;
     WGPUExtent3D size = {width, height, 1};
-    const uint64_t bytes = static_cast<uint64_t>(width) * height * 4;
+    const uint64_t bytes = static_cast<uint64_t>(width) * height * static_cast<uint64_t>(pixel_bytes);
     d->stats.texture_write_bytes += bytes;
     /* The smaller levels hold no alpha above their level 0's (zr_texture_levels_generate). */
-    const uint8_t *texels = static_cast<const uint8_t *>(pixels);
-    for (uint64_t i = 3; level == 0 && i < bytes && t->alpha_high < 255; i += 4)
-        t->alpha_high = std::max<int>(t->alpha_high, texels[i]);
+    if (t->format == ZR_GPU_FORMAT_RGBA8 && level == 0 && t->alpha_high < 255) {
+        const uint8_t *texels = static_cast<const uint8_t *>(pixels);
+        for (uint64_t i = 3; i < bytes && t->alpha_high < 255; i += 4)
+            t->alpha_high = std::max<int>(t->alpha_high, texels[i]);
+    }
     wgpuQueueWriteTexture(d->queue, &destination, pixels, static_cast<size_t>(bytes), &layout, &size);
     d->pending_writes = true;
 }
@@ -5401,7 +5477,7 @@ double draw_alpha_high(const ZrGpuDevice *d, const ZrGpuTexture *texture, const 
     }
     if (!texture || !params->tcc)
         return vertex;
-    const double texel = params->texture_is_target ? 128 : texture->alpha_high;
+    const double texel = (params->texture_is_target || texture->alpha_norm) ? 128 : texture->alpha_high;
     switch (params->tfx) {
     case ZR_TFX_MODULATE: return std::min(texel * vertex / 128.0, 255.0);
     case ZR_TFX_HIGHLIGHT: return std::min(texel + vertex, 255.0);
@@ -5587,14 +5663,20 @@ void record_draw(ZrGpuDevice *d, ZrGpuPipeline *p, ZrGpuTexture *texture, int sa
     u.modes[1] = params->tcc;
     u.modes[2] = params->alpha_test;
     u.modes[3] = params->alpha_ref;
-    u.flags[0] = texture ? (params->texture_is_target ? 2 : 1) : 0;
+    u.flags[0] = texture ? ((params->texture_is_target || texture->alpha_norm) ? 2 : 1) : 0;
     u.flags[1] = params->fog_enable;
-    u.flags[2] = (params->alpha_test_invert ? 1u : 0u) | ((static_cast<uint32_t>(params->alpha_aa) & 3u) << 1);
+    const uint32_t rmh_bits = texture && texture->pbr_rmh ? (static_cast<uint32_t>(texture->pbr_rmh->rmh_flags) & 7u) : 0u;
+    u.flags[2] = (params->alpha_test_invert ? 1u : 0u) | ((static_cast<uint32_t>(params->alpha_aa) & 3u) << 1) |
+                 (rmh_bits << 3);
     /* The premultiplication in bits 0..1, the integer arithmetic of the texture function in bit 2,
      * the HDR unclamped flag in bit 3, PBR mode in bit 4, companion normal/RMH presence in bits 5..6,
-     * and the RGB luminance weights in bits 8..31 (one byte each, 0 for none). */
+     * two-channel (RG/BC5) normal map flag in bit 7, and the RGB luminance weights in bits 8..31
+     * (one byte each, 0 for none). */
+    const bool norm_rg = texture && texture->pbr_normal &&
+                         (texture->pbr_normal->format == ZR_GPU_FORMAT_BC5 ||
+                          texture->pbr_normal->format == ZR_GPU_FORMAT_RG8);
     const uint32_t pbr_bits = (params->pbr ? 16u : 0u) | (texture && texture->pbr_normal ? 32u : 0u) |
-                              (texture && texture->pbr_rmh ? 64u : 0u);
+                              (texture && texture->pbr_rmh ? 64u : 0u) | (norm_rg ? 128u : 0u);
     u.flags[3] = params->premultiply | (params->integer_color ? 4u : 0u) | (params->hdr ? 8u : 0u) | pbr_bits |
                  (static_cast<uint32_t>(params->luma_weights[0]) << 8) |
                  (static_cast<uint32_t>(params->luma_weights[1]) << 16) |
@@ -5634,7 +5716,7 @@ void record_draw(ZrGpuDevice *d, ZrGpuPipeline *p, ZrGpuTexture *texture, int sa
         const auto &s = params->second;
         /* The layer's texture, with the bias of point sampling as for the first layer's. */
         const bool point2 = s.texture && !(s.sampler & ZR_SAMPLER_LINEAR);
-        u.second_flags[0] = s.texture ? 1u : 0u;
+        u.second_flags[0] = s.texture ? (s.texture->alpha_norm ? 2u : 1u) : 0u;
         const float scale2 = s.texture ? static_cast<float>(s.texture->scale) : 1.0f;
         u.second_fix[1] = point2 && !spaced ? 1.0f / 32.0f * scale2 : 0.0f;
         u.second_fix[2] = point2 && spaced ? zr_gpu_tie_bias(pc->width, pc->space_width) * scale2 : 0.0f;
@@ -6515,6 +6597,20 @@ void zr_gpu_flush(ZrGpuDevice *d) {
     end_frame(d);
 }
 
+void zr_gpu_flush_uploads(ZrGpuDevice *d, bool wait_previous) {
+    if (!d || !d->pending_writes || !d->commands.empty())
+        return;
+    if (wait_previous && d->has_pending_upload) {
+        wgpuDevicePoll(d->device, true, &d->pending_upload_submission);
+        d->has_pending_upload = false;
+    }
+    WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(d->device, nullptr);
+    submit(d, encoder);
+    d->pending_upload_submission = d->last_submission;
+    d->has_pending_upload = true;
+    d->submitted = false;
+}
+
 void zr_gpu_set_phase_timing(bool on) {
     g_phase_timing.store(on, std::memory_order_relaxed);
 }
@@ -6546,8 +6642,9 @@ int zr_gpu_read(ZrGpuDevice *d, ZrGpuTexture *from, int x, int y, int width, int
 }
 
 int zr_gpu_read_raw(ZrGpuDevice *d, ZrGpuTexture *from, int x, int y, int width, int height, void *rgba_out) {
-    if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > from->width || y + height > from->height ||
-        from->format == ZR_GPU_FORMAT_DEPTH24_STENCIL8)
+    if (!d || !from || !rgba_out || x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > from->width ||
+        y + height > from->height || from->format == ZR_GPU_FORMAT_DEPTH24_STENCIL8 ||
+        bc_block_bytes(from->format) != 0)
         return Z_ERROR_RANGE;
     end_open_pass(d);
     const uint32_t pixel_bytes = static_cast<uint32_t>(zr_gpu_format_bytes(from->format));

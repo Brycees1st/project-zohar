@@ -45,6 +45,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include <imgui.h>
@@ -4058,6 +4059,143 @@ bool scenery_run(const ZrDrawItem &item, ZrTextureSet *set, const PreparedRun &p
            !(item.flags & ZR_ITEM_STATE_TEXTURE) && pr.linear && set && pr.image_index < set->images.size();
 }
 
+/* Materializes >= 2 uncreated replaced images of a bound texture set in parallel across worker
+ * threads, avoiding single-threaded decode/I/O hitches on high-resolution mod packs. */
+void prewarm_bound_images(ZrTextureSet *set, const BoundSet *bound) {
+    if (!set || !set->context || !bound || !zr_context_images_named(set->context) ||
+        set->made >= set->images.size())
+        return;
+    std::vector<uint32_t> pending;
+    for (uint32_t idx : bound->images) {
+        if (idx < set->images.size() && !set->images[idx].image)
+            pending.push_back(idx);
+    }
+    if (pending.size() < 2)
+        return;
+    std::sort(pending.begin(), pending.end());
+    pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
+    if (pending.size() < 2)
+        return;
+    if (!set->bytes.data) {
+        if (!set->fs || !open_twin_by_key(set->fs, set->source_key, set->bytes, "texture set"))
+            return;
+        note_resident_set(set);
+    } else {
+        touch_resident_set(set);
+    }
+    std::vector<uint32_t> created;
+    created.reserve(pending.size());
+    for (uint32_t idx : pending) {
+        ZrTextureSet::Image &image = set->images[idx];
+        image.image = image.levels > 0
+                          ? zr_image_create_levels(set->context, static_cast<int>(image.width),
+                                                   static_cast<int>(image.height), static_cast<int>(image.levels) + 1)
+                          : zr_image_create(set->context, static_cast<int>(image.width), static_cast<int>(image.height));
+        if (image.image)
+            created.push_back(idx);
+    }
+    if (created.empty())
+        return;
+    const size_t hw = std::max<size_t>(std::thread::hardware_concurrency(), 2u);
+    const size_t workers = std::min<size_t>(created.size(), std::min<size_t>(hw, 8u));
+    std::atomic<size_t> next{0};
+    auto run_worker = [&]() {
+        for (;;) {
+            const size_t pos = next.fetch_add(1, std::memory_order_relaxed);
+            if (pos >= created.size())
+                break;
+            const uint32_t idx = created[pos];
+            const ZrTextureSet::Image &image = set->images[idx];
+            char window[160];
+            std::snprintf(window, sizeof(window), "base 0x%X width %u format 0x%02X x %u y %u palette 0x%X",
+                          image.base_block, image.buffer_width, image.pixel_format, image.x, image.y,
+                          image.palette_block);
+            const ZrTwinImage twin = {set->path.empty() ? nullptr : set->path.c_str(), static_cast<int>(idx), window};
+            zr_image_update_twin(image.image, set->bytes.data + image.offset, &twin);
+        }
+    };
+    std::vector<std::thread> threads;
+    threads.reserve(workers - 1);
+    for (size_t t = 1; t < workers; t++)
+        threads.emplace_back(run_worker);
+    {
+        /* Match the default IEEE-754 float environment of worker threads so parallel decode is deterministic. */
+        std::fenv_t saved_env = {};
+        std::fegetenv(&saved_env);
+        std::fesetenv(FE_DFL_ENV);
+        run_worker();
+        std::fesetenv(&saved_env);
+    }
+    for (std::thread &t : threads)
+        t.join();
+    set->made += created.size();
+    release_made_set(set);
+}
+
+/* Generates mipmap chains for >= 2 replaced scenery images in parallel under video.mipmaps "scenery". */
+void prewarm_scenery_levels(const Scene &scene, const ZrDrawItem &item, ZrTextureSet *set,
+                            const std::vector<PreparedRun> &runs) {
+    if (scene.mipmaps != ZR_MIPMAPS_SCENERY || item.owner != 0 ||
+        (item.role != ZR_ROLE_MAIN && item.role != ZR_ROLE_DEPTH_PREPASS) || (item.flags & ZR_ITEM_STATE_TEXTURE) ||
+        !set || !set->context || !zr_context_images_named(set->context))
+        return;
+    struct PendingMip {
+        uint32_t index;
+        int alpha_reference;
+    };
+    std::vector<PendingMip> pending;
+    for (const PreparedRun &pr : runs) {
+        if (!pr.linear || pr.image_index >= set->images.size())
+            continue;
+        const ZrTextureSet::Image &img = set->images[pr.image_index];
+        if (!img.image || img.levels > 0 || img.generated)
+            continue;
+        bool seen = false;
+        for (const PendingMip &pm : pending) {
+            if (pm.index == pr.image_index) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen)
+            pending.push_back({pr.image_index, pr.alpha_reference});
+    }
+    if (pending.size() < 2)
+        return;
+    std::vector<uint8_t> replaced(pending.size(), 0);
+    const size_t hw = std::max<size_t>(std::thread::hardware_concurrency(), 2u);
+    const size_t workers = std::min<size_t>(pending.size(), std::min<size_t>(hw, 8u));
+    std::atomic<size_t> next{0};
+    auto run_worker = [&]() {
+        for (;;) {
+            const size_t pos = next.fetch_add(1, std::memory_order_relaxed);
+            if (pos >= pending.size())
+                break;
+            const PendingMip pm = pending[pos];
+            if (zr_image_replaced_levels(set->images[pm.index].image, pm.alpha_reference))
+                replaced[pos] = 1;
+        }
+    };
+    std::vector<std::thread> threads;
+    threads.reserve(workers - 1);
+    for (size_t t = 1; t < workers; t++)
+        threads.emplace_back(run_worker);
+    {
+        /* Match the default IEEE-754 float environment of worker threads so parallel mipgen is deterministic. */
+        std::fenv_t saved_env = {};
+        std::fegetenv(&saved_env);
+        std::fesetenv(FE_DFL_ENV);
+        run_worker();
+        std::fesetenv(&saved_env);
+    }
+    for (std::thread &t : threads)
+        t.join();
+    for (size_t i = 0; i < pending.size(); i++) {
+        if (replaced[i])
+            set->images[pending[i].index].generated = true;
+    }
+}
+
 /* The levels of a run's draw (zr_frame_scene_texture_levels): the original's, with the view's factor on
  * q, or for scenery (scenery_run) under video.mipmaps "scenery" or video.anisotropy the card's own, which
  * keeps level 0 as the original samples it wherever the texture is not drawn at less than half its size
@@ -4487,6 +4625,8 @@ void prepare_item(const Scene &scene, const ZrDrawItem &item, PreparedItem &p) {
     const BoundSet *bound = item.texture_set && (samples_texture || variant == ZR_VARIANT_REFLECTION)
                                 ? bound_set(model, item.texture_set)
                                 : nullptr;
+    if (bound)
+        prewarm_bound_images(item.texture_set, bound);
     p.card_program = card_program(variant, (arrays & ZR_ARRAY_NORMALS) != 0);
     /* The ranges of the alpha bytes are those of a frame whose stage is on the card. */
     const bool ranges = scene.card_mode != ZR_VERTEX_STAGE_PRECISE && scene.card_mode != ZR_VERTEX_STAGE_COMPARE;
@@ -5446,6 +5586,7 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
         record->image = p.record_image;
         record->textured = 1;
     }
+    prewarm_scenery_levels(scene, item, item.texture_set, p.runs);
     /* The card run whose draw is the frame's last command, with its second strip as a layer of it
      * or none: a run after it with the same draw continues that command (zr_frame_card_continue). */
     const PreparedRun *continued = nullptr;
@@ -8110,6 +8251,8 @@ void zr_scene_shadow_draw(ZrFrame *f, const ZrDrawItem *item, const float sphere
             if (!bound_looked) {
                 bound = bound_set(model, item->texture_set);
                 bound_looked = true;
+                if (bound)
+                    prewarm_bound_images(item->texture_set, bound);
             }
             if (bound) {
                 const uint32_t index = bound->images[shown * 2ull];

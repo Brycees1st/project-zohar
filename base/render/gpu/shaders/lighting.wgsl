@@ -1083,7 +1083,8 @@ fn lit_prepare_surface(in: VertexOutputs, dpdx_w: vec3f, dpdy_w: vec3f, duv_dx: 
         }
         if (has_rmh) {
             rmh = textureSampleGrad(pbr_rmh_tex, samp, uv, duv_dx, duv_dy);
-            rmh_flags = u32(round(rmh.a * 255.0));
+            let u_rmh_flags = (draw.flags.z >> 3u) & 7u;
+            rmh_flags = select(u32(round(rmh.a * 255.0)), u_rmh_flags, u_rmh_flags != 0u);
             if ((rmh_flags & PBR_RMH_HAS_HEIGHT) != 0u && dot(frame_n, frame_n) > 1e-12) {
                 let cam = lighting[draw.light.x].camera;
                 var view_dir = approx_view_dir(dpdx_w, dpdy_w, dz_dx, dz_dy, frame_n);

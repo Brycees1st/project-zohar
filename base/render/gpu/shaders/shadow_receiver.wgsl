@@ -140,8 +140,9 @@ fn fs_shadow_receiver_16(in: VertexOut) {
 @fragment
 fn fs_shadow_receiver_alpha(in: VertexOut) {
     let record = records[in.record];
-    let alpha = floor(textureSample(tex, samp, in.uv).a * 255.0 + 0.5);
-    if (!shadow_alpha_passes(record.alpha_test, alpha, f32(record.alpha_ref)) ||
+    let scale = select(255.0, 128.0, (record.alpha_test & 256u) != 0u);
+    let alpha = floor(textureSample(tex, samp, in.uv).a * scale + 0.5);
+    if (!shadow_alpha_passes(record.alpha_test & 255u, alpha, f32(record.alpha_ref)) ||
         receiver_peel_discard(in.position, record.cascade, 3u, in.clip_tol)) {
         discard;
     }
@@ -150,8 +151,9 @@ fn fs_shadow_receiver_alpha(in: VertexOut) {
 @fragment
 fn fs_shadow_receiver_alpha_16(in: VertexOut) {
     let record = records[in.record];
-    let alpha = floor(textureSample(tex, samp, in.uv).a * 255.0 + 0.5);
-    if (!shadow_alpha_passes(record.alpha_test, alpha, f32(record.alpha_ref)) ||
+    let scale = select(255.0, 128.0, (record.alpha_test & 256u) != 0u);
+    let alpha = floor(textureSample(tex, samp, in.uv).a * scale + 0.5);
+    if (!shadow_alpha_passes(record.alpha_test & 255u, alpha, f32(record.alpha_ref)) ||
         receiver_peel_discard(in.position, record.cascade, 4u, in.clip_tol)) {
         discard;
     }

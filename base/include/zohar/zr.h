@@ -787,20 +787,20 @@ int zr_image_write_png_as_is(const char *path, int width, int height, const void
 int zr_image_read_png(const void *png, size_t size, int *width, int *height, int *channels, bool *sixteen,
                       uint8_t **rgba);
 void zr_image_free_png(uint8_t *rgba);
-/* Whether a PNG held in memory may replace a picture of width by height pixels, by the rule
- * zr_image_update_twin applies: 8-bit RGBA, the picture's size times one whole factor on both
- * sides, no side above 8192. Z_OK with the factor in *scale (when not null), or Z_ERROR_FORMAT with
- * the reason in why. */
-int zr_image_check_replacement(const void *png, size_t size, int width, int height, int *scale, char *why,
+/* Whether a PNG or DDS held in memory may replace a picture of width by height pixels, by the rule
+ * zr_image_update_twin applies: 8-bit RGBA PNG or supported color DDS (BC1/BC2/BC3/BC7/RGBA8/BGRA8/
+ * RGBX8/BGRX8/RGB8/BGR8), the picture's size times one whole factor on both sides, no side above
+ * 8192. Z_OK with the factor in *scale (when not null), or Z_ERROR_FORMAT with the reason in why. */
+int zr_image_check_replacement(const void *data, size_t size, int width, int height, int *scale, char *why,
                                size_t why_size);
-/* Checks whether png (size bytes) is accepted as a companion PBR data map (_n, _r, _m, _orm, _h)
- * for a picture of width x height: 8-bit 1- to 4-channel PNG, whole integer scale on both sides,
- * at most 8192 a side. */
-int zr_image_check_companion(const void *png, size_t size, int width, int height, int *scale, char *why,
+/* Checks whether data (size bytes) is accepted as a companion PBR data map (_n, _r, _m, _orm, _h)
+ * for a picture of width x height: 8-bit 1- to 4-channel PNG or supported 2D UNORM DDS (including
+ * BC1/BC2/BC3/BC4/BC5/BC7), whole integer scale on both sides, at most 8192 a side. */
+int zr_image_check_companion(const void *data, size_t size, int width, int height, int *scale, char *why,
                              size_t why_size);
 /* The file system the context's images look their replacements up in (null for none). It is asked
  * once, here, whether a mount above the game's packs (ZFS_OVERRIDE_PRIORITY and up) holds a .png
- * file: without one no picture is looked up and an update of a twin's image costs what
+ * or .dds file: without one no picture is looked up and an update of a twin's image costs what
  * zr_image_update costs. The file system must outlive the context. Mount the mods before. */
 void zr_context_set_image_files(ZrContext *c, ZfsSystem *files);
 /* A folder that receives every picture given to zr_image_update_twin from now on, in the layout of

@@ -5,7 +5,7 @@ struct Draw {
     target_size: vec4f,   // width, height, pixel centre offset, point sampling bias in texels
     fog_color: vec4f,     // rgb, and FIX / 128 in a
     modes: vec4u,         // texture function, texture alpha flag, alpha test, alpha reference
-    flags: vec4u,         // textured (2: a target, alpha 1.0 is 128), fog, z: bit 0 invert alpha test, bits 1..2 cutout alpha AA, w: premultiply (bits 0..1), bit 2 whole levels, bit 3 HDR unclamped, bit 4 PBR, bit 5 normal map, bit 6 pbr_rmh map, bits 8..31 RGB luminance weights
+    flags: vec4u,         // textured (2: a target, alpha 1.0 is 128), fog, z: bit 0 invert alpha test, bits 1..2 cutout alpha AA, bits 3..5 PBR RMH channel mask (0 = read rmh.a), w: premultiply (bits 0..1), bit 2 whole levels, bit 3 HDR unclamped, bit 4 PBR, bit 5 normal map, bit 6 pbr_rmh map, bit 7 RG normal map, bits 8..31 RGB luminance weights
     space: vec4f,         // target pixels per unit of the drawing space in x and y (1 when they are the same), point sampling bias in texels in x and y for such a target
     light: vec4u,         // the draw's lighting record in x (lighting.wgsl), read only by the programs that light each pixel; the blend's part in y (blend_part); the second layer's lighting record + 1 in z (0 for none); the share of the surface's reflection strip in w (reflect_of)
     second_modes: vec4u,  // the second layer's texture function, texture alpha flag, alpha test and alpha reference
@@ -62,6 +62,7 @@ fn stored_level(x: vec4f) -> vec4f {
 const DRAW_FLAG_PBR: u32 = 16u;
 const DRAW_FLAG_HAS_NORMAL_MAP: u32 = 32u;
 const DRAW_FLAG_HAS_PBR_RMH: u32 = 64u;
+const DRAW_FLAG_NORMAL_MAP_RG: u32 = 128u;
 const PBR_RMH_HAS_ROUGHNESS: u32 = 1u;
 const PBR_RMH_HAS_METALLIC: u32 = 2u;
 const PBR_RMH_HAS_HEIGHT: u32 = 4u;
@@ -365,8 +366,12 @@ fn perturb_world_normal(base_n: vec3f, tbn: mat3x3f, uv: vec2f, duv_dx: vec2f, d
         return base_n;
     }
     if ((draw.flags.w & DRAW_FLAG_HAS_NORMAL_MAP) != 0u && draw.flags.x != 0u) {
-        let sample_n = textureSampleGrad(normal_tex, samp, uv, duv_dx, duv_dy).xyz;
-        let tn_raw = sample_n * 2.0 - 1.0;
+        let sample_n = textureSampleGrad(normal_tex, samp, uv, duv_dx, duv_dy);
+        var tn_raw = sample_n.xyz * 2.0 - 1.0;
+        if ((draw.flags.w & DRAW_FLAG_NORMAL_MAP_RG) != 0u) {
+            let xy = sample_n.xy * 2.0 - 1.0;
+            tn_raw = vec3f(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+        }
         let tn_sq = dot(tn_raw, tn_raw);
         if (tn_sq > 1e-4 && (dot(tbn[0], tbn[0]) > 1e-6 || dot(tbn[1], tbn[1]) > 1e-6)) {
             let tn = tn_raw * inverseSqrt(tn_sq);
@@ -561,7 +566,8 @@ fn draw_prepare_surface(in: VertexOutputs, dpdx_w: vec3f, dpdy_w: vec3f, duv_dx:
     var texel: vec4f;
     if (has_rmh) {
         rmh = textureSampleGrad(pbr_rmh_tex, samp, uv, duv_dx, duv_dy);
-        rmh_flags = u32(round(rmh.a * 255.0));
+        let u_rmh_flags = (draw.flags.z >> 3u) & 7u;
+        rmh_flags = select(u32(round(rmh.a * 255.0)), u_rmh_flags, u_rmh_flags != 0u);
         if ((rmh_flags & PBR_RMH_HAS_HEIGHT) != 0u && dot(base_n, base_n) > 1e-12) {
             let view_dir = approx_view_dir(dpdx_w, dpdy_w, dz_dx, dz_dy, base_n);
             uv = pom_uv(uv, view_dir, tbn, duv_dx, duv_dy);
@@ -895,7 +901,8 @@ fn layered_color(in: VertexOut, shade: vec3f, shade2: vec3f) -> vec4f {
 fn with_second(first: vec4f, in: VertexOut, texel: vec4f, shade: vec3f) -> vec4f {
     let hdr = (draw.flags.w & 8u) != 0u;
     let whole = (draw.second_flags.z & 4u) != 0u;
-    let layer = layer_color(in.color2.rgb * 255.0, in.color2.a * 255.0, texel.rgb * 255.0, texel.a * 255.0,
+    let at2 = select(texel.a * 255.0, texel.a * 128.0, draw.second_flags.x == 2u);
+    let layer = layer_color(in.color2.rgb * 255.0, in.color2.a * 255.0, texel.rgb * 255.0, at2,
                             draw.second_flags.x != 0u, draw.second_modes, draw.second_flags.y != 0u, in.fog2,
                             draw.second_fog.rgb, whole, hdr);
     if (hdr) {

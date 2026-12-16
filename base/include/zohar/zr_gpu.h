@@ -35,7 +35,12 @@ enum {
     ZR_GPU_FORMAT_RG8 = 6,     /* two 8-bit unsigned normalised */
     ZR_GPU_FORMAT_R16UI = 7,   /* one 16-bit unsigned integer */
     ZR_GPU_FORMAT_BC7 = 8,     /* RGBA in 4x4 blocks of 16 bytes (zr_gpu_has_bc7); sides multiples of 4 */
-    ZR_GPU_FORMAT_R8 = 9       /* one 8-bit unsigned normalised */
+    ZR_GPU_FORMAT_R8 = 9,      /* one 8-bit unsigned normalised */
+    ZR_GPU_FORMAT_BC1 = 10,    /* RGBA (1-bit alpha) in 4x4 blocks of 8 bytes (zr_gpu_has_bc7); sides multiples of 4 */
+    ZR_GPU_FORMAT_BC2 = 11,    /* RGBA (4-bit alpha) in 4x4 blocks of 16 bytes (zr_gpu_has_bc7); sides multiples of 4 */
+    ZR_GPU_FORMAT_BC3 = 12,    /* RGBA (interpolated alpha) in 4x4 blocks of 16 bytes (zr_gpu_has_bc7); sides multiples of 4 */
+    ZR_GPU_FORMAT_BC4 = 13,    /* R in 4x4 blocks of 8 bytes (zr_gpu_has_bc7); sides multiples of 4 */
+    ZR_GPU_FORMAT_BC5 = 14     /* RG in 4x4 blocks of 16 bytes (zr_gpu_has_bc7); sides multiples of 4 */
 };
 /* Bytes of one pixel of a format. */
 int zr_gpu_format_bytes(int format);
@@ -686,6 +691,14 @@ void zr_gpu_texture_space(const ZrGpuTexture *t, int *width, int *height);
  * texture, which has the factor's more detail than level n of the own size would have. */
 void zr_gpu_texture_set_scale(ZrGpuTexture *t, int scale);
 int zr_gpu_texture_scale(const ZrGpuTexture *t);
+/* Marks a sampled texture as storing alpha on the 0..1 scale where 1.0 equals the console's
+ * opaque 128 (standard 0..255 alpha in GPU-compressed DDS textures), rather than raw console bytes. */
+void zr_gpu_texture_set_alpha_norm(ZrGpuTexture *t, bool norm);
+bool zr_gpu_texture_alpha_norm(const ZrGpuTexture *t);
+/* Sets the 3-bit ZrPbrRmhFlag channel-presence mask carried by a PBR RMH companion texture
+ * (0 = legacy: shader reads the mask from rmh.a). Allows 2-channel RG8 / BC5 RMH textures. */
+void zr_gpu_texture_set_rmh_flags(ZrGpuTexture *t, uint8_t flags);
+uint8_t zr_gpu_texture_rmh_flags(const ZrGpuTexture *t);
 /* Attaches optional linear PBR companion textures (tangent-space normal map and packed
  * roughness/metallic/height RGBA8 map) to a sampled diffuse texture. Null clears a companion
  * (falling back to the device's flat normal / default RMH). The caller owns the companion
@@ -701,10 +714,13 @@ float zr_gpu_tie_bias(int target, int space);
 void zr_gpu_texture_write(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, int width, int height, const void *pixels);
 /* Writes the whole of level level of a texture with levels, its size as zr_gpu_texture_create_levels says. */
 void zr_gpu_texture_write_level(ZrGpuDevice *d, ZrGpuTexture *t, int level, const void *pixels);
-/* The device takes ZR_GPU_FORMAT_BC7 textures. */
+/* The device takes BC block-compressed textures (ZR_GPU_FORMAT_BC1..BC7). */
 bool zr_gpu_has_bc7(ZrGpuDevice *d);
-/* Writes the whole of a ZR_GPU_FORMAT_BC7 texture: its blocks row by row, 16 bytes each. */
+/* Writes the whole of level 0 of a block-compressed texture (ZR_GPU_FORMAT_BC1..BC7): its 4x4
+ * blocks row by row (8 bytes per block for BC1/BC4, 16 bytes for BC2/BC3/BC5/BC7). */
 void zr_gpu_texture_write_blocks(ZrGpuDevice *d, ZrGpuTexture *t, const void *blocks);
+/* Writes the whole of level level of a block-compressed texture (ZR_GPU_FORMAT_BC1..BC7). */
+void zr_gpu_texture_write_blocks_level(ZrGpuDevice *d, ZrGpuTexture *t, int level, const void *blocks);
 /* Writes a part of a color texture of any format: the pixels zr_gpu_format_bytes each, row by row
  * without padding. */
 void zr_gpu_texture_write_packed(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, int width, int height,
@@ -905,6 +921,9 @@ int zr_gpu_image_program_count(ZrGpuDevice *d);
 /* Runs the recorded work. This and zr_gpu_present end a frame: they wait until the device
  * has finished the frame two frames back, so that queued work stays bounded. */
 void zr_gpu_flush(ZrGpuDevice *d);
+/* Submits pending texture/buffer queue writes immediately (when no draw commands are queued) and
+ * optionally polls the previous upload batch so staging memory stays bounded during large bursts. */
+void zr_gpu_flush_uploads(ZrGpuDevice *d, bool wait_previous);
 /* Runs the recorded work and reads RGBA pixels back. Slow: for captures and tests. */
 int zr_gpu_read(ZrGpuDevice *d, ZrGpuTexture *from, int x, int y, int width, int height, void *rgba_out);
 /* zr_gpu_read of a texture of any color format: the pixels as stored, zr_gpu_format_bytes each,
