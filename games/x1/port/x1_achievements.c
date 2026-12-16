@@ -76,7 +76,25 @@ WHERE(think_buffer, x1_thinkBuf)
 /* The loop state holds pointers, so its fields lie elsewhere than in the original: field by field. */
 WHERE(mode, &x1_GameLoopState.kind)
 WHERE(scene, &x1_GameLoopState.flags)
-WHERE(map_number, &x1_GameLoopState.map_number)
+_Static_assert(offsetof(GameLoopState, entrance) == offsetof(GameLoopState, map_number) + 2, "map number, then entrance");
+
+/* The map number and the entrance. A jump sets the event at once and the map while it loads, which took the console
+ * many frames: the sets look for the new event on the map it came from. The port loads within one frame, so the map
+ * number that they see keeps its value for one check after the event has changed. */
+static struct {
+    int16_t map, entrance;
+} seen_place;
+static int32_t seen_event;
+static int16_t previous_map; /* the map number of the check before */
+static int place_seen;
+
+static const void *map_number(uint32_t *limit) {
+    (void)limit;
+    if (!place_seen)
+        return &x1_GameLoopState.map_number;
+    seen_place.entrance = x1_GameLoopState.entrance;
+    return &seen_place;
+}
 
 WHERE(battle_cursor, x1_achBattleCursor())
 WHERE(stat_command, x1_achStatCommand())
@@ -273,11 +291,24 @@ static int at_title(void) {
     return x1_overlay_current() == 2 && !x1_overlay_umn_running();
 }
 
+/* At the title nothing is kept, so that the place left does not show as the old map of a save loaded next. */
+static void new_frame(void) {
+    if (at_title()) {
+        place_seen = 0;
+        return;
+    }
+    seen_place.map = place_seen && seen_event != x1_GameLoopState.current_event_id ? previous_map
+                                                                                    : x1_GameLoopState.map_number;
+    previous_map = x1_GameLoopState.map_number;
+    seen_event = x1_GameLoopState.current_event_id;
+    place_seen = 1;
+}
+
 const ZGameAchievements x1_achievements = {
     kDiscs,
     (int)(sizeof(kDiscs) / sizeof(kDiscs[0])),
     read_mapped,
     NULL, /* screen_frames: its 60 Hz screens count logic frames */
-    NULL, /* new_frame */
+    new_frame,
     at_title,
 };
