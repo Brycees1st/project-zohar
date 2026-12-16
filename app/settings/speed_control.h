@@ -39,8 +39,10 @@ struct SpeedOptions {
     ZcfgOption *mode = nullptr;      /* speed.fast_forward.mode: hold or toggle */
     ZcfgOption *indicator = nullptr; /* speed.fast_forward.indicator: the mark on the picture */
     ZcfgOption *battle = nullptr;    /* speed.battle: off, 1.5, 2, 3 or 4 */
+    ZcfgOption *audio = nullptr;     /* speed.audio: cutscenes, fast_forward or always */
 };
 enum { SPEED_MODE_HOLD = 0, SPEED_MODE_TOGGLE = 1 };
+enum { SPEED_AUDIO_CUTSCENES = 0, SPEED_AUDIO_FAST_FORWARD = 1, SPEED_AUDIO_ALWAYS = 2 };
 
 /* Registers the options (once per registry) and their interface strings. */
 void speed_register_options(ZcfgRegistry *r, SpeedOptions *out);

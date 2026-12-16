@@ -277,14 +277,16 @@ void test_options_and_layer() {
     speed_fast_forward_command(-1);
     ZTEST_CHECK_EQ(zrt_clock_speed(), 100);
 
-    /* Audio speed scales across ALL game states (field, battle, menus, cutscenes, and movies)
-     * whenever fast-forward, battle speed, or debug speed is active, and restores 1.0 when ended. */
+    /* Default speed.audio=cutscenes: audio scales only during in-game cutscenes and pre-rendered
+     * movies, keeping normal 1.0x speed in field exploration, menus, and battles (including battle
+     * speed). */
+    ZTEST_CHECK_EQ(zcfg_get_int(o.audio), SPEED_AUDIO_CUTSCENES);
     g_cutscene = false;
     g_battle = false;
     press_tab();
     speed_control_turn();
     ZTEST_CHECK_EQ(zrt_clock_speed(), 200);
-    ZTEST_CHECK(za_dev_speed_scale() == 2.0);
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
     g_cutscene = true;
     speed_control_turn();
     ZTEST_CHECK(za_dev_speed_scale() == 2.0);
@@ -292,7 +294,7 @@ void test_options_and_layer() {
     speed_control_turn();
     ZTEST_CHECK_EQ(zrt_clock_speed(), 400);
     ZTEST_CHECK(za_dev_speed_scale() == 4.0);
-    /* Pre-rendered movie (audio clock mode) scales audio speed with fast-forward. */
+    /* Pre-rendered movie (audio clock mode) scales audio speed with fast-forward even outside in_cutscene. */
     zrt_clock_set_mode(ZRT_CLOCK_AUDIO);
     speed_control_turn();
     ZTEST_CHECK(za_dev_speed_scale() == 4.0);
@@ -300,37 +302,91 @@ void test_options_and_layer() {
     speed_control_turn();
     ZTEST_CHECK(za_dev_speed_scale() == 4.0);
     ZTEST_CHECK_STR(speed_indicator_text().c_str(), "Fast forward x4");
-    /* Returning to timer clock while FFW is still held keeps audio scaled in field/menus too. */
+    /* Returning to timer clock outside a cutscene restores 1.0x audio even while FFW is still held. */
     zrt_clock_set_mode(ZRT_CLOCK_TIMER);
     speed_control_turn();
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+    /* Leaving a cutscene or releasing fast-forward restores normal audio speed. */
+    g_cutscene = true;
+    speed_control_turn();
     ZTEST_CHECK(za_dev_speed_scale() == 4.0);
-    /* Releasing fast-forward restores normal audio speed. */
+    g_cutscene = false;
+    speed_control_turn();
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
     release_tab();
     speed_control_turn();
     ZTEST_CHECK_EQ(zrt_clock_speed(), 100);
     ZTEST_CHECK(za_dev_speed_scale() == 1.0);
-    /* Battle speed also scales audio speed outside cutscenes, and restores 1.0 when battle ends. */
+    /* Battle speed keeps audio at 1.0x under default cutscenes mode. */
     zcfg_set_from_text(o.battle, "3");
     g_battle = true;
     speed_control_turn();
     ZTEST_CHECK_EQ(zrt_clock_speed(), 300);
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+    g_battle = false;
+    speed_control_turn();
+    ZTEST_CHECK_EQ(zrt_clock_speed(), 100);
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+
+    /* speed.audio=fast_forward: scales audio during cutscenes, movies, and fast-forward (including
+     * field and battle FFW), while keeping automatic battle speed at 1.0x. */
+    zcfg_set_from_text(o.audio, "fast_forward");
+    g_cutscene = false;
+    g_battle = false;
+    press_tab();
+    speed_control_turn();
+    ZTEST_CHECK_EQ(zrt_clock_speed(), 400);
+    ZTEST_CHECK(za_dev_speed_scale() == 4.0);
+    release_tab();
+    speed_control_turn();
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+    g_battle = true;
+    speed_control_turn();
+    ZTEST_CHECK_EQ(zrt_clock_speed(), 300);
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+    press_tab();
+    speed_control_turn();
+    ZTEST_CHECK_EQ(zrt_clock_speed(), 400);
+    ZTEST_CHECK(za_dev_speed_scale() == 4.0);
+    release_tab();
+    speed_control_turn();
+    ZTEST_CHECK_EQ(zrt_clock_speed(), 300);
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+    g_battle = false;
+    speed_control_turn();
+
+    /* speed.audio=always: scales audio across ALL game states (field, battle speed, menus,
+     * cutscenes, and movies) and restores 1.0 when ended or switched back to cutscenes. */
+    zcfg_set_from_text(o.audio, "always");
+    g_battle = true;
+    speed_control_turn();
+    ZTEST_CHECK_EQ(zrt_clock_speed(), 300);
+    ZTEST_CHECK(za_dev_speed_scale() == 3.0);
+    zcfg_set_from_text(o.audio, "cutscenes");
+    speed_control_turn();
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+    zcfg_set_from_text(o.audio, "always");
+    speed_control_turn();
     ZTEST_CHECK(za_dev_speed_scale() == 3.0);
     g_battle = false;
     speed_control_turn();
     ZTEST_CHECK_EQ(zrt_clock_speed(), 100);
     ZTEST_CHECK(za_dev_speed_scale() == 1.0);
     zcfg_reset(o.battle);
-    /* Slow-motion also scales audio across all states and movies, and restores 1.0 when cleared. */
+    /* Slow-motion scales audio across all states under always, and only cutscenes/movies under cutscenes. */
     speed_set_debug(50);
     speed_control_turn();
     ZTEST_CHECK_EQ(zrt_clock_speed(), 50);
     ZTEST_CHECK(za_dev_speed_scale() == 0.5);
+    zcfg_set_from_text(o.audio, "cutscenes");
+    speed_control_turn();
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
     g_cutscene = true;
     speed_control_turn();
     ZTEST_CHECK(za_dev_speed_scale() == 0.5);
     g_cutscene = false;
     speed_control_turn();
-    ZTEST_CHECK(za_dev_speed_scale() == 0.5);
+    ZTEST_CHECK(za_dev_speed_scale() == 1.0);
     zrt_clock_set_mode(ZRT_CLOCK_AUDIO);
     speed_control_turn();
     ZTEST_CHECK(za_dev_speed_scale() == 0.5);
@@ -340,12 +396,14 @@ void test_options_and_layer() {
     ZTEST_CHECK(za_dev_speed_scale() == 1.0);
     zrt_clock_set_mode(ZRT_CLOCK_TIMER);
     /* speed_stop resets audio speed even if stopped mid-fast-forward outside cutscenes. */
+    zcfg_set_from_text(o.audio, "always");
     press_tab();
     speed_control_turn();
     ZTEST_CHECK(za_dev_speed_scale() == 4.0);
     speed_stop();
     ZTEST_CHECK(za_dev_speed_scale() == 1.0);
     release_tab();
+    zcfg_reset(o.audio);
     zcfg_reset(o.factor);
 
     /* Without the player's layers (a deterministic run, a recording) nothing of it acts. */
@@ -610,19 +668,37 @@ void test_closed_loop_audio_sync() {
         speed_control_turn();
     }
 
-    /* Case 6: FFW SFX scaling outside cutscenes (field/battle), Ep II 60 Hz X2_RENDER_PACE_FIELD
-     * whole-field uncounted spans advancing logic_ns without false async_logic_freeze, and
-     * logic_freeze during FFW keeping a decayed audio rate (<= 1.0) instead of burst-warping. */
+    /* Case 6: With real SDL audio active, default speed.audio=cutscenes keeps field and battle
+     * audio at 1.0x, while speed.audio=always scales outside cutscenes cleanly, handles Ep II
+     * 60 Hz X2_RENDER_PACE_FIELD whole-field uncounted spans without false async_logic_freeze,
+     * and keeps a decayed audio rate (<= 1.0) on real logic_freeze instead of burst-warping. */
     {
         g_cutscene = false;
         g_battle = false;
+        zcfg_set_from_text(o.audio, "cutscenes");
         zcfg_set_from_text(o.factor, "2");
+        zcfg_set_from_text(o.battle, "2");
         zrt_clock_set_mode(ZRT_CLOCK_TIMER);
         zrt_clock_set_field_period_ns(16683333ull);
         /* Restart speed state cleanly for a fresh anchor. */
         speed_stop();
         zrt_clock_restart();
         speed_start(start);
+        /* Field FFW and battle speed stay at 1.0x audio under cutscenes mode. */
+        speed_fast_forward_command(1);
+        speed_control_turn();
+        ZTEST_CHECK_EQ(zrt_clock_speed(), 200);
+        ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+        speed_fast_forward_command(0);
+        g_battle = true;
+        speed_control_turn();
+        ZTEST_CHECK_EQ(zrt_clock_speed(), 200);
+        ZTEST_CHECK(za_dev_speed_scale() == 1.0);
+        g_battle = false;
+        zcfg_reset(o.battle);
+
+        /* Switch to speed.audio=always for field FFW scaling and Ep II 60 Hz / freeze checks. */
+        zcfg_set_from_text(o.audio, "always");
         speed_fast_forward_command(1);
         speed_control_turn();
         ZTEST_CHECK_EQ(zrt_clock_speed(), 200);

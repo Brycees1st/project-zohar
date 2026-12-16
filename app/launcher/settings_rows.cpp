@@ -102,6 +102,7 @@ const char *const kSpeed[] = {"#settings.section.speed",
                               "speed.fast_forward.mode",
                               "speed.fast_forward.indicator",
                               "speed.battle",
+                              "speed.audio",
                               nullptr};
 const char *const kField[] = {"#settings.section.field", "field.fast_text",          "field.quick_heal",
                               "field.quick_heal_priority", "field.quick_heal_confirm", "field.quick_heal_notice",

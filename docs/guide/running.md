@@ -261,6 +261,7 @@ The input settings are described in [Input and remapping](#input-and-remapping).
 | `speed.fast_forward.mode` | `hold` | `hold` (faster for as long as the control is held) or `toggle` (one press on, the next off) |
 | `speed.fast_forward.indicator` | `true` | Show a small mark at the top right of the picture while a speed-up is on |
 | `speed.battle` | `off` | A speed that applies by itself while a battle runs: `off`, `1.5`, `2`, `3` or `4` |
+| `speed.audio` | `cutscenes` | When audio speeds up (pitch-preserving) with game speed: `cutscenes` (cutscenes and movies only), `fast_forward` (also during fast forward, not Battle speed) or `always` |
 | `saves.autosave` | `true` | Saves the game by itself after every few minutes of play into the autosave slot, at the first moment the game could save |
 | `saves.autosave_minutes` | `10` | The minutes of play between two automatic saves: `5`, `10`, `15` or `30` |
 | `saves.autosave_notice` | `true` | A short note after each automatic save |
@@ -459,7 +460,7 @@ Fast forward speeds the game up while a key or button is held, so that long stre
 
 `speed.battle` is a speed that applies by itself from the start of a battle to its end, the result screens included, so that battles go faster without holding anything. It is `off` by default. The fast forward still works in a battle, and the faster of the two counts. A small mark at the top right of the picture, "Fast forward ×2" or "Battle speed ×2", says that a speed-up is on, and `speed.fast_forward.indicator` turns it off.
 
-Menus and text boxes speed up like the rest of the game. The music keeps its tempo and pitch. A movie with sound keeps its own pace, which follows its sound, and the mark is hidden meanwhile. The small silent movies on monitors inside scenes speed up with the scene. Voice streams in cutscenes keep their own pace while the scene speeds up, so a held fast forward in a voiced scene can leave the voice behind the picture. At a high picture rate the display still gets its pictures: at 240 pictures a second, double speed shows 240. In a deterministic run (`--step`) and in a recording the player's fast forward and battle speed are off. [Game speed](../base/runtime.md#game-speed) describes how the layers combine, and [Debug tools](debug-tools.md#game-speed) the Speed panel, which wins while it is set.
+Menus and text boxes speed up like the rest of the game. By default (`speed.audio=cutscenes`), audio speeds up (with pitch-preserving time-stretching and closed-loop sync) only during in-game cutscenes and pre-rendered movies so dialogue stays in sync, while field exploration, menus and battles (including `speed.battle`) keep their normal audio speed. Setting `speed.audio=fast_forward` also scales audio when fast forward is active while keeping `speed.battle` at normal audio speed, and `speed.audio=always` scales audio across all states. At a high picture rate the display still gets its pictures: at 240 pictures a second, double speed shows 240. In a deterministic run (`--step`) and in a recording the player's fast forward and battle speed are off. [Game speed](../base/runtime.md#game-speed) describes how the layers combine, and [Debug tools](debug-tools.md#game-speed) the Speed panel, which wins while it is set.
 
 ## Saves
 

@@ -22,6 +22,7 @@ const int kFactorPercent[] = {150, 200, 300, 400};
 const int kFactorCount = static_cast<int>(sizeof(kFactorNames) / sizeof(kFactorNames[0]));
 const char *const kBattleNames[] = {"off", "1.5", "2", "3", "4"};
 const char *const kModeNames[] = {"hold", "toggle"};
+const char *const kAudioNames[] = {"cutscenes", "fast_forward", "always"};
 
 struct State {
     SpeedStart start;
@@ -29,6 +30,7 @@ struct State {
     bool latched = false;       /* switched on: by the toggle mode, or by the command */
     int debug_percent = 0;      /* the debug layer */
     bool in_battle = false;
+    bool in_cutscene = false;
     double audio_speed = 1.0;
     bool sync_active = false;
     bool sync_converging = false;
@@ -131,6 +133,9 @@ void set_present_interval(int percent) {
 void update_audio_speed(int current) {
     const ZrtClockMode clock_mode = zrt_clock_mode();
     const bool audio_clock = clock_mode == ZRT_CLOCK_AUDIO;
+    const int audio_mode = option_int(g.start.options.audio, SPEED_AUDIO_CUTSCENES);
+    const bool scale_audio = audio_clock || g.in_cutscene || audio_mode == SPEED_AUDIO_ALWAYS ||
+                             (audio_mode == SPEED_AUDIO_FAST_FORWARD && g.source != SPEED_SOURCE_BATTLE);
     const double target_speed = static_cast<double>(current) / static_cast<double>(ZRT_SPEED_NORMAL);
     const double clamped_target = std::clamp(target_speed, 0.25, 4.0);
     const uint64_t audio_now = za_dev_rendered_ns();
@@ -146,7 +151,10 @@ void update_audio_speed(int current) {
     };
     if (audio_now == 0) {
         reset_sync_inactive();
-        audio_speed = current != ZRT_SPEED_NORMAL ? clamped_target : 1.0;
+        audio_speed = (scale_audio && current != ZRT_SPEED_NORMAL) ? clamped_target : 1.0;
+    } else if (!scale_audio) {
+        reset_sync_inactive();
+        audio_speed = 1.0;
     } else if (audio_clock) {
         /* FMV (audio clock mode): audio is master. Normally run at target speed, throttling down
          * only if video falls more than 120 ms behind audio. */
@@ -503,6 +511,8 @@ void speed_register_options(ZcfgRegistry *r, SpeedOptions *out) {
     out->indicator = zcfg_register_bool(r, "speed.fast_forward.indicator", true, &now);
     now.description_key = "settings.speed.battle";
     out->battle = zcfg_register_enum(r, "speed.battle", 0, kBattleNames, kFactorCount + 1, &now);
+    now.description_key = "settings.speed.audio";
+    out->audio = zcfg_register_enum(r, "speed.audio", SPEED_AUDIO_CUTSCENES, kAudioNames, 3, &now);
 }
 
 int speed_resolve(const SpeedLayers &l, SpeedSource *source) {
@@ -545,6 +555,7 @@ void speed_stop() {
     g.latched = false;
     g.held = false;
     g.in_battle = false;
+    g.in_cutscene = false;
     apply();
     g = State();
 }
@@ -560,6 +571,7 @@ void speed_control_turn() {
         g.latched = false;
     }
     g.in_battle = g.start.player_layers && g.start.game && g.start.game->in_battle && g.start.game->in_battle();
+    g.in_cutscene = g.start.game && g.start.game->in_cutscene && g.start.game->in_cutscene();
     apply();
 }
 
