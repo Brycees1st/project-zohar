@@ -56,6 +56,9 @@ const Place kPlaces[] = {
     {"video.tone_mapping", "graphics", "effects"},
     {"video.dof", "graphics", "effects"},
     {"video.lens_flare", "graphics", "effects"},
+    {"video.fmv_chroma_smoothing", "graphics", "movies"},
+    {"video.fmv_deblocking", "graphics", "movies"},
+    {"video.fmv_filter", "graphics", "movies"},
     {"video.filter", "graphics", "advanced"},
     {"video.line_blend", "graphics", "advanced"},
     {"video.field_rate", "graphics", "advanced"},
@@ -106,7 +109,7 @@ struct GroupOrder {
 };
 const GroupOrder kGroups[] = {
     {"display", {"window", "picture", "frames"}},
-    {"graphics", {"quality", "effects", "advanced"}},
+    {"graphics", {"quality", "effects", "movies", "advanced"}},
     {"audio", {"volume", "output"}},
     {"input", {}},
     {"game", {"speed", "saves", "field"}},
