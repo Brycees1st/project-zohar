@@ -313,29 +313,27 @@ static void context_warm_up_check(int preference) {
     if (!c)
         return;
     ZrGpuDevice *d = zr_context_gpu(c);
-    ZrGpuInfo info;
-    zr_gpu_get_info(d, &info);
-    const bool dx12 = std::strcmp(info.backend, "dx12") == 0;
     ZTEST_CHECK(!zr_gpu_warm_up_pays(nullptr));
     ztest_setenv("ZOHAR_GPU_WARM", "0");
     ZTEST_CHECK(!zr_gpu_warm_up_pays(d));
     const int before = zr_gpu_program_count(d);
+    const int img_before = zr_gpu_image_program_count(d);
     ZTEST_CHECK_EQ(zr_context_warm_draw_programs(c, true, true, nullptr, nullptr), 0);
     ZTEST_CHECK_EQ(zr_gpu_program_count(d), before);
-    /* Left to the device: Direct3D 12 alone warms up. With the settings a session starts from,
-     * that is the programs of the soft particles and of the depth prepass at least. */
+    ZTEST_CHECK_EQ(zr_gpu_image_program_count(d), img_before);
+    /* Left to the device: every backend warms up by default. With the settings a session starts
+     * from, that is the programs of the soft particles, depth prepass and helper picture passes. */
     ztest_unsetenv("ZOHAR_GPU_WARM");
-    ZTEST_CHECK_EQ(zr_gpu_warm_up_pays(d), dx12);
-    int plain = zr_context_warm_draw_programs(c, true, true, nullptr, nullptr);
-    ZTEST_CHECK(dx12 ? plain > 0 : plain == 0);
-    ZTEST_CHECK_EQ(zr_gpu_program_count(d) - before, plain);
-    ztest_setenv("ZOHAR_GPU_WARM", "1");
     ZTEST_CHECK(zr_gpu_warm_up_pays(d));
-    if (!dx12)
-        plain = zr_context_warm_draw_programs(c, true, true, nullptr, nullptr);
+    int plain = zr_context_warm_draw_programs(c, true, true, nullptr, nullptr);
     ZTEST_CHECK(plain > 0);
     ZTEST_CHECK_EQ(zr_gpu_program_count(d) - before, plain);
+    ZTEST_CHECK(zr_gpu_image_program_count(d) > img_before);
+    ztest_setenv("ZOHAR_GPU_WARM", "1");
+    ZTEST_CHECK(zr_gpu_warm_up_pays(d));
+    const int img_after_plain = zr_gpu_image_program_count(d);
     ZTEST_CHECK_EQ(zr_context_warm_draw_programs(c, true, true, nullptr, nullptr), 0);
+    ZTEST_CHECK_EQ(zr_gpu_image_program_count(d), img_after_plain);
     /* The context warms colour pipelines in the game target's RGBA16F format, so matching RGBA16F
      * states reuse those pipelines directly without building new ones. */
     const int pipelines_after_plain = zr_gpu_pipeline_count(d);
@@ -416,9 +414,62 @@ static void context_warm_up_check(int preference) {
         ZTEST_CHECK_EQ(zr_gpu_error_count(zr_context_gpu(c)), 0);
     }
     zr_context_destroy(c);
+    /* Full graphics options: warm-up builds draw programs and all active picture/effect/cinema/
+     * bounce/contact/reflection passes up front, and repeating it builds nothing further. */
+    int full_draws = 0, full_images = 0;
+    c = zr_context_create(&context_desc);
+    ZTEST_CHECK(c != nullptr);
+    if (c) {
+        ZrGpuDevice *fd = zr_context_gpu(c);
+        zr_scene_set_lighting(c, ZR_LIGHTING_PIXEL);
+        zr_scene_set_shadows(c, ZR_SHADOWS_DYNAMIC);
+        ZrPictureOptions all = {};
+        zr_context_picture_options(c, &all);
+        all.dither = 1;
+        all.occlusion = 1;
+        all.glow = 1;
+        all.reflections = 1;
+        all.bounce = 1;
+        all.antialiasing = ZR_ANTIALIASING_SMAA;
+        all.tone_mapping = ZR_TONE_MAPPING_AGX;
+        all.dof = ZR_DOF_ON;
+        all.lens_flare = 1;
+        zr_context_set_picture_options(c, &all);
+        const int img0 = zr_gpu_image_program_count(fd);
+        struct ProgressSeen {
+            int calls = 0, last_done = -1, last_total = 0;
+            bool monotonic = true, started_zero = false;
+        } prog;
+        full_draws = zr_context_warm_programs(
+            c, true, true,
+            [](int done, int total, void *user) -> bool {
+                ProgressSeen *p = static_cast<ProgressSeen *>(user);
+                if (p->calls == 0)
+                    p->started_zero = (done == 0);
+                if (done < p->last_done || done > total || total <= 0)
+                    p->monotonic = false;
+                p->last_done = done;
+                p->last_total = total;
+                p->calls++;
+                return true;
+            },
+            &prog);
+        full_images = zr_gpu_image_program_count(fd) - img0;
+        ZTEST_CHECK(full_draws > plain);
+        ZTEST_CHECK(full_images > 10);
+        ZTEST_CHECK(prog.started_zero);
+        ZTEST_CHECK(prog.monotonic);
+        ZTEST_CHECK(prog.calls > 2);
+        ZTEST_CHECK_EQ(prog.last_done, prog.last_total);
+        const int img1 = zr_gpu_image_program_count(fd);
+        ZTEST_CHECK_EQ(zr_context_warm_draw_programs(c, true, true, nullptr, nullptr), 0);
+        ZTEST_CHECK_EQ(zr_gpu_image_program_count(fd), img1);
+        ZTEST_CHECK_EQ(zr_gpu_error_count(fd), 0);
+        zr_context_destroy(c);
+    }
     std::printf("warm-up of a context: %d programs with the first settings, %d more lit per pixel, %d more with the "
-                "reflections; %d with the dynamic shadows alone\n",
-                plain, lit, reflecting, shadowed);
+                "reflections; %d with the dynamic shadows alone; %d draw + %d picture programs with all options\n",
+                plain, lit, reflecting, shadowed, full_draws, full_images);
     if (set_before)
         ztest_setenv("ZOHAR_GPU_WARM", before_value.c_str());
     else

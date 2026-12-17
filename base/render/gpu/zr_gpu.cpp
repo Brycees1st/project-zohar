@@ -4957,6 +4957,11 @@ int zr_gpu_program_count(ZrGpuDevice *d) {
     return static_cast<int>(d->programs.size());
 }
 
+namespace {
+ZrGpuPipeline *above_pipeline(ZrGpuDevice *d, ZrGpuPipeline *p, int k);
+ZrGpuPipeline *zero_clamp_pipeline(ZrGpuDevice *d, ZrGpuPipeline *p);
+} // namespace
+
 int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*between)(void *user), void *user) {
     if (!d || !desc)
         return 0;
@@ -4972,6 +4977,11 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
         if (set != 0 && zr_gpu_outputs_supported(d, set))
             sets[set_count++] = set;
     }
+    const int post_set = desc->post_output_set & (kOutputSets - 1);
+    bool have_post_set = post_set != 0 && zr_gpu_outputs_supported(d, post_set);
+    for (int k = 0; have_post_set && k < set_count; k++)
+        if (sets[k] == post_set)
+            have_post_set = false;
     const size_t programs_before = d->programs.size(), handles_before = d->handles.size();
     /* stopped: the callback said to stop; cut: that left a state unbuilt. */
     bool stopped = false, cut = false;
@@ -5143,6 +5153,19 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
             warm(state);
         }
     }
+    if (have_post_set) {
+        ZrGpuPipelineDesc state = opaque;
+        state.dither = desc->dither ? 1 : 0;
+        state.outputs = state.output_write = static_cast<uint8_t>(post_set);
+        state.output_source = ZR_GPU_OUTPUT_VERTEX;
+        warm(state);
+        state.output_source = ZR_GPU_OUTPUT_ZERO;
+        warm(state);
+        if (state.dither) {
+            state.dither = 0;
+            warm(state);
+        }
+    }
     if (desc->soft_particle) {
         ZrGpuPipelineDesc state = blended;
         state.soft_particle = 1;
@@ -5155,6 +5178,78 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
     depth.depth_test = ZR_DEPTH_GEQUAL;
     depth.depth_write = 1;
     warm(depth);
+    /* Common battle/VFX blend states and RGBA8 aux/page targets, sharing the already-compiled draw
+     * programs so the first translucent/additive/subtractive attack or page render does not stall
+     * on pipeline creation. */
+    auto warm_blend_extras = [d, &stopped, &cut, &guard, &stands](const ZrGpuPipelineDesc &state, bool above) {
+        if (stopped) {
+            cut = true;
+            return;
+        }
+        auto it = d->pipelines.find(pipeline_key(state));
+        if (it == d->pipelines.end())
+            return;
+        ZrGpuPipeline *p = it->second;
+        if (above && p->above_plan.count > 0) {
+            for (int k = 0; k < p->above_plan.count; k++) {
+                if (p->above[k])
+                    continue;
+                const size_t programs = d->programs.size(), handles = d->handles.size();
+                LazyDraw lazy = lazy_draw_objects(d);
+                guard();
+                ZrGpuPipeline *ap = above_pipeline(d, p, k);
+                if (!stands(ap, true, programs, handles, lazy)) {
+                    delete ap;
+                    p->above[k] = nullptr;
+                }
+            }
+        }
+        if (p->needs_zero_clamp && !p->zero_clamp) {
+            const size_t programs = d->programs.size(), handles = d->handles.size();
+            LazyDraw lazy = lazy_draw_objects(d);
+            guard();
+            ZrGpuPipeline *zp = zero_clamp_pipeline(d, p);
+            if (!stands(zp, true, programs, handles, lazy)) {
+                delete zp;
+                p->zero_clamp = nullptr;
+            }
+        }
+    };
+    {
+        /* Plain alpha blend (lit & unlit), additive (AS / FIX / ONE) and subtractive (AS / FIX). */
+        const uint8_t vfx_blends[][4] = {
+            {ZR_SEL_CS, ZR_SEL_CD, ZR_SEL_AS, ZR_SEL_CD},    /* normal alpha blend */
+            {ZR_SEL_CS, ZR_SEL_ZERO, ZR_SEL_AS, ZR_SEL_CD},  /* additive by source alpha */
+            {ZR_SEL_CS, ZR_SEL_ZERO, ZR_SEL_FIX, ZR_SEL_CD}, /* additive by fixed alpha */
+            {ZR_SEL_CS, ZR_SEL_ZERO, ZR_SEL_ONE, ZR_SEL_CD}, /* full additive */
+            {ZR_SEL_ZERO, ZR_SEL_CS, ZR_SEL_AS, ZR_SEL_CD},  /* subtractive by source alpha */
+            {ZR_SEL_ZERO, ZR_SEL_CS, ZR_SEL_FIX, ZR_SEL_CD}, /* subtractive by fixed alpha */
+        };
+        for (size_t b = 0; b < sizeof(vfx_blends) / sizeof(vfx_blends[0]); b++) {
+            ZrGpuPipelineDesc state = blended;
+            state.blend_a = vfx_blends[b][0];
+            state.blend_b = vfx_blends[b][1];
+            state.blend_c = vfx_blends[b][2];
+            state.blend_d = vfx_blends[b][3];
+            warm(state);
+            warm_blend_extras(state, true);
+            if (lit && b < 2) {
+                state.lighting = 1;
+                warm(state);
+            }
+        }
+        /* RGBA8 aux/page targets (glow capture pages, transitions, portraits) when game target is RGBA16F. */
+        if (desc->color_format) {
+            ZrGpuPipelineDesc aux_opaque = opaque;
+            aux_opaque.color_format = 0;
+            warm(aux_opaque);
+            ZrGpuPipelineDesc aux_blend = blended;
+            aux_blend.color_format = 0;
+            warm(aux_blend);
+            aux_blend.blend_b = ZR_SEL_ZERO;
+            warm(aux_blend);
+        }
+    }
     const int built = static_cast<int>(d->programs.size() - programs_before);
     if (built > 0 || failed > 0 || cut) {
         const size_t pipelines = d->handles.size() - handles_before;
@@ -5172,6 +5267,42 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
     return built;
 }
 
+int zr_gpu_warm_draw_program_count(ZrGpuDevice *d, const ZrGpuWarmDesc *desc) {
+    if (!d || !desc)
+        return 0;
+    const bool lit = desc->lighting && zr_gpu_lighting_supported(d);
+    const bool second = desc->second && zr_gpu_second_layers_supported(d);
+    int sets[ZR_GPU_WARM_OUTPUT_SETS] = {};
+    int set_count = 0;
+    for (int k = 0; k < desc->output_set_count && k < ZR_GPU_WARM_OUTPUT_SETS; k++) {
+        const int set = desc->output_sets[k] & (kOutputSets - 1);
+        if (set != 0 && zr_gpu_outputs_supported(d, set))
+            sets[set_count++] = set;
+    }
+    const int post_set = desc->post_output_set & (kOutputSets - 1);
+    bool have_post_set = post_set != 0 && zr_gpu_outputs_supported(d, post_set);
+    for (int k = 0; have_post_set && k < set_count; k++)
+        if (sets[k] == post_set)
+            have_post_set = false;
+    const int lit_n = lit ? 2 : 1;
+    const int sec_n = second ? 2 : 1;
+    const int dither_n = desc->dither ? 2 : 1;
+    int states = 0;
+    /* Main (lit x second) loop: each output set (vertex) + no-output (dithered + undithered). */
+    states += lit_n * sec_n * (set_count + dither_n);
+    /* l==0 && s==0 zero-output draws for each output set (dithered + undithered). */
+    states += set_count * dither_n;
+    /* Translucent occluded draws (lit_n), post-scene output set, soft particles. */
+    if (desc->occlude)
+        states += lit_n;
+    if (have_post_set)
+        states += 1 + dither_n;
+    if (desc->soft_particle)
+        states += 1;
+    /* Every colour draw state warms 2 programs (with and without discards), plus 1 depth-only. */
+    return states * 2 + 1;
+}
+
 bool zr_gpu_warm_up_pays(ZrGpuDevice *d) {
     if (!d)
         return false;
@@ -5181,7 +5312,7 @@ bool zr_gpu_warm_up_pays(ZrGpuDevice *d) {
         if (std::strcmp(env, "1") == 0)
             return true;
     }
-    return std::strcmp(d->info.backend, "dx12") == 0;
+    return true;
 }
 
 uint32_t zr_gpu_vertices(ZrGpuDevice *d, const ZrGpuVertex *vertices, uint32_t count) {

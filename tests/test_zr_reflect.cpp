@@ -739,7 +739,7 @@ void test_frame_builds_ahead() {
         zr_gpu_get_info(gpu, &info);
         const bool ahead = k.reflect_warm ? k.reflect_warm[0] == '1'
                                           : k.gpu_warm ? k.gpu_warm[0] == '1'
-                                                       : std::strcmp(info.backend, "dx12") == 0;
+                                                       : true;
         const uint64_t errors_before = zr_gpu_error_count(gpu);
         const bool occlusion_possible = (zr_context_outputs_ask(c, 0) & (1 << ZR_GPU_OUTPUT_BASE_COLOR)) != 0;
         ZrPictureOptions options = {};

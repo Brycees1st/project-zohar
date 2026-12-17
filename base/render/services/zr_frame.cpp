@@ -3659,12 +3659,10 @@ ZrContext *zr_context_create(const ZrContextDesc *desc) {
     ZrGpuInfo info = {};
     zr_gpu_get_info(gpu, &info);
     c->max_side = static_cast<int>(std::min<uint32_t>(info.max_texture_size ? info.max_texture_size : 8192, 8192));
-    /* On Direct3D 12 the programs of the reflections are built ahead of the first reflective surface
-     * (execute): their build took the same time in one session after another there. On the other
-     * backends they are built when that surface comes, as before: a Vulkan driver that kept what
-     * it compiled built them in a hundredth of a second. ZOHAR_GPU_WARM controls both the draw and
-     * reflection warm-ups by default; ZOHAR_REFLECT_WARM=1 builds the reflection programs ahead on
-     * every backend and =0 on none, overriding ZOHAR_GPU_WARM when set. */
+    /* The programs of the reflections are built ahead of the first reflective surface (at start-up
+     * by zr_context_warm_draw_programs and in execute when enabled later). ZOHAR_GPU_WARM controls
+     * both the draw and reflection warm-ups by default; ZOHAR_REFLECT_WARM=1 builds the reflection
+     * programs ahead on every backend and =0 on none, overriding ZOHAR_GPU_WARM when set. */
     c->reflect_ahead = zr_gpu_warm_up_pays(gpu);
     if (const char *warm = std::getenv("ZOHAR_REFLECT_WARM")) {
         if (std::strcmp(warm, "0") == 0 || std::strcmp(warm, "1") == 0)
@@ -4043,6 +4041,34 @@ void zr_context_resize(ZrContext *c, int window_width, int window_height) {
      * pictures a second, and a window dragged by its edge changes size more often than that:
      * without this the window would show its old picture stretched until the next frame. */
     present_shown_again(c);
+}
+
+void zr_context_present_overlay(ZrContext *c) {
+    if (!c || !c->has_window || !c->window_shown.load())
+        return;
+    zr_context_finish(c);
+    ZrPresentOptions options;
+    ZrGpuUiList overlay = {};
+    bool use_overlay = false;
+    {
+        std::lock_guard<std::mutex> lock(c->options_mutex);
+        options = c->present;
+        if (c->present_dirty) {
+            zr_gpu_set_vsync_mode(c->gpu, options.vsync);
+            zr_gpu_set_hdr(c->gpu, c->hdr_mode, c->hdr_display, c->hdr_paper_white);
+            c->present_dirty = false;
+        }
+        use_overlay = c->overlay_set;
+        overlay.vertices = c->overlay_vertices.data();
+        overlay.vertex_count = static_cast<uint32_t>(c->overlay_vertices.size());
+        overlay.indices = c->overlay_indices.data();
+        overlay.index_count = static_cast<uint32_t>(c->overlay_indices.size());
+        overlay.commands = c->overlay_commands.data();
+        overlay.command_count = static_cast<uint32_t>(c->overlay_commands.size());
+    }
+    ZrGpuPresentDesc desc = {};
+    desc.ui = use_overlay ? &overlay : nullptr;
+    zr_gpu_present(c->gpu, nullptr, &desc);
 }
 
 void zr_context_present_last(ZrContext *c) {
@@ -5825,27 +5851,45 @@ void zr_context_set_picture_options(ZrContext *c, const ZrPictureOptions *option
 
 namespace {
 
-/* The callback of zr_context_warm_draw_programs and the float environment of its caller, in which
- * the callback runs. */
+/* The callback of zr_context_warm_draw_programs / zr_context_warm_programs and the float
+ * environment of its caller, in which the callback runs. */
 struct WarmBetween {
     bool (*between)(void *user) = nullptr;
+    ZrWarmProgressFn progress = nullptr;
     void *user = nullptr;
+    ZrGpuDevice *gpu = nullptr;
+    int draw_before = 0;
+    int image_before = 0;
+    int total = 0;
     std::fenv_t caller = {};
+    bool stopped = false;
 };
 
 bool warm_between(void *user) {
     WarmBetween *call = static_cast<WarmBetween *>(user);
+    if (call->stopped)
+        return false;
     std::fenv_t mode;
     std::fegetenv(&mode);
     std::fesetenv(&call->caller);
-    const bool go_on = call->between(call->user);
+    bool go_on = true;
+    if (call->progress) {
+        const int done = (zr_gpu_program_count(call->gpu) - call->draw_before) +
+                         (zr_gpu_image_program_count(call->gpu) - call->image_before);
+        if (done > call->total)
+            call->total = done;
+        go_on = call->progress(done, call->total, call->user);
+    } else if (call->between) {
+        go_on = call->between(call->user);
+    }
     std::fesetenv(&mode);
+    if (!go_on)
+        call->stopped = true;
     return go_on;
 }
 
-} // namespace
-
-int zr_context_warm_draw_programs(ZrContext *c, bool reflections, bool glow, bool (*between)(void *user), void *user) {
+int warm_context_programs(ZrContext *c, bool reflections, bool glow, bool (*between)(void *user),
+                          ZrWarmProgressFn progress, void *user) {
     if (!c || !zr_gpu_warm_up_pays(c->gpu))
         return 0;
     zr_context_finish(c);
@@ -5862,38 +5906,103 @@ int zr_context_warm_draw_programs(ZrContext *c, bool reflections, bool glow, boo
     /* The glow asks for the base color, and a pass draws it for the glow only in a frame that has
      * a glowing part (zr_frame_glow), which the frames of a game that does not ask for the glow
      * never have: without another reader of that output, theirs is the set without it. */
-    const bool base_color_read =
-        picture.occlusion || picture.bounce || picture.dof != ZR_DOF_OFF || (picture.glow && glow) ||
+    const bool external_base_color =
         c->output_requests[ZR_GPU_OUTPUT_BASE_COLOR].load(std::memory_order_relaxed) >
-            c->internal_output_requests[ZR_GPU_OUTPUT_BASE_COLOR].load(std::memory_order_relaxed);
+        c->internal_output_requests[ZR_GPU_OUTPUT_BASE_COLOR].load(std::memory_order_relaxed);
+    const bool always_base_color =
+        picture.occlusion || picture.bounce || picture.dof != ZR_DOF_OFF || external_base_color;
+    const bool glow_active = picture.glow && glow;
+    const bool base_color_read = always_base_color || glow_active;
     if (!base_color_read)
         wanted &= ~(1 << ZR_GPU_OUTPUT_BASE_COLOR);
     ZrGpuWarmDesc warm = {};
     ZrGpuTexture *target = c->targets[c->current_target] ? c->targets[c->current_target] : c->targets[0];
-    warm.color_format = (!target || zr_gpu_texture_format(target) == ZR_GPU_FORMAT_RGBA16F) ? 1 : 0;
+    const int target_fmt = (!target || zr_gpu_texture_format(target) == ZR_GPU_FORMAT_RGBA16F) ? ZR_GPU_FORMAT_RGBA16F
+                                                                                              : ZR_GPU_FORMAT_RGBA8;
+    const bool shadows_dynamic = c->shadows.load(std::memory_order_relaxed) == ZR_SHADOWS_DYNAMIC;
+    warm.color_format = target_fmt == ZR_GPU_FORMAT_RGBA16F ? 1 : 0;
     /* Lit draws: those lit per pixel, and with the dynamic shadows the receivers of the shadows,
      * which are shaded per pixel under either lighting. */
-    warm.lighting = c->lighting.load(std::memory_order_relaxed) == ZR_LIGHTING_PIXEL ||
-                            c->shadows.load(std::memory_order_relaxed) == ZR_SHADOWS_DYNAMIC
-                        ? 1
-                        : 0;
+    warm.lighting =
+        c->lighting.load(std::memory_order_relaxed) == ZR_LIGHTING_PIXEL || shadows_dynamic ? 1 : 0;
     warm.second = c->second_layers ? 1 : 0;
     warm.dither = picture.dither ? 1 : 0;
     /* The occlusion reads the base color output; the soft particles need no setting. */
     warm.occlude = picture.occlusion && (supported & (1 << ZR_GPU_OUTPUT_BASE_COLOR)) ? 1 : 0;
     warm.soft_particle = 1;
-    /* The outputs of the scene's passes (execute): those asked for, in a frame none of whose
-     * surfaces reflects, and, with the option on in a game whose frames ask for the reflections
-     * (zr_frame_reflections), the reflections' with them in a frame that has such a surface. Both
-     * kinds of frame come in one place of a game. A frame where another option finds nothing to
-     * do (no glowing part, no dynamic shadow, no main view) draws a smaller set, whose programs
-     * its draws build. */
+    /* The reachable output sets of the scene's passes (execute): full scene outputs, with and
+     * without reflections, without contact shadows (for scenes/battles with no shadow cascades),
+     * without base color when glow is its only reader, and the post-scene base-color-only pass
+     * before the frame's last glow. */
+    auto add_output_set = [&](int mask) {
+        const uint8_t s = static_cast<uint8_t>(mask & supported);
+        if (s == 0)
+            return;
+        for (int i = 0; i < warm.output_set_count; i++)
+            if (warm.output_sets[i] == s)
+                return;
+        if (warm.output_set_count < ZR_GPU_WARM_OUTPUT_SETS)
+            warm.output_sets[warm.output_set_count++] = s;
+    };
     const int reflecting = (1 << ZR_GPU_OUTPUT_REFLECT) | (1 << ZR_GPU_OUTPUT_NORMAL);
-    if ((wanted & supported) != 0)
-        warm.output_sets[warm.output_set_count++] = static_cast<uint8_t>(wanted & supported);
-    if (picture.reflections && reflections && (supported & reflecting) == reflecting &&
-        ((wanted | reflecting) & supported) != (wanted & supported))
-        warm.output_sets[warm.output_set_count++] = static_cast<uint8_t>((wanted | reflecting) & supported);
+    const bool reflect_active = picture.reflections && reflections && (supported & reflecting) == reflecting;
+    const int base_set = wanted & supported;
+    add_output_set(base_set);
+    if (reflect_active)
+        add_output_set(base_set | reflecting);
+    if (base_set & (1 << ZR_GPU_OUTPUT_CONTACT)) {
+        const int no_contact = base_set & ~(1 << ZR_GPU_OUTPUT_CONTACT);
+        add_output_set(no_contact);
+        if (reflect_active)
+            add_output_set(no_contact | reflecting);
+    }
+    if (glow_active) {
+        warm.post_output_set = static_cast<uint8_t>((1 << ZR_GPU_OUTPUT_BASE_COLOR) & supported);
+        if (!always_base_color) {
+            const int no_glow = base_set & ~(1 << ZR_GPU_OUTPUT_BASE_COLOR);
+            add_output_set(no_glow);
+            if (reflect_active)
+                add_output_set(no_glow | reflecting);
+            if (no_glow & (1 << ZR_GPU_OUTPUT_CONTACT))
+                add_output_set(no_glow & ~(1 << ZR_GPU_OUTPUT_CONTACT));
+        }
+    }
+    /* Estimate total programs ahead of the first build for the progress bar. */
+    const bool occ_active = picture.occlusion && (supported & (1 << ZR_GPU_OUTPUT_BASE_COLOR)) != 0;
+    const bool area_active = picture.antialiasing == ZR_ANTIALIASING_SSAA || c->target_width > c->space_width ||
+                             c->target_height > ZR_GAME_HEIGHT;
+    const bool cinema_active =
+        target_fmt == ZR_GPU_FORMAT_RGBA16F && (picture.dof != ZR_DOF_OFF || picture.lens_flare != 0);
+    const int bounce_kinds = (1 << ZR_GPU_OUTPUT_BASE_COLOR) | (1 << ZR_GPU_OUTPUT_NORMAL);
+    const bool bounce_active = picture.bounce && (supported & bounce_kinds) == bounce_kinds;
+    const int contact_kinds = (1 << ZR_GPU_OUTPUT_CONTACT) | (1 << ZR_GPU_OUTPUT_ID);
+    const bool contact_active = shadows_dynamic && (supported & contact_kinds) != 0;
+    const int draw_expected =
+        progress ? std::max(0, zr_gpu_warm_draw_program_count(c->gpu, &warm) - zr_gpu_program_count(c->gpu)) : 0;
+    int image_expected = 0;
+    if (progress) {
+        if (occ_active)
+            image_expected += 5;
+        if (glow_active)
+            image_expected += 8;
+        if (picture.antialiasing == ZR_ANTIALIASING_SMAA)
+            image_expected += 3;
+        else if (picture.antialiasing == ZR_ANTIALIASING_TAA)
+            image_expected += 2;
+        if (picture.tone_mapping != ZR_TONE_MAPPING_CLASSIC)
+            image_expected += 1;
+        if (area_active)
+            image_expected += 1;
+        image_expected += (target_fmt != ZR_GPU_FORMAT_RGBA8 ? 5 : 4); /* helpers */
+        if (cinema_active)
+            image_expected += (picture.dof != ZR_DOF_OFF ? 3 : 0) + (picture.lens_flare != 0 ? 2 : 0) + 1;
+        if (bounce_active)
+            image_expected += 5;
+        if (contact_active)
+            image_expected += 2;
+        if (reflect_active)
+            image_expected += 4 + (shadows_dynamic ? 1 : 0);
+    }
     /* The programs are built in the float mode of game code, as the frames of a game build theirs:
      * a frame is executed in the float environment of the thread that submitted it, a game
      * thread's, and the rounding mode of the thread that asks for a pipeline changes what is
@@ -5901,12 +6010,99 @@ int zr_context_warm_draw_programs(ZrContext *c, bool reflections, bool glow, boo
      * same program built under the ordinary rounding draws single pixels one level apart. */
     WarmBetween call;
     call.between = between;
+    call.progress = progress;
     call.user = user;
+    call.gpu = c->gpu;
+    call.draw_before = zr_gpu_program_count(c->gpu);
+    call.image_before = zr_gpu_image_program_count(c->gpu);
+    call.total = std::max(1, draw_expected + image_expected);
     std::fegetenv(&call.caller);
     zrt_float_mode_enter();
-    const int built = zr_gpu_warm_draw_programs(c->gpu, &warm, between ? warm_between : nullptr, &call);
+    bool (*step_cb)(void *) = (between || progress) ? warm_between : nullptr;
+    const int built = zr_gpu_warm_draw_programs(c->gpu, &warm, step_cb, &call);
+    if (!call.stopped) {
+        const auto post_start = std::chrono::steady_clock::now();
+        const int image_before = zr_gpu_image_program_count(c->gpu);
+        auto pump_if_built = [&](int before_step) {
+            if (zr_gpu_image_program_count(c->gpu) != before_step && step_cb)
+                step_cb(&call);
+        };
+        /* Picture passes: occlusion, glow, anti-aliasing, tone mapping, area filter and helpers
+         * (copy_format, glow_copies, downsample_rgba8). */
+        if (!c->picture_state)
+            c->picture_state = zr_picture::create();
+        zr_picture::WarmOptions popt;
+        popt.target_format = target_fmt;
+        popt.occlusion = occ_active;
+        popt.glow = glow_active;
+        popt.antialiasing = picture.antialiasing;
+        popt.tone_mapping = picture.tone_mapping;
+        popt.area = area_active;
+        popt.helpers = true;
+        zr_picture::prepare(c->gpu, c->picture_state, popt, step_cb, &call);
+
+        /* Cinematic HDR compute passes: depth-of-field bokeh and anamorphic lens flare. */
+        if (!call.stopped && cinema_active) {
+            if (!c->cinema_state)
+                c->cinema_state = zr_cinema::create();
+            zr_cinema::prepare(c->gpu, c->cinema_state, picture.dof != ZR_DOF_OFF, picture.lens_flare != 0, step_cb,
+                               &call);
+        }
+
+        /* Bounce light passes. */
+        if (!call.stopped && bounce_active) {
+            const int before_step = zr_gpu_image_program_count(c->gpu);
+            if (!c->bounce_state)
+                c->bounce_state = zr_bounce::create();
+            zr_bounce::prepare(c->gpu, c->bounce_state, target_fmt);
+            pump_if_built(before_step);
+        }
+
+        /* Contact shadow passes for dynamic shadows. */
+        if (!call.stopped && contact_active) {
+            const int before_step = zr_gpu_image_program_count(c->gpu);
+            if (!c->contact_state)
+                c->contact_state = zr_contact::create();
+            const bool packed = (supported & (1 << ZR_GPU_OUTPUT_CONTACT)) != 0;
+            zr_contact::prepare(c->gpu, c->contact_state, target_fmt, packed);
+            pump_if_built(before_step);
+        }
+
+        /* Screen-space reflection passes (with/without AO bilateral and shadow-map variants). */
+        if (!call.stopped && reflect_active) {
+            const int before_step = zr_gpu_image_program_count(c->gpu);
+            if (!c->reflect_state)
+                c->reflect_state = zr_reflect::create();
+            zr_reflect::prepare(c->gpu, c->reflect_state, target_fmt, occ_active, shadows_dynamic);
+            pump_if_built(before_step);
+        }
+
+        const int image_built = zr_gpu_image_program_count(c->gpu) - image_before;
+        if (image_built > 0) {
+            zlog_write(zlog_channel("render.picture"), ZLOG_INFO,
+                       "picture programs built ahead of the frames: %d %s, %.0f ms%s", image_built,
+                       image_built == 1 ? "program" : "programs",
+                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - post_start).count(),
+                       call.stopped ? ", stopped by the caller" : "");
+        }
+    }
     std::fesetenv(&call.caller);
+    if (!call.stopped && progress) {
+        const int final_total = std::max(call.total, (zr_gpu_program_count(c->gpu) - call.draw_before) +
+                                                         (zr_gpu_image_program_count(c->gpu) - call.image_before));
+        progress(final_total, final_total, user);
+    }
     return built;
+}
+
+} // namespace
+
+int zr_context_warm_draw_programs(ZrContext *c, bool reflections, bool glow, bool (*between)(void *user), void *user) {
+    return warm_context_programs(c, reflections, glow, between, nullptr, user);
+}
+
+int zr_context_warm_programs(ZrContext *c, bool reflections, bool glow, ZrWarmProgressFn progress, void *user) {
+    return warm_context_programs(c, reflections, glow, nullptr, progress, user);
 }
 
 void zr_context_picture_options(ZrContext *c, ZrPictureOptions *out) {

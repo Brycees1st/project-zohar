@@ -156,7 +156,52 @@ bool camera_rows(const ZrViewCamera &now, const ZrViewCamera &before, float to_w
     return true;
 }
 
+void ensure_programs(ZrGpuDevice *gpu, State *s, int target_fmt) {
+    if (!s->tried) {
+        s->tried = true;
+        const int U = ZR_GPU_IMAGE_UNFILTERED, F = ZR_GPU_IMAGE_FLOAT, D = ZR_GPU_IMAGE_DEPTH,
+                  S = ZR_GPU_IMAGE_STORAGE_RGBA16F;
+        s->cs_light = make_compute(gpu, "cs_bounce_level", {U, U, D, S});
+        s->cs_reduce = make_compute(gpu, "cs_bounce_reduce", {F, S});
+        s->cs_gather = make_compute(gpu, "cs_bounce_gather", {F, F, F, D, U, U, S});
+        s->cs_resolve = make_compute(gpu, "cs_bounce_resolve", {U, U, S});
+        if (!s->cs_light || !s->cs_reduce) {
+            s->light = make_program(gpu, "bounce_level", ZR_GPU_IMAGE_REPLACE, {U, U, D});
+            s->reduce = make_program(gpu, "bounce_reduce", ZR_GPU_IMAGE_REPLACE, {F});
+        }
+        if (!s->cs_gather || !s->cs_resolve) {
+            s->gather = make_program(gpu, "bounce_gather", ZR_GPU_IMAGE_REPLACE, {F, F, F, D, U, U});
+            s->resolve = make_program(gpu, "bounce_resolve", ZR_GPU_IMAGE_REPLACE, {U, U});
+        }
+    }
+    const int fmt_idx = target_fmt == ZR_GPU_FORMAT_RGBA16F ? 1 : 0;
+    const bool use_safe_screen = fmt_idx == 1;
+    if (!s->apply_tried[fmt_idx]) {
+        s->apply_tried[fmt_idx] = true;
+        const int U = ZR_GPU_IMAGE_UNFILTERED, D = ZR_GPU_IMAGE_DEPTH;
+        const char *entry = use_safe_screen ? "bounce_apply_safe" : "bounce_apply";
+        const std::string source = program_source(entry);
+        const int kinds[6] = {U, D, U, U, U, U};
+        const int count = use_safe_screen ? 6 : 5;
+        const int blend = use_safe_screen ? ZR_GPU_IMAGE_REPLACE : ZR_GPU_IMAGE_SCREEN;
+        s->apply[fmt_idx] =
+            source.empty() ? nullptr
+                           : zr_gpu_image_program_create(gpu, source.c_str(), entry, target_fmt, blend, kinds, count,
+                                                         ZR_GPU_TIMED_BOUNCE);
+        if (!s->apply[fmt_idx])
+            zlog_write(log_channel(), ZLOG_WARN, "the pass %s of the picture cannot be made", entry);
+    }
+}
+
 } // namespace
+
+int prepare(ZrGpuDevice *gpu, State *s, int target_format) {
+    if (!gpu || !s)
+        return 0;
+    const int before = zr_gpu_image_program_count(gpu);
+    ensure_programs(gpu, s, target_format);
+    return zr_gpu_image_program_count(gpu) - before;
+}
 
 void release_scenery(ZrGpuDevice *gpu, State *s) {
     if (!s)
@@ -208,41 +253,10 @@ bool run(ZrGpuDevice *gpu, State *s, const Inputs &in) {
         !zr_views_depth_mapping(view.clip_matrix, view.screen_scale[2], view.screen_offset[2], &mapping) ||
         !mapping.linear)
         return false;
-    if (!s->tried) {
-        s->tried = true;
-        const int U = ZR_GPU_IMAGE_UNFILTERED, F = ZR_GPU_IMAGE_FLOAT, D = ZR_GPU_IMAGE_DEPTH,
-                  S = ZR_GPU_IMAGE_STORAGE_RGBA16F;
-        s->cs_light = make_compute(gpu, "cs_bounce_level", {U, U, D, S});
-        s->cs_reduce = make_compute(gpu, "cs_bounce_reduce", {F, S});
-        s->cs_gather = make_compute(gpu, "cs_bounce_gather", {F, F, F, D, U, U, S});
-        s->cs_resolve = make_compute(gpu, "cs_bounce_resolve", {U, U, S});
-        if (!s->cs_light || !s->cs_reduce) {
-            s->light = make_program(gpu, "bounce_level", ZR_GPU_IMAGE_REPLACE, {U, U, D});
-            s->reduce = make_program(gpu, "bounce_reduce", ZR_GPU_IMAGE_REPLACE, {F});
-        }
-        if (!s->cs_gather || !s->cs_resolve) {
-            s->gather = make_program(gpu, "bounce_gather", ZR_GPU_IMAGE_REPLACE, {F, F, F, D, U, U});
-            s->resolve = make_program(gpu, "bounce_resolve", ZR_GPU_IMAGE_REPLACE, {U, U});
-        }
-    }
     const int target_fmt = zr_gpu_texture_format(in.target);
     const int fmt_idx = target_fmt == ZR_GPU_FORMAT_RGBA16F ? 1 : 0;
     const bool use_safe_screen = fmt_idx == 1;
-    if (!s->apply_tried[fmt_idx]) {
-        s->apply_tried[fmt_idx] = true;
-        const int U = ZR_GPU_IMAGE_UNFILTERED, D = ZR_GPU_IMAGE_DEPTH;
-        const char *entry = use_safe_screen ? "bounce_apply_safe" : "bounce_apply";
-        const std::string source = program_source(entry);
-        const int kinds[6] = {U, D, U, U, U, U};
-        const int count = use_safe_screen ? 6 : 5;
-        const int blend = use_safe_screen ? ZR_GPU_IMAGE_REPLACE : ZR_GPU_IMAGE_SCREEN;
-        s->apply[fmt_idx] =
-            source.empty() ? nullptr
-                           : zr_gpu_image_program_create(gpu, source.c_str(), entry, target_fmt, blend, kinds, count,
-                                                         ZR_GPU_TIMED_BOUNCE);
-        if (!s->apply[fmt_idx])
-            zlog_write(log_channel(), ZLOG_WARN, "the pass %s of the picture cannot be made", entry);
-    }
+    ensure_programs(gpu, s, target_fmt);
     ZrGpuImageProgram *apply_prog = s->apply[fmt_idx];
     const bool use_compute = s->cs_light && s->cs_reduce;
     const bool use_gather_compute = s->cs_gather && s->cs_resolve;

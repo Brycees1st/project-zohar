@@ -329,6 +329,10 @@ void zr_context_set_overlay(ZrContext *c, const ZrGpuUiList *list);
  * none. Copied, and waits for the submitted frames, as zr_context_set_overlay does; their textures
  * follow the same rule. */
 void zr_context_set_interface(ZrContext *c, const ZrGpuStyledList *list);
+/* Presents the current overlay over a black window before the first game frame (e.g. during
+ * start-up shader compilation). Waits for submitted frames first. Nothing happens in a context
+ * without a window or while the window is hidden. */
+void zr_context_present_overlay(ZrContext *c);
 /* Shows the picture on screen again with the overlay set last, while the game submits no frame
  * (a paused game whose overlay still changes). Waits for the submitted frames first. Nothing
  * happens before the first picture or in a context without a window. */
@@ -641,9 +645,11 @@ typedef struct ZrAntialiasingLevel {
 void zr_antialiasing_level(int level, ZrAntialiasingLevel *out);
 void zr_context_set_picture_options(ZrContext *c, const ZrPictureOptions *options);
 void zr_context_picture_options(ZrContext *c, ZrPictureOptions *out);
-/* Builds the device's draw programs that the frames can need with the lighting, the shadows and the
- * picture's options set so far (zr_gpu_warm_draw_programs), on a device where that spares the later
- * draws their compile (zr_gpu_warm_up_pays), so that the frames of the game do not wait for them.
+/* Builds the device's draw programs and active picture/effect/post-processing programs that the
+ * frames can need with the lighting, the shadows and the picture's options set so far
+ * (zr_gpu_warm_draw_programs plus the active occlusion, glow, anti-aliasing, tone mapping,
+ * cinematic, bounce, contact-shadow and reflection passes), on a device where warm-up is enabled
+ * (zr_gpu_warm_up_pays), so that the frames of the game do not wait for them.
  * reflections and glow say that the game's frames ask for the reflections (zr_frame_reflections)
  * and give glowing parts (zr_frame_glow), as the game's picture additions tell. With the
  * reflections' option on, the programs of the scene's passes are built for both sets of extra
@@ -654,9 +660,13 @@ void zr_context_picture_options(ZrContext *c, ZrPictureOptions *out);
  * programs are built in the float mode of game code (zrt_float_mode_enter), whatever the caller's:
  * the frames of a game build theirs in it, and a program built under another rounding draws single
  * pixels a level apart. between and user as for zr_gpu_warm_draw_programs; between is called in
- * the caller's float environment. Returns the number of programs built. A program left out, or
- * needed after a later change of a setting, is built by its first draw. */
+ * the caller's float environment. Returns the number of draw programs built. A program left out,
+ * or needed after a later change of a setting, is built by its first draw. */
 int zr_context_warm_draw_programs(ZrContext *c, bool reflections, bool glow, bool (*between)(void *user), void *user);
+/* Progress callback for zr_context_warm_programs: called before the first build (done = 0) and as
+ * programs finish (0 <= done <= total). Returning false stops the warm-up early. */
+typedef bool (*ZrWarmProgressFn)(int done, int total, void *user);
+int zr_context_warm_programs(ZrContext *c, bool reflections, bool glow, ZrWarmProgressFn progress, void *user);
 /* The glow of a frame: the game drew the parts that glow into the capture slot's page, and the glow
  * of them is drawn here, over the picture: with options.glow, the light they throw on the surfaces
  * around them and their bloom, made by the render services. True when the services draw it, and the

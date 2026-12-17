@@ -47,6 +47,9 @@ void destroy(ZrGpuDevice *gpu, State *state);
 void release(ZrGpuDevice *gpu, State *state);
 /* Frees those of the light on the scenery alone, once it is off. */
 void release_scenery(ZrGpuDevice *gpu, State *state);
+/* Precompiles the bounce-light programs for a target of target_format (ZR_GPU_FORMAT_) without
+ * allocating render targets. Returns the number of programs built. */
+int prepare(ZrGpuDevice *gpu, State *state, int target_format);
 /* Records the passes into the device's work, outside any pass. False when they could not run (a program
  * the device cannot build, an output missing, a view without a depth that is known). */
 bool run(ZrGpuDevice *gpu, State *state, const Inputs &in);

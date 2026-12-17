@@ -753,7 +753,7 @@ int zr_gpu_program_count(ZrGpuDevice *d);
  * ZrGpuPipelineDesc.color_format), and the sets of extra outputs (bit k: kind k) of the passes
  * that draw the scene: a frame's pass has one of them, which the frame's content chooses. A set
  * the device cannot draw is left out. */
-#define ZR_GPU_WARM_OUTPUT_SETS 4
+#define ZR_GPU_WARM_OUTPUT_SETS 8
 typedef struct ZrGpuWarmDesc {
     uint8_t lighting;
     uint8_t second;
@@ -763,6 +763,9 @@ typedef struct ZrGpuWarmDesc {
     uint8_t color_format;
     uint8_t output_set_count;
     uint8_t output_sets[ZR_GPU_WARM_OUTPUT_SETS];
+    /* Optional output set used only after the 3D scene point (e.g. base-color-only pass before the
+     * frame's last glow): warmed without per-pixel lighting or second layers. */
+    uint8_t post_output_set;
 } ZrGpuWarmDesc;
 /* Builds one pipeline of each draw program that the draws of desc can need, those without discards
  * included, through zr_gpu_pipeline_get as a draw would, so that a later pipeline of one of them
@@ -782,14 +785,14 @@ typedef struct ZrGpuWarmDesc {
  * first) when it built one, could not build one or was stopped before the end. For the thread that
  * uses the device, outside a pass. */
 int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*between)(void *user), void *user);
-/* Whether zr_gpu_warm_draw_programs spares the later pipelines their compile on this device: on
- * Direct3D 12 the graphics library (wgpu-native v29.0.1.1) compiles each stage of a program with
- * DXC and keeps the result in memory by the stage's HLSL text and entry point, never between runs,
- * and builds the rest of such a pipeline in a few milliseconds (docs/base/render-device.md has the
- * details).
- * On the other backends it keeps no compiled stage that a later pipeline could share: the driver
- * gets each pipeline whole. ZOHAR_GPU_WARM=0 in the environment says no, ZOHAR_GPU_WARM=1 yes on
- * every backend. */
+/* Returns the number of draw programs zr_gpu_warm_draw_programs will warm for desc (used to report
+ * start-up compilation progress). Queries device capabilities if not already cached. */
+int zr_gpu_warm_draw_program_count(ZrGpuDevice *d, const ZrGpuWarmDesc *desc);
+/* Whether start-up shader warm-up is enabled on this device: true on every backend by default so
+ * cold shader builds (on Direct3D 12 every session, and on Vulkan/Metal on a first run, driver
+ * update or shader change) run up front instead of stalling gameplay frames, while cached Vulkan
+ * and Metal runs finish in tens of milliseconds (docs/base/render-device.md has the details).
+ * ZOHAR_GPU_WARM=0 in the environment disables warm-up, ZOHAR_GPU_WARM=1 forces it on. */
 bool zr_gpu_warm_up_pays(ZrGpuDevice *d);
 
 /* Adds vertices to the frame's stream and returns the index of the first one. The vertices
