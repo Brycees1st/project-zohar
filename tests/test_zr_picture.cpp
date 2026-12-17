@@ -659,6 +659,87 @@ void test_occlusion_translucent_frame() {
     }
 }
 
+/* A view whose clip volume reaches less far past the picture's sides than past its top and bottom, as a game's in
+ * widescreen: the occlusion covers the whole width. A step near the right edge darkens the floor beside it. */
+void test_occlusion_view_guard_x() {
+    ZrContextDesc cdesc = {};
+    ZrContext *ctx = zr_context_create(&cdesc);
+    ZTEST_CHECK(ctx != nullptr);
+    if (!ctx)
+        return;
+    ZrPictureOptions opt = {};
+    opt.occlusion = 1;
+    opt.occlusion_map = 1.0f;
+    opt.occlusion_object = 1.0f;
+    opt.occlusion_radius = 1.0f;
+    opt.picture_rate = 30;
+    zr_context_set_picture_options(ctx, &opt);
+
+    ZrViewParams view = {};
+    view.camera.flags = ZR_VIEW_CAMERA_VALID;
+    view.camera.guard = 1.5f;
+    view.camera.guard_x = 1.0f;
+    view.camera.tan_half_fov = 0.5f;
+    view.camera.aspect = 4.0f / 3.0f;
+    view.camera.view[0] = view.camera.view[5] = view.camera.view[10] = view.camera.view[15] = 1.0f;
+    view.clip_matrix[0] = view.clip_matrix[5] = 1.0f;
+    view.clip_matrix[10] = -1.0f;
+    view.clip_matrix[11] = -1.0f;
+    view.clip_matrix[14] = -2.0f;
+    view.screen_scale[0] = 256.0f;
+    view.screen_scale[1] = -224.0f * 1.5f;
+    view.screen_scale[2] = -8388608.0f;
+    view.screen_offset[0] = 256.0f;
+    view.screen_offset[1] = 224.0f;
+    view.screen_offset[2] = 8388608.0f;
+
+    ZrFrame *f = zr_frame_begin(ctx);
+    zr_clear(f, true, true, 0xff000000u);
+    zr_frame_note_view(f, &view);
+    zr_frame_scene_surface_outputs(f, true);
+    ZrState opaque = {};
+    zr_state_default(&opaque);
+    opaque.depth_test = ZR_DEPTH_GEQUAL;
+    opaque.depth_write = 1;
+    opaque.color_mask = ZR_WRITE_RGB | ZR_WRITE_A;
+    zr_frame_scene_state(f, &opaque);
+    const int edge = 480;
+    for (const bool step : {false, true}) {
+        const int x0 = step ? edge : 0, x1 = step ? ZR_GAME_WIDTH : edge;
+        const uint32_t z = static_cast<uint32_t>(std::lround(16777216.0 / (step ? 14.5 : 15.0)));
+        const uint32_t rgba = 0x80c8c8c8u;
+        Zr2dVertex v[4] = {{x0 * 16, 0, z, rgba, 0, 0, 1.0f, 255},
+                           {x1 * 16, 0, z, rgba, 1, 0, 1.0f, 255},
+                           {x0 * 16, ZR_GAME_HEIGHT * 16, z, rgba, 0, 1, 1.0f, 255},
+                           {x1 * 16, ZR_GAME_HEIGHT * 16, z, rgba, 1, 1, 1.0f, 255}};
+        ZrGpuSurface s[4] = {};
+        for (ZrGpuSurface &sv : s) {
+            sv.normal[2] = 32767;
+            sv.normal[3] = ZR_GPU_NORMAL_VERTEX;
+            sv.base_color[0] = sv.base_color[1] = sv.base_color[2] = 200;
+        }
+        const uint32_t idx[6] = {0, 1, 2, 2, 1, 3};
+        zr_frame_scene_indexed(f, v, 4, idx, 6, nullptr, s);
+    }
+    zr_frame_scene_surface_outputs(f, false);
+    zr_frame_submit(f);
+
+    std::vector<uint8_t> pixels(static_cast<size_t>(ZR_GAME_WIDTH) * ZR_GAME_HEIGHT * 4);
+    ZTEST_CHECK_EQ(zr_target_read(ctx, 0, 0, ZR_GAME_WIDTH, ZR_GAME_HEIGHT, pixels.data()), Z_OK);
+    auto mean = [&](int x0, int x1) {
+        double sum = 0.0;
+        for (int y = 200; y < 240; y++)
+            for (int x = x0; x < x1; x++)
+                sum += pixels[(static_cast<size_t>(y) * ZR_GAME_WIDTH + x) * 4];
+        return sum / (40.0 * (x1 - x0));
+    };
+    const double open_floor = mean(240, 256), beside = mean(edge - 12, edge - 4);
+    std::printf("occlusion near the side of a wide view: open %.1f, beside the step %.1f\n", open_floor, beside);
+    ZTEST_CHECK(open_floor > 196.0);
+    ZTEST_CHECK(beside < open_floor - 15.0);
+    zr_context_destroy(ctx);
+}
+
 uint16_t float_to_half_bits(float v) {
     uint32_t bits = 0;
     std::memcpy(&bits, &v, sizeof(bits));
@@ -1472,6 +1553,7 @@ int main() {
     test_pbr_materials_gpu();
     zr_gpu_destroy(dev);
     test_occlusion_translucent_frame();
+    test_occlusion_view_guard_x();
     test_tone_mapping_frame();
     test_pbr_materials_frame();
     ZTEST_END();

@@ -33,6 +33,7 @@ The clip matrix is the one the vertices go through, computed by the caller in it
 | `position` | The camera's position in the world |
 | `tan_half_fov`, `aspect` | The tangent of half the vertical field of view, and the width over the height with the pixels' aspect included |
 | `guard` | How many times wider and higher than the visible window the clip volume is. The games' clip test works on a volume larger than the visible window, the guard band, so that a triangle across the edge of the screen is still drawn |
+| `guard_x` | The same for the width alone, where it differs from the height's, as in Episode I's widescreen; 0 for `guard`. `zr_view_guard` gives the factor of an axis |
 | `near_z`, `far_z` | The distances of the near and the far planes |
 | `jump_distance` | A move of the camera this far or farther in one frame counts as a cut, 0 for no limit |
 

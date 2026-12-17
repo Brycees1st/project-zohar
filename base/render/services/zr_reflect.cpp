@@ -200,7 +200,7 @@ bool view_projection(const ZrViewParams &view, int width, int height, int space_
         return false;
     const float to_x = static_cast<float>(width) / static_cast<float>(space_width);
     const float to_y = static_cast<float>(height) / static_cast<float>(ZR_GAME_HEIGHT);
-    out->half[0] = std::fabs(view.screen_scale[0]) / camera.guard * to_x;
+    out->half[0] = std::fabs(view.screen_scale[0]) / zr_view_guard(&camera, 0) * to_x;
     out->half[1] = std::fabs(view.screen_scale[1]) / camera.guard * to_y;
     out->centre[0] = (view.screen_offset[0] - view.draw_origin[0]) * to_x;
     out->centre[1] = (view.screen_offset[1] - view.draw_origin[1]) * to_y;

@@ -283,7 +283,7 @@ bool run(ZrGpuDevice *gpu, State *s, const Inputs &in) {
      * each axis and the half sizes of its visible window, from that window in the drawing space. */
     const float to_x = static_cast<float>(in.width) / static_cast<float>(in.space_width);
     const float to_y = static_cast<float>(in.height) / static_cast<float>(ZR_GAME_HEIGHT);
-    const float half_x = std::fabs(view.screen_scale[0]) / camera.guard * to_x;
+    const float half_x = std::fabs(view.screen_scale[0]) / zr_view_guard(&camera, 0) * to_x;
     const float half_y = std::fabs(view.screen_scale[1]) / camera.guard * to_y;
     if (!(half_x > 0.0f && half_y > 0.0f))
         return false;

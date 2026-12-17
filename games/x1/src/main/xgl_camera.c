@@ -683,6 +683,9 @@ void x1_xglCameraViewRecord(const StudioCamera *studio, ZrViewCamera *out) {
     out->aspect = screen->projection.y != 0.0f ? zgs_console_div(screen->projection.x, screen->projection.y) : 0.0f;
     guard = screen->projection.y != 0.0f ? zgs_console_div(screen->clipRange.w, screen->projection.y) : 0.0f;
     out->guard = guard;
+    /* PORT: in widescreen the clip volume reaches less far past the picture's sides than past its top and
+     * bottom (xglCameraViewScreen). */
+    out->guard_x = screen->projection.x != 0.0f ? zgs_console_div(screen->clipRange.z, screen->projection.x) : 0.0f;
     out->near_z = screen->clipRange.x;
     out->far_z = screen->clipRange.y;
     out->flags = 0;
