@@ -505,6 +505,7 @@ struct ZrGpuDevice {
     /* Draws with a second layer: whether the device draws them as two draws give them (0 not tried,
      * 1 yes, -1 no), and the rule of whole levels of its card (LEVEL_RULE of draw.wgsl). */
     int second_support = 0;
+    bool second_exact = false; /* the rule gave the two draws' picture byte for byte */
     int level_rule = 0;
     std::map<uint64_t, ZrGpuPipeline *> pipelines;
     /* The library's pipelines by the key of their mask class: states that differ only in the
@@ -4821,8 +4822,11 @@ bool zr_gpu_second_layers_supported(ZrGpuDevice *d) {
     if (d->second_support != 0)
         return d->second_support > 0;
     d->second_support = -1;
-    if (const char *env = std::getenv("ZOHAR_GPU_SECOND_LAYERS"); env && env[0] == '0')
+    if (const char *env = std::getenv("ZOHAR_GPU_SECOND_LAYERS"); env && env[0] == '0') {
+        zlog_write(log_channel(), ZLOG_INFO,
+                   "second strips are drawn as draws of their own: ZOHAR_GPU_SECOND_LAYERS=0");
         return false;
+    }
     /* Bands of opaque quads with a color per corner, each with an additive second strip at another
      * factor, drawn as two draws and as one draw with a second layer under each rule. */
     const int width = 64, height = 32;
@@ -4924,7 +4928,7 @@ bool zr_gpu_second_layers_supported(ZrGpuDevice *d) {
         }
     }
     const bool exact = rule >= 0;
-    if (!exact)
+    if (!exact && read)
         rule = nearest;
     bool normal_ok = false;
     if (rule >= 0) {
@@ -4970,12 +4974,20 @@ bool zr_gpu_second_layers_supported(ZrGpuDevice *d) {
     zr_gpu_texture_destroy(d, depth);
     d->level_rule = passed ? rule : 0;
     d->second_support = passed ? 1 : -1;
-    zlog_write(log_channel(), passed ? ZLOG_INFO : ZLOG_WARN,
-               passed
-                   ? "second strips are drawn in the draw of their first strip (whole levels by rule %d%s)"
-                   : "second strips are drawn as draws of their own: no rule of whole levels gives the card's (%d%s)",
-               rule, passed && !exact ? ", at most one level off in a few pixels" : "");
+    d->second_exact = passed && exact;
+    if (passed)
+        zlog_write(log_channel(), ZLOG_INFO,
+                   "second strips are drawn in the draw of their first strip (whole levels by rule %d%s)", rule,
+                   exact ? "" : ", at most one level off in a few pixels");
+    else
+        zlog_write(log_channel(), ZLOG_WARN,
+                   "second strips are drawn as draws of their own: no rule of whole levels gives the card's (%d)",
+                   rule);
     return passed;
+}
+
+bool zr_gpu_second_layers_exact(ZrGpuDevice *d) {
+    return zr_gpu_second_layers_supported(d) && d->second_exact;
 }
 
 int zr_gpu_pipeline_count(ZrGpuDevice *d) {

@@ -6,6 +6,7 @@
 #include "zohar/zr_scene.h"
 #include "ztest.h"
 
+#include <algorithm>
 #include <cfenv>
 #include <cmath>
 #include <cstdlib>
@@ -1437,7 +1438,8 @@ int main(int argc, char **argv) {
         };
         ZrGpuTexture *first_texture = make_texture(7), *second_texture = make_texture(99);
         const bool layers = zr_gpu_second_layers_supported(dev);
-        std::printf("second layers: %s\n", layers ? "yes" : "no");
+        const bool exact = zr_gpu_second_layers_exact(dev);
+        std::printf("second layers: %s\n", !layers ? "no" : exact ? "yes, exact" : "yes, by the nearest rule");
         /* A quad across the target with a color per corner, so that the pixels take many values. */
         auto corners = [](std::vector<ZrGpuVertex> &out, float x0, float y0, float x1, float y1, uint32_t z,
                           const uint8_t c[4][4]) {
@@ -1562,10 +1564,11 @@ int main(int argc, char **argv) {
                 if (d > max_diff)
                     max_diff = d;
             }
-            /* One level at most; an additive second layer in at most one byte of fifty (a card whose blend
-             * unit follows no rule of whole levels exactly, zr_gpu_second_layers_supported). */
+            /* An additive second layer gives every byte where the card's rule is exact, else it is one
+             * level off in at most one byte of fifty. */
             const bool mixed = k.blend == kNormal || k.blend == kFixed;
-            const bool wrong = max_diff > 1 || (!mixed && case_differing > static_cast<int>(pixels.size() / 50));
+            const int most = mixed || !exact ? 1 : 0;
+            const bool wrong = max_diff > most || (!mixed && case_differing > static_cast<int>(pixels.size() / 50));
             if (wrong)
                 std::fprintf(stderr, "  second layer: %d of %zu bytes differ (max_diff %d, blend %d, FIX %d, whole %d, "
                              "texture %d, alpha test %d)\n",
@@ -1618,11 +1621,17 @@ int main(int argc, char **argv) {
                         static_cast<uint32_t>(first.size()), &layered);
             zr_gpu_pass_end(dev);
             read();
-            /* Two blends over the target against one: a level for each where the card is not exact. */
-            int add_diff = 0;
-            for (size_t i = 0; i < pixels.size(); i++)
-                add_diff += std::abs(static_cast<int>(pixels[i]) - static_cast<int>(two[i])) > 2;
-            ZTEST_CHECK_EQ(add_diff, 0);
+            /* Two blends over the target against one: every byte where the rule is exact, else two levels at
+             * most, in at most one byte of fifty. */
+            int add_diff = 0, add_most = 0;
+            for (size_t i = 0; i < pixels.size(); i++) {
+                const int by = std::abs(static_cast<int>(pixels[i]) - static_cast<int>(two[i]));
+                add_diff += by != 0;
+                add_most = std::max(add_most, by);
+            }
+            if (add_diff)
+                std::printf("  additive over additive: %d/%zu bytes differ by max %d\n", add_diff, pixels.size(), add_most);
+            ZTEST_CHECK(exact ? add_diff == 0 : add_most <= 2 && add_diff <= static_cast<int>(pixels.size() / 50));
 
             /* Alpha-tested first strip (cutout): discarded pixels must keep clear color, surviving
              * pixels must receive the second layer. */

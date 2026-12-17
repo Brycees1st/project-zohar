@@ -840,6 +840,9 @@ bool zr_gpu_lighting_supported(ZrGpuDevice *d);
  * says no. ZOHAR_GPU_SECOND_LAYERS=0 in the environment says no. For the thread that uses the device,
  * outside a pass. */
 bool zr_gpu_second_layers_supported(ZrGpuDevice *d);
+/* Whether the rule those draws follow gave the two draws' picture byte for byte; false where the
+ * nearest rule was taken, and where there are no second layers. Finds out as the call above does. */
+bool zr_gpu_second_layers_exact(ZrGpuDevice *d);
 /* Adds lighting records for the draws recorded until the next flush or present, copied, and
  * returns the number of records given before them: a draw names record i of these with
  * ZrGpuDrawParams.lighting = returned + i + 1. */
