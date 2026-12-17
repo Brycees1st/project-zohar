@@ -5234,6 +5234,7 @@ void x3_reticlesClearActors(void) {
     for (reticleIndex = 0; reticleIndex < 8; reticleIndex++) {
         x3_gEffectPool[reticleIndex].actor = 0;
         x3_gEffectPool[reticleIndex].prevActor = 0;
+        sReticleStep[reticleIndex].valid = 0;
     }
 }
 
@@ -5420,6 +5421,7 @@ void x3_reticleUpdate(ReticleRecord *effect) {
     f32 screenY;
     s32 poolIndex;
 
+    poolIndex = (s32)(effect - x3_gEffectPool);
     prevFadeLevel = effect->counter * 8 - 0x78;
     if (prevFadeLevel < 0) {
         prevFadeLevel = 0;
@@ -5428,7 +5430,13 @@ void x3_reticleUpdate(ReticleRecord *effect) {
         prevFadeLevel = 0x80;
     }
     prevViewVector = effect->viewVector;
-    sameActor = effect->actor != 0 && effect->actor == effect->prevActor && effect->projected != 0;
+    /* Only interpolate from the previous logic frame's viewVector when that frame actually populated
+     * it (changed != 0 -> sReticleStep[poolIndex].valid != 0). On a target switch, reticleSetActor
+     * zeroes viewVector to world origin (0,0,0) and the first update leaves changed == 0 while
+     * advancing prevActor, so the next update must snap to the new target instead of lerping from
+     * world origin. */
+    sameActor = effect->actor != 0 && effect->actor == effect->prevActor && effect->projected != 0 &&
+                poolIndex >= 0 && poolIndex < 8 && sReticleStep[poolIndex].valid != 0;
 
     effect->counter = effect->counter + 1;
     if (effect->counter >= 0x1F) {
@@ -5455,13 +5463,16 @@ void x3_reticleUpdate(ReticleRecord *effect) {
             effect->changed = 1;
         }
     }
-    poolIndex = (s32)(effect - x3_gEffectPool);
     if (poolIndex >= 0 && poolIndex < 8) {
-        sReticleStep[poolIndex].prevViewVector = sameActor ? prevViewVector : effect->viewVector;
-        sReticleStep[poolIndex].prevFadeLevel = sameActor ? prevFadeLevel : fadeLevel;
-        sReticleStep[poolIndex].curFadeLevel = fadeLevel;
-        sReticleStep[poolIndex].valid = 1;
-        sReticleStep[poolIndex].logic = x3_xglStepLogicFrame();
+        if (effect->changed != 0) {
+            sReticleStep[poolIndex].prevViewVector = sameActor ? prevViewVector : effect->viewVector;
+            sReticleStep[poolIndex].prevFadeLevel = sameActor ? prevFadeLevel : fadeLevel;
+            sReticleStep[poolIndex].curFadeLevel = fadeLevel;
+            sReticleStep[poolIndex].valid = 1;
+            sReticleStep[poolIndex].logic = x3_xglStepLogicFrame();
+        } else {
+            sReticleStep[poolIndex].valid = 0;
+        }
     }
     camera = x3_xglStudioGetActiveCamera();
     x3__CurMatrixSet(&camera->volume[0].viewMatrix);
