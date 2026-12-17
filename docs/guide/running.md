@@ -259,7 +259,7 @@ The input settings are described in [Input and remapping](#input-and-remapping).
 | `audio.latency` | `normal` | The output buffer: `normal`, `low` (512 frames) or `high` (4096 frames) |
 | `audio.mute_unfocused` | `false` | Silence the sound while the window does not have the focus and the game keeps running. It acts only while `video.pause_unfocused` is off |
 | `ui.language` | `auto` | The interface language by the code of its file, `en` for English, `auto` for the system's language |
-| `launcher.check_updates` | `false` | Whether the launcher asks GitHub for the newest release at its start ([Updates](updates.md)). Off, the program contacts nothing unless Check for updates now is pressed. `launcher.update_skipped`, not listed on the screen, holds the version the user chose to skip |
+| `launcher.check_updates` | `true` | Whether the launcher asks GitHub for the newest release at its start ([Updates](updates.md)). When off, the program contacts nothing unless Check for updates now is pressed. `launcher.update_skipped`, not listed on the screen, holds the version the user chose to skip |
 | `ui.launcher_window` | `windowed` | The launcher's own window: `windowed` or `fullscreen` (the whole display, no mode change). The game's window has `video.window_mode` |
 | `ui.font` | empty | A TrueType or OpenType font file for the debug tools and the messages over a game. Empty for the built-in font |
 | `ui.font_size` | 0 | Pixels added to the size of those letters, 0 to 12. 0 for the built-in size of 13 |

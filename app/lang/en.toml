@@ -343,7 +343,7 @@
 "settings.section.storage" = "Storage"
 "settings.section.updates" = "Updates"
 "settings.launcher.check_updates.label" = "Check for updates at start"
-"settings.launcher.check_updates" = "When the launcher opens, it asks GitHub whether a newer release of Project Zohar is out and, if so, offers to open its page. Off by default: without it the program contacts nothing until you press Check for updates now. Nothing is downloaded or installed."
+"settings.launcher.check_updates" = "When the launcher opens, it asks GitHub whether a newer release of Project Zohar is out and, if so, offers to open its page. When off, the program contacts nothing until you press Check for updates now. Nothing is downloaded or installed."
 "settings.note.restart" = "Takes effect after restarting the game."
 "settings.note.next_scene" = "Takes effect in the next scene."
 "settings.note.vertex_stage_replaced" = "Not supported by this graphics card. A slower option is used instead."

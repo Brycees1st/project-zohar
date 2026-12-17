@@ -342,7 +342,7 @@
 "settings.section.storage" = "Almacenamiento"
 "settings.section.updates" = "Actualizaciones"
 "settings.launcher.check_updates.label" = "Buscar actualizaciones al iniciar"
-"settings.launcher.check_updates" = "Al abrirse, el lanzador pregunta a GitHub si hay una versión más reciente de Project Zohar y, si la hay, ofrece abrir su página. Desactivado por defecto: sin esto el programa no contacta con nada hasta que pulses Buscar actualizaciones ahora. No se descarga ni se instala nada."
+"settings.launcher.check_updates" = "Al abrirse, el lanzador pregunta a GitHub si hay una versión más reciente de Project Zohar y, si la hay, ofrece abrir su página. Si lo desactivas, el programa no contacta con nada hasta que pulses Buscar actualizaciones ahora. No se descarga ni se instala nada."
 "settings.note.restart" = "Se aplica al reiniciar el juego."
 "settings.note.next_scene" = "Se aplica en la próxima escena."
 "settings.note.vertex_stage_replaced" = "Esta tarjeta gráfica no lo admite. Se usa una opción más lenta en su lugar."

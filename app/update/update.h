@@ -2,8 +2,8 @@
  * user when it is newer than this one, with a button that opens its page. It downloads and installs
  * nothing, on every system the same.
  *
- * It is opt-in: the launcher looks at its start only when the setting launcher.check_updates is on (off by
- * default), and otherwise only when the user presses Check for updates on the Settings screen. The one
+ * The launcher looks at its start when the setting launcher.check_updates is on (on by default), and
+ * otherwise only when the user presses Check for updates on the Settings screen. The one
  * request is a HEAD of GitHub's address of the latest release (update_core.h), through update_http.h.
  * Without a network, or without libcurl on Linux and macOS, the check says so when asked by hand and
  * nothing otherwise. It runs on a thread of its own; the launcher reads its state each frame. */

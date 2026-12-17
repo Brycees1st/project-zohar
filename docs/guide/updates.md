@@ -2,7 +2,7 @@
 
 The launcher can ask GitHub whether a newer release of Project Zohar is out. When one is, it names the version and offers to open the release's page, where the archive is downloaded by hand. The launcher downloads and installs nothing, and it works the same on Windows, Linux, the Steam Deck and macOS.
 
-The check is opt-in. Unless the user turns it on or presses Check for updates now, the program contacts nothing.
+The check is on by default and can be turned off in Settings. When it is off, the program contacts nothing unless the user presses Check for updates now.
 
 [Running the program](running.md) covers the launcher as a whole.
 
@@ -14,7 +14,7 @@ Two rows in the section Updates of the Advanced tab of the Settings screen contr
 
 | Row | What it does |
 | --- | --- |
-| Check for updates at start | When on, the launcher asks at each start, in the background (`launcher.check_updates`, off by default) |
+| Check for updates at start | When on, the launcher asks at each start, in the background (`launcher.check_updates`, on by default) |
 | Check for updates now | Asks at once and shows the answer: a newer release, "You have the newest version", or why GitHub could not be asked |
 
 `--no-update-check` stops the check at a start even when the setting is on. The launcher does not check either when it is started for a test or a picture (`--launcher-open`, `--launcher-frames`, `--hidden`), or for an automatic conversion.
