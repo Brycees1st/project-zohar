@@ -191,6 +191,7 @@ struct ZrImage {
      * replaced_complete stays true so zr_image_replaced_levels returns true without holding CPU RAM. */
     std::shared_ptr<const zr_replace::Picture> replacement;
     bool replaced_complete = false;
+    bool movie = false; /* carries decoded movie frames (zr_image_set_movie) */
     /* The lowest alpha byte in the low byte and the highest in the next, over every update so
      * far (0x00FF before the first), so that it holds whichever update a draw sees. */
     std::atomic<uint32_t> alpha_range{0x00FFu};
@@ -286,6 +287,8 @@ struct ZrFrame {
     std::vector<ZrViewParams> views;
     /* A scene draw went into the game target: later 2D draws that write depth are counted. */
     bool scene_on_target = false;
+    /* A movie image draw went into the game target (for video.fmv_filter at 1x resolution). */
+    bool has_movie_draw = false;
     /* The number of commands after the last draw of the card's output whose state reached pixels in
      * one draw, that draw being the last command then (zr_frame_card_continue); 0 after any other. */
     size_t card_tail = 0;
@@ -375,8 +378,9 @@ struct ZrContext {
     zr_bounce::State *bounce_state = nullptr;
     /* The state of optional cinematic HDR post-processing (zr_cinema.h), render side. */
     zr_cinema::State *cinema_state = nullptr;
-    /* The dither of presentation (video.dither), for the render side. */
+    /* The dither of presentation (video.dither) and FMV filter (video.fmv_filter), for the render side. */
     std::atomic<bool> present_dither{false};
+    std::atomic<int> present_fmv_filter{ZR_FMV_FILTER_ORIGINAL};
     /* The offset of the scene's vertices of the frames begun from now on (zr_context_set_jitter). */
     float jitter[2] = {0.0f, 0.0f};
     /* The pictures begun with TAA on, for the position of the next one's offset (game side). */
@@ -416,6 +420,7 @@ struct ZrContext {
     uint32_t unfocused_fast_presents = 0;                /* render side: consecutive fast presents while unfocused */
     std::atomic<int> line_blend{255};                    /* zr_frame_line_blend: lines << 8 | weight */
     int shown_blend_lines = 0, shown_blend_weight = 255; /* of the frame on screen */
+    bool shown_has_movie = false;                        /* the frame on screen drew a movie image */
     ZpPacer limiter = {};                                /* render side: the frame limiter */
     uint64_t limiter_num = 0, limiter_den = 0;           /* its period as last set */
     std::atomic<uint64_t> frames{0};
@@ -555,9 +560,27 @@ void picture_rect(const ZrContext *c, const ZrPresentOptions &options, int *x, i
 /* The present description for the options and the line blend of the frame on screen. */
 void present_desc(const ZrContext *c, const ZrPresentOptions &options, ZrGpuPresentDesc *desc) {
     *desc = {};
-    desc->filter = options.filter;
-    desc->dither = c->present_dither.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
     picture_rect(c, options, &desc->dest_x, &desc->dest_y, &desc->dest_w, &desc->dest_h);
+    desc->filter = options.filter;
+    if (c->shown_has_movie) {
+        const int fmv_filter = c->present_fmv_filter.load(std::memory_order_relaxed);
+        if (fmv_filter != ZR_FMV_FILTER_ORIGINAL) {
+            int tw = ZR_GAME_WIDTH, th = ZR_GAME_HEIGHT;
+            if (c->targets[c->shown_target])
+                zr_gpu_texture_size(c->targets[c->shown_target], &tw, &th);
+            const int pw = options.picture_width > 0 ? options.picture_width : ZR_GAME_WIDTH;
+            if (tw <= pw && th <= ZR_GAME_HEIGHT) {
+                desc->filter = fmv_filter == ZR_FMV_FILTER_BILINEAR  ? ZR_PRESENT_LINEAR
+                               : fmv_filter == ZR_FMV_FILTER_BICUBIC ? ZR_PRESENT_BICUBIC
+                                                                     : ZR_PRESENT_LANCZOS;
+            } else if ((desc->dest_w > tw || desc->dest_h > th) &&
+                       (desc->filter == ZR_PRESENT_NEAREST || desc->filter == ZR_PRESENT_SHARP)) {
+                /* Avoid re-pixelating an internally upscaled FMV when presenting to an even larger window. */
+                desc->filter = ZR_PRESENT_LINEAR;
+            }
+        }
+    }
+    desc->dither = c->present_dither.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
     int lines = c->shown_blend_lines, weight = c->shown_blend_weight;
     if (options.line_blend == ZR_LINE_BLEND_OFF) {
         lines = 0;
@@ -1005,6 +1028,22 @@ int emit(ZrFrame *f, int topology, uint32_t first, uint32_t count, bool indexed,
     }
     int sampler = (f->state.filter_linear ? ZR_SAMPLER_LINEAR : 0) | (f->state.clamp_u ? ZR_SAMPLER_CLAMP_U : 0) |
                   (f->state.clamp_v ? ZR_SAMPLER_CLAMP_V : 0);
+    uint8_t movie_sample_filter = 0;
+    if (!f->emit_scene && !f->aux_open && !f->page_open && f->state.texture.kind == ZR_TEXTURE_IMAGE &&
+        f->state.texture.image && f->state.texture.image->movie) {
+        f->has_movie_draw = true;
+        const int fmv_filter = f->picture.fmv_filter;
+        if (fmv_filter != ZR_FMV_FILTER_ORIGINAL) {
+            sampler |= ZR_SAMPLER_LINEAR;
+            const bool upscaled =
+                (f->width > f->space_width || f->height > ZR_GAME_HEIGHT) &&
+                (f->width > f->state.texture.image->width || f->height > f->state.texture.image->height);
+            if (upscaled && fmv_filter == ZR_FMV_FILTER_BICUBIC)
+                movie_sample_filter = 1;
+            else if (upscaled && fmv_filter == ZR_FMV_FILTER_LANCZOS)
+                movie_sample_filter = 2;
+        }
+    }
     /* The variants that can draw something. */
     const Variant *drawn[4];
     bool drawn_all_pass[4] = {};
@@ -1055,6 +1094,8 @@ int emit(ZrFrame *f, int topology, uint32_t first, uint32_t count, bool indexed,
     const bool second = f->second_on && f->emit_scene && drawn_count == 1;
     for (size_t k = 0; k < drawn_count; k++) {
         Variant variant = *drawn[k];
+        if (movie_sample_filter != 0)
+            variant.params.sample_filter = movie_sample_filter;
         if (drawn_all_pass[k]) {
             variant.params.alpha_test = ZR_ATEST_ALWAYS;
             variant.params.alpha_test_invert = 0;
@@ -3428,6 +3469,7 @@ void ZrContext::execute(ZrFrame *frame) {
         shown_target = target_index;
         shown_blend_lines = frame->blend_lines;
         shown_blend_weight = frame->blend_weight;
+        shown_has_movie = frame->has_movie_draw;
     }
     if (kept)
         zr_views::end_keep(views, frames.load() + 1);
@@ -5771,6 +5813,10 @@ void zr_context_set_picture_options(ZrContext *c, const ZrPictureOptions *option
     }
     c->pbr_lighting.store(pbr_lit, std::memory_order_relaxed);
     c->present_dither.store(options->dither != 0, std::memory_order_relaxed);
+    c->present_fmv_filter.store(
+        std::clamp(options->fmv_filter, static_cast<int>(ZR_FMV_FILTER_ORIGINAL),
+                   static_cast<int>(ZR_FMV_FILTER_COUNT - 1)),
+        std::memory_order_relaxed);
     if (wanted != before) {
         zr_context_outputs_ask_internal(c, wanted);
         zr_context_outputs_release_internal(c, before);
@@ -6093,6 +6139,11 @@ ZrImage *zr_image_create(ZrContext *c, int width, int height) {
     image->width = width;
     image->height = height;
     return image;
+}
+
+void zr_image_set_movie(ZrImage *image, bool movie) {
+    if (image)
+        image->movie = movie;
 }
 
 ZrImage *zr_image_create_levels(ZrContext *c, int width, int height, int levels) {

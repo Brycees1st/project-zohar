@@ -353,6 +353,10 @@ typedef struct ZrGpuDrawParams {
     /* 1: enable physically-based material shading (GGX specular, roughness/metallic derivation,
      * character skin subsurface scattering, close-up micro-detail, and roughness-aware SSR). */
     uint8_t pbr;
+    /* Optional high-quality resampling filter in draw.wgsl for movie draws:
+     * 0: standard hardware sampler, 1: Mitchell-Netravali bicubic (4x4),
+     * 2: Lanczos-3 with anti-ringing clamp (6x6). */
+    uint8_t sample_filter;
 } ZrGpuDrawParams;
 
 /* Per-pixel lighting: the color programs of the scene's vertex stage (the lit variants of
@@ -446,7 +450,13 @@ typedef struct ZrGpuClear {
 /* How the game target is resampled to the window. The sharp filter scales each direction by
  * the largest whole factor that fits as nearest sampling would, then the rest linearly: pixel
  * edges stay crisp without the uneven pixel widths of nearest sampling at other factors. */
-enum { ZR_PRESENT_NEAREST = 0, ZR_PRESENT_LINEAR = 1, ZR_PRESENT_SHARP = 2 };
+enum {
+    ZR_PRESENT_NEAREST = 0,
+    ZR_PRESENT_LINEAR = 1,
+    ZR_PRESENT_SHARP = 2,
+    ZR_PRESENT_BICUBIC = 3,
+    ZR_PRESENT_LANCZOS = 4
+};
 
 /* Waiting for the display. */
 enum {

@@ -301,6 +301,8 @@ static int fit_image(Movie *movie, int width, int height) {
     if (width <= 0 || height <= 0 || session == 0 || session->render == 0)
         return -1;
     movie->image = zr_image_create(session->render, width, height);
+    if (movie->image != 0)
+        zr_image_set_movie(movie->image, true);
     return movie->image != 0 ? 0 : -1;
 }
 

@@ -5,7 +5,7 @@ struct Draw {
     target_size: vec4f,   // width, height, pixel centre offset, point sampling bias in texels
     fog_color: vec4f,     // rgb, and FIX / 128 in a
     modes: vec4u,         // texture function, texture alpha flag, alpha test, alpha reference
-    flags: vec4u,         // textured (2: a target, alpha 1.0 is 128), fog, z: bit 0 invert alpha test, bits 1..2 cutout alpha AA, bits 3..5 PBR RMH channel mask (0 = read rmh.a), w: premultiply (bits 0..1), bit 2 whole levels, bit 3 HDR unclamped, bit 4 PBR, bit 5 normal map, bit 6 pbr_rmh map, bit 7 RG normal map, bits 8..31 RGB luminance weights
+    flags: vec4u,         // textured (2: a target, alpha 1.0 is 128), fog, z: bit 0 invert alpha test, bits 1..2 cutout alpha AA, bits 3..5 PBR RMH channel mask (0 = read rmh.a), bits 6..7 sample filter (1 = bicubic, 2 = lanczos3 AR), w: premultiply (bits 0..1), bit 2 whole levels, bit 3 HDR unclamped, bit 4 PBR, bit 5 normal map, bit 6 pbr_rmh map, bit 7 RG normal map, bits 8..31 RGB luminance weights
     space: vec4f,         // target pixels per unit of the drawing space in x and y (1 when they are the same), point sampling bias in texels in x and y for such a target
     light: vec4u,         // the draw's lighting record in x (lighting.wgsl), read only by the programs that light each pixel; the blend's part in y (blend_part); the second layer's lighting record + 1 in z (0 for none); the share of the surface's reflection strip in w (reflect_of)
     second_modes: vec4u,  // the second layer's texture function, texture alpha flag, alpha test and alpha reference
@@ -463,6 +463,139 @@ fn sample_texel_grad(uv: vec2f, q: f32, dx: vec2f, dy: vec2f) -> vec4f {
     return textureSampleGrad(tex, samp, uv, dx, dy);
 }
 
+// Mitchell-Netravali cubic weight (B = 1/3, C = 1/3): balanced sharpness without ringing.
+fn mitchell_weight(x_in: f32) -> f32 {
+    let x = abs(x_in);
+    let x2 = x * x;
+    let x3 = x2 * x;
+    if (x < 1.0) {
+        return (7.0 * x3 - 12.0 * x2 + 16.0 / 3.0) / 6.0;
+    }
+    if (x < 2.0) {
+        return ((-7.0 / 3.0) * x3 + 12.0 * x2 - 20.0 * x + 32.0 / 3.0) / 6.0;
+    }
+    return 0.0;
+}
+
+// Lanczos-3 sinc weight.
+fn lanczos3_weight(x_in: f32) -> f32 {
+    let x = abs(x_in);
+    if (x < 1e-4) {
+        return 1.0;
+    }
+    if (x >= 3.0) {
+        return 0.0;
+    }
+    let px = 3.14159265 * x;
+    return (sin(px) * sin(px / 3.0)) / (px * px / 3.0);
+}
+
+// 4x4 Mitchell-Netravali bicubic filter on level 0 of tex (RGB clamped to [0, 1], bilinear alpha).
+fn sample_bicubic_texel(uv: vec2f) -> vec4f {
+    let dims = vec2f(textureDimensions(tex, 0));
+    let last = vec2i(dims) - vec2i(1);
+    let p = uv * dims - vec2f(0.5);
+    let base = vec2i(floor(p));
+    let f = p - vec2f(base);
+    let wx = array<f32, 4>(
+        mitchell_weight(f.x + 1.0),
+        mitchell_weight(f.x),
+        mitchell_weight(f.x - 1.0),
+        mitchell_weight(f.x - 2.0),
+    );
+    let wy = array<f32, 4>(
+        mitchell_weight(f.y + 1.0),
+        mitchell_weight(f.y),
+        mitchell_weight(f.y - 1.0),
+        mitchell_weight(f.y - 2.0),
+    );
+    var rgb_sum = vec3f(0.0);
+    var w_sum = 0.0;
+    var a00 = 0.0;
+    var a10 = 0.0;
+    var a01 = 0.0;
+    var a11 = 0.0;
+    for (var j = 0; j < 4; j = j + 1) {
+        let py = clamp(base.y + j - 1, 0, last.y);
+        let wyj = wy[j];
+        var row_rgb = vec3f(0.0);
+        var row_w = 0.0;
+        for (var i = 0; i < 4; i = i + 1) {
+            let px = clamp(base.x + i - 1, 0, last.x);
+            let t = textureLoad(tex, vec2i(px, py), 0);
+            let wxi = wx[i];
+            row_rgb = row_rgb + t.rgb * wxi;
+            row_w = row_w + wxi;
+            if (j == 1 && i == 1) { a00 = t.a; }
+            if (j == 1 && i == 2) { a10 = t.a; }
+            if (j == 2 && i == 1) { a01 = t.a; }
+            if (j == 2 && i == 2) { a11 = t.a; }
+        }
+        rgb_sum = rgb_sum + row_rgb * wyj;
+        w_sum = w_sum + row_w * wyj;
+    }
+    let alpha = mix(mix(a00, a10, f.x), mix(a01, a11, f.x), f.y);
+    return vec4f(clamp(rgb_sum / max(w_sum, 1e-6), vec3f(0.0), vec3f(1.0)), alpha);
+}
+
+// 6x6 Lanczos-3 filter on level 0 of tex with anti-ringing clamp to the central 2x2 neighbourhood.
+fn sample_lanczos3_texel(uv: vec2f) -> vec4f {
+    let dims = vec2f(textureDimensions(tex, 0));
+    let last = vec2i(dims) - vec2i(1);
+    let p = uv * dims - vec2f(0.5);
+    let base = vec2i(floor(p));
+    let f = p - vec2f(base);
+    let wx = array<f32, 6>(
+        lanczos3_weight(f.x + 2.0),
+        lanczos3_weight(f.x + 1.0),
+        lanczos3_weight(f.x),
+        lanczos3_weight(f.x - 1.0),
+        lanczos3_weight(f.x - 2.0),
+        lanczos3_weight(f.x - 3.0),
+    );
+    let wy = array<f32, 6>(
+        lanczos3_weight(f.y + 2.0),
+        lanczos3_weight(f.y + 1.0),
+        lanczos3_weight(f.y),
+        lanczos3_weight(f.y - 1.0),
+        lanczos3_weight(f.y - 2.0),
+        lanczos3_weight(f.y - 3.0),
+    );
+    var rgb_sum = vec3f(0.0);
+    var w_sum = 0.0;
+    var lo = vec3f(1e9);
+    var hi = vec3f(-1e9);
+    var a00 = 0.0;
+    var a10 = 0.0;
+    var a01 = 0.0;
+    var a11 = 0.0;
+    for (var j = 0; j < 6; j = j + 1) {
+        let py = clamp(base.y + j - 2, 0, last.y);
+        let wyj = wy[j];
+        var row_rgb = vec3f(0.0);
+        var row_w = 0.0;
+        for (var i = 0; i < 6; i = i + 1) {
+            let px = clamp(base.x + i - 2, 0, last.x);
+            let t = textureLoad(tex, vec2i(px, py), 0);
+            let wxi = wx[i];
+            row_rgb = row_rgb + t.rgb * wxi;
+            row_w = row_w + wxi;
+            if ((j == 2 || j == 3) && (i == 2 || i == 3)) {
+                lo = min(lo, t.rgb);
+                hi = max(hi, t.rgb);
+                if (j == 2 && i == 2) { a00 = t.a; }
+                if (j == 2 && i == 3) { a10 = t.a; }
+                if (j == 3 && i == 2) { a01 = t.a; }
+                if (j == 3 && i == 3) { a11 = t.a; }
+            }
+        }
+        rgb_sum = rgb_sum + row_rgb * wyj;
+        w_sum = w_sum + row_w * wyj;
+    }
+    let alpha = mix(mix(a00, a10, f.x), mix(a01, a11, f.x), f.y);
+    return vec4f(clamp(rgb_sum / max(w_sum, 1e-6), lo, hi), alpha);
+}
+
 // The texel draw_color samples (skipped when the draw is untextured).
 fn texel_of(uv: vec2f, q: f32) -> vec4f {
     if (draw.flags.x == 0u) {
@@ -471,6 +604,13 @@ fn texel_of(uv: vec2f, q: f32) -> vec4f {
     var uvc = uv;
     if (draw.target_size.w != 0.0 || draw.space.z != 0.0 || draw.space.w != 0.0) {
         uvc = uv + (vec2f(draw.target_size.w) + draw.space.zw) / vec2f(textureDimensions(tex));
+    }
+    let sf = (draw.flags.z >> 6u) & 3u;
+    if (sf == 1u) {
+        return sample_bicubic_texel(uvc);
+    }
+    if (sf == 2u) {
+        return sample_lanczos3_texel(uvc);
     }
     return sample_texel(uvc, q);
 }
@@ -482,6 +622,13 @@ fn texel_of_grad(uv: vec2f, q: f32, dx: vec2f, dy: vec2f) -> vec4f {
     var uvc = uv;
     if (draw.target_size.w != 0.0 || draw.space.z != 0.0 || draw.space.w != 0.0) {
         uvc = uv + (vec2f(draw.target_size.w) + draw.space.zw) / vec2f(textureDimensions(tex));
+    }
+    let sf = (draw.flags.z >> 6u) & 3u;
+    if (sf == 1u) {
+        return sample_bicubic_texel(uvc);
+    }
+    if (sf == 2u) {
+        return sample_lanczos3_texel(uvc);
     }
     return sample_texel_grad(uvc, q, dx, dy);
 }

@@ -1341,6 +1341,105 @@ void test_pbr_materials_frame() {
     zr_context_destroy(ctx);
 }
 
+/* End-to-end GPU check for video.fmv_filter (ZR_FMV_FILTER_ORIGINAL / BILINEAR / BICUBIC / LANCZOS):
+ * draws a high-contrast movie image onto an upscaled 2x game target and verifies that each mode
+ * produces the expected distinct resampling output and zero GPU validation errors. */
+void test_fmv_filter_frame() {
+    ZrContextDesc cdesc = {};
+    ZrContext *ctx = zr_context_create(&cdesc);
+    ZTEST_CHECK(ctx != nullptr);
+    if (!ctx)
+        return;
+
+    /* 2x internal resolution (1024 x 896) so draw.wgsl executes the movie resampling path. */
+    zr_context_set_resolution(ctx, ZR_GAME_WIDTH * 2, ZR_GAME_HEIGHT * 2);
+
+    const int img_w = 512, img_h = 448;
+    ZrImage *img = zr_image_create(ctx, img_w, img_h);
+    ZTEST_CHECK(img != nullptr);
+    zr_image_set_movie(img, true);
+
+    /* Sharp step + 1-pixel impulse pattern so nearest, bilinear, bicubic, and lanczos all differ. */
+    std::vector<uint8_t> src(static_cast<size_t>(img_w) * img_h * 4, 0);
+    for (int y = 0; y < img_h; y++) {
+        for (int x = 0; x < img_w; x++) {
+            uint8_t v = 20;
+            if ((x >= 100 && x < 140) && (y >= 100 && y < 140))
+                v = 230;
+            else if (x == 160 && y >= 100 && y < 140)
+                v = 240;
+            else if (((x + y) & 1) == 0 && x >= 200 && x < 240 && y >= 100 && y < 140)
+                v = 220;
+            uint8_t *p = &src[(static_cast<size_t>(y) * img_w + x) * 4];
+            p[0] = v;
+            p[1] = v;
+            p[2] = v;
+            p[3] = 128;
+        }
+    }
+    zr_image_update(img, src.data());
+
+    const int tw = ZR_GAME_WIDTH * 2, th = ZR_GAME_HEIGHT * 2;
+    auto render_mode = [&](int fmv_filter, int filter_linear) {
+        ZrPictureOptions opt = {};
+        opt.fmv_filter = fmv_filter;
+        zr_context_set_picture_options(ctx, &opt);
+
+        ZrFrame *f = zr_frame_begin(ctx);
+        zr_clear(f, true, true, 0xff000000u);
+        ZrState st = {};
+        zr_state_default(&st);
+        st.blend = ZR_BLEND_NONE;
+        st.depth_test = ZR_DEPTH_ALWAYS;
+        st.depth_write = 0;
+        st.alpha_test = ZR_ATEST_ALWAYS;
+        st.texture_function = ZR_TFX_DECAL;
+        st.texture_alpha = 1;
+        st.filter_linear = filter_linear;
+        st.clamp_u = 1;
+        st.clamp_v = 1;
+        st.texture.kind = ZR_TEXTURE_IMAGE;
+        st.texture.image = img;
+        zr_2d_set_state(f, &st);
+        Zr2dVertex corners[2] = {{0, 0, 0, 0x80808080u, 0.0f, 0.0f, 1.0f, 255},
+                                 {img_w * 16, img_h * 16, 0, 0x80808080u, 1.0f, 1.0f, 1.0f, 255}};
+        zr_2d_sprite(f, corners);
+        zr_frame_submit(f);
+
+        std::vector<uint8_t> out(static_cast<size_t>(tw) * th * 4);
+        ZTEST_CHECK_EQ(zr_target_read_from(ctx, ZR_SOURCE_FRAME, 0, 0, 0, tw, th, out.data()), Z_OK);
+        ZTEST_CHECK_EQ(zr_gpu_error_count(zr_context_gpu(ctx)), 0u);
+        return out;
+    };
+
+    auto max_diff = [](const std::vector<uint8_t> &a, const std::vector<uint8_t> &b) {
+        int m = 0;
+        for (size_t i = 0; i < a.size(); i += 4)
+            m = std::max(m, std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i])));
+        return m;
+    };
+
+    const std::vector<uint8_t> orig_nn = render_mode(ZR_FMV_FILTER_ORIGINAL, 0);
+    const std::vector<uint8_t> bilin = render_mode(ZR_FMV_FILTER_BILINEAR, 0);
+    const std::vector<uint8_t> bicub = render_mode(ZR_FMV_FILTER_BICUBIC, 0);
+    const std::vector<uint8_t> lancz = render_mode(ZR_FMV_FILTER_LANCZOS, 0);
+    const std::vector<uint8_t> orig_lin = render_mode(ZR_FMV_FILTER_ORIGINAL, 1);
+
+    const int d_nn_bilin = max_diff(orig_nn, bilin);
+    const int d_bilin_bicub = max_diff(bilin, bicub);
+    const int d_bicub_lancz = max_diff(bicub, lancz);
+    const int d_lin_bilin = max_diff(orig_lin, bilin);
+    std::printf("fmv_filter 2x diffs: nn-bilin=%d bilin-bicub=%d bicub-lancz=%d orig_lin-bilin=%d\n",
+                d_nn_bilin, d_bilin_bicub, d_bicub_lancz, d_lin_bilin);
+    ZTEST_CHECK(d_nn_bilin > 40);
+    ZTEST_CHECK(d_bilin_bicub > 5);
+    ZTEST_CHECK(d_bicub_lancz > 5);
+    ZTEST_CHECK(d_lin_bilin <= 1);
+
+    zr_image_destroy(img);
+    zr_context_destroy(ctx);
+}
+
 /* Regression checks for AO normal reconstruction, temporal reprojection and f16 far depth:
  *  - A diagonally slanted flat wall with Ep1-scale 24-bit depth quantization (k = 167772) at
  *    4K half-res (d = 3) with large-scale AO enabled stays open (no self-occluding bands).
@@ -1556,5 +1655,6 @@ int main() {
     test_occlusion_view_guard_x();
     test_tone_mapping_frame();
     test_pbr_materials_frame();
+    test_fmv_filter_frame();
     ZTEST_END();
 }

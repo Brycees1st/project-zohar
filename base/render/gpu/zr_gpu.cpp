@@ -5667,7 +5667,7 @@ void record_draw(ZrGpuDevice *d, ZrGpuPipeline *p, ZrGpuTexture *texture, int sa
     u.flags[1] = params->fog_enable;
     const uint32_t rmh_bits = texture && texture->pbr_rmh ? (static_cast<uint32_t>(texture->pbr_rmh->rmh_flags) & 7u) : 0u;
     u.flags[2] = (params->alpha_test_invert ? 1u : 0u) | ((static_cast<uint32_t>(params->alpha_aa) & 3u) << 1) |
-                 (rmh_bits << 3);
+                 (rmh_bits << 3) | ((static_cast<uint32_t>(params->sample_filter) & 3u) << 6);
     /* The premultiplication in bits 0..1, the integer arithmetic of the texture function in bit 2,
      * the HDR unclamped flag in bit 3, PBR mode in bit 4, companion normal/RMH presence in bits 5..6,
      * two-channel (RG/BC5) normal map flag in bit 7, and the RGB luminance weights in bits 8..31

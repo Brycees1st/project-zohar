@@ -578,6 +578,16 @@ enum {
     ZR_DOF_COUNT = 3
 };
 
+/* Optional scaling filter for movie draws (video.fmv_filter). Original keeps each game's own
+ * sampling (bilinear in Episode I, nearest in Episodes II and III). */
+enum {
+    ZR_FMV_FILTER_ORIGINAL = 0,
+    ZR_FMV_FILTER_BILINEAR = 1,
+    ZR_FMV_FILTER_BICUBIC = 2,
+    ZR_FMV_FILTER_LANCZOS = 3,
+    ZR_FMV_FILTER_COUNT = 4
+};
+
 typedef struct ZrPictureOptions {
     int dither;
     int occlusion;
@@ -596,6 +606,7 @@ typedef struct ZrPictureOptions {
     int materials;
     int dof;
     int lens_flare;
+    int fmv_filter; /* ZR_FMV_FILTER_ */
 } ZrPictureOptions;
 
 /* The kinds of anti-aliasing (video.antialiasing).
@@ -732,6 +743,8 @@ ZrImage *zr_image_create_levels(ZrContext *c, int width, int height, int levels)
  * replaces its texture with one of that many levels. The image's level 0 must stay what it was. */
 void zr_image_update_levels(ZrImage *image, int levels, const void *rgba_pixels);
 void zr_image_destroy(ZrImage *image);
+/* Marks an image as carrying decoded movie frames so video.fmv_filter applies when it is drawn. */
+void zr_image_set_movie(ZrImage *image, bool movie);
 /* The image's own size, the one it was made with: a replacement stored larger (zr_image_update_twin)
  * does not change it, and every texture coordinate is computed for it. */
 void zr_image_size(const ZrImage *image, int *width, int *height);
