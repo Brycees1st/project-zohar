@@ -2393,16 +2393,20 @@ void stage_facing_drop(const StageInput &in, uint32_t count, uint8_t *skip) {
 
 /* Marks in skip the triangles with a vertex that stage_positions kept beyond the original's clip
  * volume (beyond bit 0) unless:
- *   (a) the triangle lies flat in the world (world normal within 45 degrees of vertical), except
+ *   (a) keep_sloped is set and the triangle is sloped/non-vertical (world.x^2 + world.z^2 <=
+ *       4 * world.y^2, within ~63.4 degrees of horizontal, e.g. sloped cockpit canopies and water,
+ *       while keeping dead-vertical walls/holograms like MC_ELS01 holo01 subject to the guard), OR
+ *   (b) the triangle lies flat in the world (world normal within 45 degrees of vertical), except
  *       when it has a vertex behind the camera (w <= 0, beyond bit 4) and either faces downward
  *       in the world (strip-parity outward world Y < 0, e.g. a ceiling viewed from above as in
  *       Episode I's ev1071 MC_VOK02 ten002) or lies wholly above the camera's world Y (so
  *       overhead/ceiling faces crossing w = 0 are dropped while upward-facing ground below the
  *       camera and positive-w panels stay kept), OR
- *   (b) all 3 vertices lie strictly on one side (all clip.x < 0 or all clip.x > 0, beyond bits 2/3)
+ *   (c) all 3 vertices lie strictly on one side (all clip.x < 0 or all clip.x > 0, beyond bits 2/3)
  *       and either all 3 vertices are only horizontally outside the clip volume (beyond bit 1) or
  *       its camera-space geometric normal faces sideways (n_cam.x^2 > n_cam.z^2). */
-void stage_ground_guard(const StageInput &in, uint32_t count, const uint16_t *beyond, uint8_t *skip) {
+void stage_ground_guard(const StageInput &in, uint32_t count, const uint16_t *beyond, uint8_t *skip,
+                        bool keep_sloped = false) {
     const float *w = in.world;
     const float *m = in.clip_matrix;
     const float lx2 = (m[0] * m[0] + m[4] * m[4]) + m[8] * m[8];
@@ -2424,7 +2428,11 @@ void stage_ground_guard(const StageInput &in, uint32_t count, const uint16_t *be
         float world[3];
         for (int c = 0; c < 3; c++)
             world[c] = (n[0] * w[c] + n[1] * w[3 + c]) + n[2] * w[6 + c];
-        if (world[0] * world[0] + world[2] * world[2] <= world[1] * world[1]) {
+        const float horiz2 = world[0] * world[0] + world[2] * world[2];
+        const float vert2 = world[1] * world[1];
+        if (keep_sloped && horiz2 <= 4.0f * vert2)
+            continue;
+        if (horiz2 <= vert2) {
             if (!((b0 | b1 | b2) & 0x10u) || !(in.view->camera.flags & ZR_VIEW_CAMERA_VALID))
                 continue;
             const float wy0 = ((p0[0] * w[1] + p0[1] * w[4]) + p0[2] * w[7]) + w[10];
@@ -3061,7 +3069,7 @@ uint32_t card_add_material(zr_vstage::Frame &cf, const StageInput &in) {
  * 3 for the second strip of a routine of the six-light program, 0 without a second strip. */
 CardPlace card_add_run(zr_vstage::Frame &cf, uint32_t item, const CardBlock &cb, uint32_t local, uint32_t n,
                        const StageInput &in, uint32_t material_index, uint32_t sides, uint32_t family,
-                       uint32_t variant, uint32_t second_kind, bool keep_beyond = false) {
+                       uint32_t variant, uint32_t second_kind, bool keep_beyond = false, bool keep_sloped = false) {
     using namespace zr_vstage;
     const uint32_t r = static_cast<uint32_t>(cf.runs.size() / kRunWords);
     const uint32_t first = cf.vertices;
@@ -3076,7 +3084,8 @@ CardPlace card_add_run(zr_vstage::Frame &cf, uint32_t item, const CardBlock &cb,
     w[kRunMaterial] = material_index;
     const uint32_t face_mode =
         sides == ZR_SIDES_BOTH ? 0u : (in.skinned || cb.face_normals == kNone) ? 2u : 1u;
-    w[kRunModes] = face_mode | second_kind << 2 | (keep_beyond ? kRunKeepBeyond : 0u);
+    w[kRunModes] =
+        face_mode | second_kind << 2 | (keep_beyond ? kRunKeepBeyond : 0u) | (keep_sloped ? kRunKeepSloped : 0u);
     w[kRunSecond] = kNone;
     if (second_kind) {
         /* The second vertices lie beside the main ones: the second vertex of main vertex v is v among
@@ -3969,6 +3978,7 @@ struct PreparedRun {
     float emboss_scale = 0.0f;
     float depth_offset = 0.0f;
     bool keep_beyond = false;
+    bool keep_sloped = false;
     bool third = false;
     uint32_t run = 0; /* the index of the run in its block */
     /* The ranges of the alpha bytes of the strip and of its second strip on the card (card_alpha_range),
@@ -4690,7 +4700,8 @@ void prepare_item(const Scene &scene, const ZrDrawItem &item, PreparedItem &p) {
                                                                           : nullptr;
         in.distance_fade[0] = vertex_color_routines && routine ? routine->distance_fade[0] : 0.0f;
         in.distance_fade[1] = vertex_color_routines && routine ? routine->distance_fade[1] : 0.0f;
-        pr.keep_beyond = (item.flags & ZR_ITEM_KEEP_BEYOND) != 0 || (routine && routine->keep_beyond != 0);
+        pr.keep_beyond = routine && routine->keep_beyond != 0;
+        pr.keep_sloped = (item.flags & ZR_ITEM_KEEP_SLOPED) != 0;
         for (int k = 0; k < 2; k++)
             in.second_scale[k] = six ? six->second_scale[k] : 1.0f;
         if (n < 3)
@@ -5713,7 +5724,7 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
                 const CardPlace place =
                     card_add_run(cf, static_cast<uint32_t>(card_item), *card, local, n, in, card_material, run_sides,
                                  family, variant, second_strip ? (six_second ? 3u : reflect ? 2u : 1u) : 0u,
-                                 pr.keep_beyond);
+                                 pr.keep_beyond, pr.keep_sloped);
                 card_second = place.second;
                 cf.variant = scene.card_mode == ZR_VERTEX_STAGE_VERY_FAST ? zr_vstage::kNative : zr_vstage::kInteger;
                 cf.compare = card_compare;
@@ -5872,7 +5883,7 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
             std::any_of(scene.beyond.begin(), scene.beyond.end(), [](uint16_t b) { return (b & 1u) != 0; })) {
             if (!skip)
                 scene.skip.assign(count, 0);
-            stage_ground_guard(in, count, scene.beyond.data(), scene.skip.data());
+            stage_ground_guard(in, count, scene.beyond.data(), scene.skip.data(), pr.keep_sloped);
             skip = scene.skip.data();
         }
         if (card_run) {

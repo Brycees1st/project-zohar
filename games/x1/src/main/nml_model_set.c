@@ -1883,11 +1883,13 @@ static void nml_draw_program(NmlModelBlock *block, LayoutStore *layout, int bloc
         (strstr(block->name, x1_eyeMaterialName) != 0 || strstr(block->name, x1_lenz_name) != 0)) {
         item.flags |= ZR_ITEM_NO_SSR;
     }
-    /* Translucent map surfaces (glass windows, barriers, water) bypass the ground guard so close-up
-     * or widescreen shots never drop visible panes whose far vertex crosses the guard band. */
+    /* Sloped translucent map surfaces (cockpit glass canopies, water) stay kept beyond the guard band
+     * so close-up or widescreen shots never drop visible panes, while dead-vertical translucent walls
+     * and holograms (e.g. ev2290 MC_ELS01 holo01) remain subject to the ground guard when the camera
+     * stands behind or inside them. */
     if (s_flush.pass == NML_PASS_ALPHA_COLOR && s_flush.blended &&
         (x1_key_kind(item.key) == X1_KEY_MAP || x1_key_kind(item.key) == X1_KEY_BATTLE_MAP)) {
-        item.flags |= ZR_ITEM_KEEP_BEYOND;
+        item.flags |= ZR_ITEM_KEEP_SLOPED;
     }
     item.part_matrix = s_flush.part;
     item.world_matrix = s_flush.world;

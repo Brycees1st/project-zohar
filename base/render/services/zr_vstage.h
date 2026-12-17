@@ -248,11 +248,13 @@ enum {
     kRunModes = 6, /* bits 0 and 1 the face mode (0 none, 1 stored face normals, 2 from the
                     * positions), bits 2 and 3 the second strip (1 the highlight strip, 2 the
                     * reflection strip, 3 the second strip of a routine of the six-light program),
-                    * bit 4 keeps triangles beyond the original clip volume (kRunKeepBeyond) */
+                    * bit 4 keeps triangles beyond the original clip volume (kRunKeepBeyond),
+                    * bit 5 keeps sloped/non-vertical triangles beyond the clip volume (kRunKeepSloped) */
     kRunSecond = 7 /* where the second strip's vertices start among the second vertices (the run's first
                     * vertex), or kNone */
 };
 const uint32_t kRunKeepBeyond = 1u << 4;
+const uint32_t kRunKeepSloped = 1u << 5;
 
 enum Variant { kInteger = 0, kNative = 1, kVariants = 2 };
 

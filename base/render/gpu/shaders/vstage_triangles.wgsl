@@ -45,9 +45,10 @@ const R_ITEM: u32 = 0u;
 const R_FIRST: u32 = 2u;
 const R_BLOCK: u32 = 3u;
 const R_LOCAL: u32 = 4u;
-const R_MODES: u32 = 6u; // bits 0 and 1: 0 no face test, 1 the stored face normals, 2 from the positions, bit 4: keep_beyond
+const R_MODES: u32 = 6u; // bits 0 and 1: 0 no face test, 1 the stored face normals, 2 from the positions, bit 4: keep_beyond, bit 5: keep_sloped
 const ZERO: u32 = 0u;
 const ONE: u32 = 0x3f800000u;
+const FOUR: u32 = 0x40800000u;
 // Trivial frustum rejection outcode bits (w <= 0, x < -4w, x > 4w, y < -w, y > w).
 const FRUSTUM_MASK: u32 = 128u | 256u | 512u | 1024u | 2048u;
 
@@ -83,11 +84,12 @@ fn face_skip(R: u32, item: u32, mode: u32, v: u32, i: u32) -> bool {
 }
 
 // stage_ground_guard for the triangle that ends at vertex v (the i-th of its run): true when a
-// beyond triangle should be dropped. Kept when (a) flat in the world (unless it has a vertex with
-// w <= 0 and either faces downward in the world or lies wholly above the camera's world Y), or
-// (b) all 3 vertices lie strictly on one side and either all 3 are only horizontally outside the
-// clip volume or its camera-space geometric normal faces sideways.
-fn ground_skip(item: u32, v: u32, i: u32, all_flags: u32, any_flags: u32) -> bool {
+// beyond triangle should be dropped. Kept when (a) keep_sloped and non-vertical (world.x^2 +
+// world.z^2 <= 4 * world.y^2), (b) flat in the world (unless it has a vertex with w <= 0 and
+// either faces downward in the world or lies wholly above the camera's world Y), or (c) all 3
+// vertices lie strictly on one side and either all 3 are only horizontally outside the clip volume
+// or its camera-space geometric normal faces sideways.
+fn ground_skip(item: u32, v: u32, i: u32, all_flags: u32, any_flags: u32, keep_sloped: bool) -> bool {
     if ((all_flags & 16u) != 0u && (all_flags & (32u | 64u)) != 0u) {
         return false;
     }
@@ -103,7 +105,12 @@ fn ground_skip(item: u32, v: u32, i: u32, all_flags: u32, any_flags: u32) -> boo
     for (var c = 0u; c < 3u; c = c + 1u) {
         world[c] = x_add(x_add(x_mul(n.x, P[WM + c]), x_mul(n.y, P[WM + 3u + c])), x_mul(n.z, P[WM + 6u + c]));
     }
-    if (x_le(x_add(x_mul(world.x, world.x), x_mul(world.z, world.z)), x_mul(world.y, world.y))) {
+    let horiz2 = x_add(x_mul(world.x, world.x), x_mul(world.z, world.z));
+    let vert2 = x_mul(world.y, world.y);
+    if (keep_sloped && x_le(horiz2, x_mul(FOUR, vert2))) {
+        return false;
+    }
+    if (x_le(horiz2, vert2)) {
         if ((any_flags & 128u) == 0u || (P[item + I_FLAGS] & FLAG_CAMERA_VALID) == 0u) {
             return false;
         }
@@ -165,7 +172,7 @@ fn triangle_pass(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wor
         } else if (mode != 0u && face_skip(R, item, mode, v, v - P[R + R_FIRST])) {
             decision = 2u;
         } else if ((P[R + R_MODES] & 16u) == 0u && ((f | f1 | f0) & 8u) != 0u &&
-                   ground_skip(item, v, v - P[R + R_FIRST], f & f1 & f0, f | f1 | f0)) {
+                   ground_skip(item, v, v - P[R + R_FIRST], f & f1 & f0, f | f1 | f0, (P[R + R_MODES] & 32u) != 0u)) {
             decision = 2u;
         }
     }

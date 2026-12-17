@@ -64,8 +64,9 @@ enum {
                                        * casts in the shadow maps and receives both */
     ZR_ITEM_NO_SSR = 1 << 7,          /* draws its reflection strip as original without feeding screen-space
                                        * reflections (e.g. stylized anime eye catchlights) */
-    ZR_ITEM_KEEP_BEYOND = 1 << 8      /* triangles are kept beyond the original guard band regardless of
-                                       * orientation, bypassing the ground guard */
+    ZR_ITEM_KEEP_SLOPED = 1 << 8      /* non-vertical triangles (world normal within ~63 deg of vertical,
+                                       * e.g. sloped glass canopies and water) are kept beyond the original
+                                       * guard band, while vertical walls/holograms stay subject to the guard */
 };
 /* The arrays a block has, as the twin states them. */
 enum {
