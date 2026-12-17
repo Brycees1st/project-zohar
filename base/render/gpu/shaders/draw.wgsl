@@ -21,7 +21,9 @@ override SECOND_LAYER: bool = false;
 
 // How the card turns a color written to the target into whole levels of 255, which the second layer
 // takes over: 0 the nearest level, 1 the color cut to twelve bits of fraction and halves rounded
-// down. The device finds the rule of its card when it is made (zr_gpu_second_layers_supported).
+// down, 2 the color cut to a half float (eleven significant bits, toward zero) and then the nearest
+// level, for cards whose fragment stage hands its color on as half floats (AMD's with Mesa). The device
+// finds the rule of its card when it is made (zr_gpu_second_layers_supported).
 override LEVEL_RULE: u32 = 0u;
 
 // The draw may discard pixels: its alpha test or the part of its blend (blend_part) leaves some
@@ -45,6 +47,9 @@ fn stored_level(x: vec4f) -> vec4f {
     let c = clamp(x, vec4f(0.0), vec4f(1.0));
     if (LEVEL_RULE == 1u) {
         return ceil(floor(c * 4096.0) / 4096.0 * 255.0 - 0.5);
+    }
+    if (LEVEL_RULE == 2u) {
+        return round(bitcast<vec4f>(bitcast<vec4u>(c) & vec4u(0xFFFFE000u)) * 255.0);
     }
     return round(c * 255.0);
 }

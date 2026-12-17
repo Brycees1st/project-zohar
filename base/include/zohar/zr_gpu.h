@@ -834,9 +834,11 @@ bool zr_gpu_lighting_supported(ZrGpuDevice *d);
 /* Whether draws with a second layer (ZrGpuPipelineDesc.second) give what two draws give on this
  * device. The first call finds out: it draws a pattern of opaque strips with additive second strips
  * both ways and finds the rule by which the card turns a color into the whole levels of the target
- * (the nearest level, or twelve bits of fraction with halves rounded down), which the second layer
- * then follows; without a rule that gives the same picture it says no. For
- * the thread that uses the device, outside a pass. */
+ * (the nearest level, twelve bits of fraction with halves rounded down, or a half float and then the
+ * nearest level), which the second layer then follows. Without a rule that gives the same picture it
+ * takes the nearest one when no byte is more than one level off and at most one in fifty is, else it
+ * says no. ZOHAR_GPU_SECOND_LAYERS=0 in the environment says no. For the thread that uses the device,
+ * outside a pass. */
 bool zr_gpu_second_layers_supported(ZrGpuDevice *d);
 /* Adds lighting records for the draws recorded until the next flush or present, copied, and
  * returns the number of records given before them: a draw names record i of these with
