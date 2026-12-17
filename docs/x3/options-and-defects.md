@@ -112,7 +112,7 @@ The console's single-precision float units have no infinity and no not-a-number,
 
 | Path | What it holds |
 | --- | --- |
-| `games/x3/ORIGINAL_DEFECTS.txt` | The defect register (61 entries: `A1` to `A3`, `B1` to `B57`, `C1`) |
+| `games/x3/ORIGINAL_DEFECTS.txt` | The defect register (62 entries: `A1` to `A3`, `B1` to `B58`, `C1`) |
 | `games/x3/include/x3_options.h`, `games/x3/port/x3_options.c` | Debug, fix, and `game.x3.system.*` settings |
 | `games/x3/include/x3_options_tabs.h`, `games/x3/port/x3_options_tabs.c` | Settings tabs shared by Options and Title `OPTIONS` |
 | `games/x3/src/main/optionsSceneReturn.c` | `x3_xglMcOptionsReset`, `x3_xglMcOptionsApply`, and `x3_xglMcOptionsStore` |
