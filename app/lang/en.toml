@@ -3499,3 +3499,4 @@
 "launcher.achievements.done_on" = "Unlocked {1}"
 "launcher.achievements.rarity" = "{1}% of players"
 "launcher.achievements.count" = "{1} of {2} unlocked, {3} of {4} points"
+"session.compiling_shaders" = "Compiling shaders"

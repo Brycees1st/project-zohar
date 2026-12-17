@@ -1820,9 +1820,62 @@ int app_run_session(const AppArgs &args) {
     const char *warm_env = std::getenv("ZOHAR_GPU_WARM");
     const bool warm_forced = warm_env && std::strcmp(warm_env, "1") == 0;
     if ((!args.hidden && !args.step) || warm_forced) {
-        zr_context_warm_draw_programs(
+        const bool show_progress = s.follow_window && s.window && s.overlay && !args.hidden && !args.no_present;
+        if (show_progress) {
+            char base[1024];
+            if (zp_path(ZP_PATH_EXECUTABLE, base, sizeof(base)) == Z_OK) {
+                zdbg_overlay_set_popup_fonts(s.overlay, (std::string(base) + "ui/fonts/Orbitron-Bold.ttf").c_str(),
+                                             (std::string(base) + "ui/fonts/SairaSemiCondensed-SemiBold.ttf").c_str());
+            }
+        }
+        struct WarmUi {
+            Session *session = nullptr;
+            bool show = false;
+            std::string title;
+            uint64_t last_present_ns = 0;
+            int width = 0, height = 0;
+            bool shown_any = false;
+        } ui;
+        ui.session = &s;
+        ui.show = show_progress;
+        ui.title = show_progress ? zstr_get("session.compiling_shaders") : "";
+        if (show_progress)
+            zp_window_get_drawable(s.window, &ui.width, &ui.height, nullptr);
+        zr_context_warm_programs(
             s.render, (game->picture_additions & ZGAME_PICTURE_REFLECTIONS) != 0,
-            (game->picture_additions & ZGAME_PICTURE_GLOW) != 0, [](void *) { return !zp_quit_waiting(); }, nullptr);
+            (game->picture_additions & ZGAME_PICTURE_GLOW) != 0,
+            [](int done, int total, void *user) -> bool {
+                WarmUi *u = static_cast<WarmUi *>(user);
+                if (zp_quit_waiting())
+                    return false;
+                if (!u->show || total <= 0)
+                    return true;
+                const uint64_t now = zp_time_ns();
+                const bool edge = done == 0 || done >= total;
+                if (!edge && u->last_present_ns != 0 && now - u->last_present_ns < 50000000ull)
+                    return true;
+                int w = 0, h = 0;
+                zp_window_get_drawable(u->session->window, &w, &h, nullptr);
+                if (w > 0 && h > 0 && (w != u->width || h != u->height)) {
+                    u->width = w;
+                    u->height = h;
+                    zr_context_resize_quietly(u->session->render, w, h);
+                }
+                char detail[48];
+                std::snprintf(detail, sizeof(detail), "%d / %d", std::min(done, total), total);
+                const float frac = static_cast<float>(std::clamp(done, 0, total)) / static_cast<float>(total);
+                zdbg_overlay_set_loading(u->session->overlay, u->title.c_str(), detail, frac);
+                zr_context_set_overlay(u->session->render, zdbg_overlay_build(u->session->overlay));
+                zr_context_present_overlay(u->session->render);
+                u->last_present_ns = zp_time_ns();
+                u->shown_any = true;
+                return true;
+            },
+            &ui);
+        if (ui.shown_any) {
+            zdbg_overlay_set_loading(s.overlay, nullptr, nullptr, -1.0f);
+            zr_context_set_overlay(s.render, nullptr);
+        }
     }
     if (!args.hidden && !args.step)
         s.pause_unfocused = display_options.pause_unfocused;

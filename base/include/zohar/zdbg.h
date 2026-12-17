@@ -65,6 +65,10 @@ void zdbg_overlay_set_indicators(ZdbgOverlay *o, const char *const *icons, int c
 /* The popups' fonts, TrueType files for the title and the line under it. Without them, or when a
  * file cannot be read, the overlay's own font is used. */
 void zdbg_overlay_set_popup_fonts(ZdbgOverlay *o, const char *title_path, const char *text_path);
+/* Centered loading card with a title, optional detail line (e.g. "42 / 107") and a progress bar
+ * (0.0 to 1.0). Pass progress < 0 or a null/empty title to hide it. Drawn even while the debug
+ * panels are hidden. */
+void zdbg_overlay_set_loading(ZdbgOverlay *o, const char *title, const char *detail, float progress);
 /* A page drawn in one window at the centre, opened and closed apart from the debug panels: the
  * tester's bug note. title is a key of the interface strings (zstr.h) or a plain title. */
 void zdbg_overlay_set_page(ZdbgOverlay *o, const char *title, void (*draw)(void *user), void *user);

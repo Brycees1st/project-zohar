@@ -3497,3 +3497,4 @@
 "launcher.achievements.done_on" = "Desbloqueado el {1}"
 "launcher.achievements.rarity" = "{1}% de los jugadores"
 "launcher.achievements.count" = "{1} de {2} desbloqueados, {3} de {4} puntos"
+"session.compiling_shaders" = "Compilando shaders"

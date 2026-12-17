@@ -116,6 +116,9 @@ struct ZdbgOverlay {
     std::map<std::string, Uint64> icon_retry; /* a file that did not load: not read again before this tick */
     std::string status; /* zdbg_overlay_set_status, shown even with the panels hidden */
     ZdbgState status_state = ZDBG_STATE_PLAIN;
+    bool loading_shown = false; /* zdbg_overlay_set_loading */
+    std::string loading_title, loading_detail;
+    float loading_progress = 0.0f;
 
     std::vector<ZrGpuUiVertex> vertices;
     std::vector<uint32_t> indices;
@@ -707,6 +710,24 @@ void zdbg_overlay_set_popup_fonts(ZdbgOverlay *o, const char *title_path, const 
     o->popup_fonts_pending = true;
     o->passive_cached = false;
 }
+
+void zdbg_overlay_set_loading(ZdbgOverlay *o, const char *title, const char *detail, float progress) {
+    if (!o)
+        return;
+    if (!title || !title[0] || progress < 0.0f) {
+        o->loading_shown = false;
+        o->loading_title.clear();
+        o->loading_detail.clear();
+        o->loading_progress = 0.0f;
+    } else {
+        o->loading_shown = true;
+        o->loading_title = title;
+        o->loading_detail = detail ? detail : "";
+        o->loading_progress = std::clamp(progress, 0.0f, 1.0f);
+    }
+    o->passive_cached = false;
+}
+
 void zdbg_overlay_set_marks(ZdbgOverlay *o, bool allowed) {
     if (o->marks != allowed) {
         o->marks = allowed;
@@ -763,8 +784,8 @@ bool popups_moving(const ZdbgOverlay *o) {
 }
 
 bool overlay_is_passive(const ZdbgOverlay *o) {
-    return !o->visible && !o->page_open && !o->single && !o->font_pending && !marks_wanted(o) && !popups_moving(o) &&
-           !zdbg_world_any_on();
+    return !o->visible && !o->page_open && !o->single && !o->font_pending && !o->loading_shown && !marks_wanted(o) &&
+           !popups_moving(o) && !zdbg_world_any_on();
 }
 
 bool overlay_has_pending_textures(const ZdbgOverlay *o) {
@@ -795,8 +816,8 @@ bool passive_cache_matches(const ZdbgOverlay *o, int win_w, int win_h, int px_w,
 } // namespace
 
 bool zdbg_overlay_drawn(const ZdbgOverlay *o) {
-    return zdbg_overlay_active(o) || !o->status.empty() || notices_wanted(o) || popups_wanted(o) || marks_wanted(o) ||
-           (!o->single && zdbg_world_any_on());
+    return zdbg_overlay_active(o) || o->loading_shown || !o->status.empty() || notices_wanted(o) || popups_wanted(o) ||
+           marks_wanted(o) || (!o->single && zdbg_world_any_on());
 }
 
 bool zdbg_overlay_needs_build(const ZdbgOverlay *o) {
@@ -1291,6 +1312,85 @@ void draw_popups(ZdbgOverlay *o, float *edges) {
     }
     edges[place] = edge;
 }
+
+/* Centered shader/startup loading card with a glowing violet-to-cyan progress bar matching the
+ * launcher's conversion bar (ui/launcher.rcss). */
+void draw_loading(ZdbgOverlay *o) {
+    if (!o->loading_shown)
+        return;
+    const ImGuiViewport *viewport = ImGui::GetMainViewport();
+    const float scale = viewport->WorkSize.y / 720.0f;
+    if (scale <= 0.0f)
+        return; /* minimized */
+    ImDrawList *draw = ImGui::GetForegroundDrawList();
+    /* Subtle dark navy backdrop over the window. */
+    const ImVec2 v0 = viewport->WorkPos;
+    const ImVec2 v1(v0.x + viewport->WorkSize.x, v0.y + viewport->WorkSize.y);
+    draw->AddRectFilledMultiColor(v0, v1, IM_COL32(6, 9, 24, 255), IM_COL32(6, 9, 24, 255),
+                                  IM_COL32(2, 4, 12, 255), IM_COL32(2, 4, 12, 255));
+
+    ImFont *title_font = o->popup_title_font ? o->popup_title_font : ImGui::GetFont();
+    ImFont *text_font = o->popup_text_font ? o->popup_text_font : ImGui::GetFont();
+    const float title_size = 20.0f * scale;
+    const float text_size = 15.0f * scale;
+    const float pad_x = 28.0f * scale, pad_y = 22.0f * scale;
+    const float bar_h = std::max(4.0f, 10.0f * scale);
+    const float gap_bar = 16.0f * scale, gap_footer = 10.0f * scale;
+    const float card_w = std::min(460.0f * scale, viewport->WorkSize.x - 48.0f * scale);
+    if (card_w <= 2 * pad_x + 40.0f * scale)
+        return;
+    const float inner_w = card_w - 2 * pad_x;
+    const ImVec2 title_sz = title_font->CalcTextSizeA(title_size, FLT_MAX, inner_w, o->loading_title.c_str());
+    char pct_text[16];
+    const int pct = static_cast<int>(std::lround(o->loading_progress * 100.0f));
+    std::snprintf(pct_text, sizeof(pct_text), "%d%%", pct);
+    const ImVec2 pct_sz = text_font->CalcTextSizeA(text_size, FLT_MAX, inner_w, pct_text);
+    const float footer_h = pct_sz.y;
+    const float card_h = 2 * pad_y + title_sz.y + gap_bar + bar_h + gap_footer + footer_h;
+
+    const float left = v0.x + (viewport->WorkSize.x - card_w) * 0.5f;
+    const float top = v0.y + (viewport->WorkSize.y - card_h) * 0.5f;
+    const ImVec2 low(left, top), high(left + card_w, top + card_h);
+    draw_box(draw, low, high, scale, 1.0f, true);
+
+    /* Title (Orbitron white with crisp dark shadow). */
+    const ImVec2 title_at(left + pad_x, top + pad_y);
+    draw->AddText(title_font, title_size, ImVec2(title_at.x, title_at.y + 2.0f * scale), IM_COL32(5, 8, 20, 255),
+                  o->loading_title.c_str(), nullptr, inner_w);
+    draw->AddText(title_font, title_size, title_at, IM_COL32(255, 255, 255, 255), o->loading_title.c_str(), nullptr,
+                  inner_w);
+
+    /* Progress bar track and glowing gradient fill. */
+    const float bar_top = title_at.y + title_sz.y + gap_bar;
+    const float bar_round = bar_h * 0.5f;
+    const ImVec2 t0(left + pad_x, bar_top), t1(left + pad_x + inner_w, bar_top + bar_h);
+    draw->AddRectFilled(t0, t1, IM_COL32(23, 32, 132, 165), bar_round);
+    draw->AddRect(t0, t1, IM_COL32(82, 87, 255, 115), bar_round, 0, std::max(1.0f, 1.0f * scale));
+    const float fill_w = inner_w * o->loading_progress;
+    if (fill_w > 0.5f) {
+        const ImVec2 f1(t0.x + std::max(fill_w, bar_h * 0.6f), t1.y);
+        const ImVec2 f1_clamped(std::min(f1.x, t1.x), f1.y);
+        for (int ring = 2; ring >= 1; ring--) {
+            const float d = ring * 1.5f * scale;
+            draw->AddRectFilled(ImVec2(t0.x - d * 0.5f, t0.y - d), ImVec2(f1_clamped.x + d * 0.5f, f1_clamped.y + d),
+                                IM_COL32(82, 110, 255, 65 - ring * 20), bar_round + d);
+        }
+        const int first_vtx = draw->VtxBuffer.Size;
+        draw->AddRectFilled(t0, f1_clamped, IM_COL32(111, 230, 240, 255), bar_round);
+        ImGui::ShadeVertsLinearColorGradientKeepAlpha(draw, first_vtx, draw->VtxBuffer.Size, t0,
+                                                      ImVec2(t1.x, t0.y), IM_COL32(82, 87, 255, 255),
+                                                      IM_COL32(111, 230, 240, 255));
+    }
+
+    /* Footer row: counter on left, cyan percentage on right. */
+    const float footer_y = bar_top + bar_h + gap_footer;
+    if (!o->loading_detail.empty())
+        draw->AddText(text_font, text_size, ImVec2(left + pad_x, footer_y), IM_COL32(150, 166, 236, 255),
+                      o->loading_detail.c_str(), nullptr, inner_w - pct_sz.x - 12.0f * scale);
+    draw->AddText(text_font, text_size, ImVec2(left + pad_x + inner_w - pct_sz.x, footer_y),
+                  IM_COL32(111, 230, 240, 255), pct_text);
+}
+
 /* The open panels, each in its window. A panel that cannot be used now says why instead. */
 void draw_panels(ZdbgOverlay *o) {
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
@@ -1428,6 +1528,8 @@ const ZrGpuUiList *zdbg_overlay_build(ZdbgOverlay *o) {
         draw_popups(o, edges);
         draw_indicators(o, edges);
     }
+    if (o->loading_shown)
+        draw_loading(o);
     /* What the armed pick tool sees under the pointer, beside it. */
     if (!o->single && o->visible && zdbg_pick_hover_text()[0] && !ImGui::GetIO().WantCaptureMouse)
         ImGui::SetTooltip("%s", zdbg_pick_hover_text());
