@@ -3967,7 +3967,7 @@ void zr_frame_note_view(ZrFrame *f, const ZrViewParams *view) {
         const float picture_height = static_cast<float>(ZR_GAME_HEIGHT);
         float box[4] = {0.0f, 0.0f, picture_width, picture_height};
         for (int axis = 0; axis < 2; axis++) {
-            const float half = std::fabs(view->screen_scale[axis]) / view->camera.guard;
+            const float half = std::fabs(view->screen_scale[axis]) / zr_view_guard(&view->camera, axis);
             const float centre = view->screen_offset[axis] - view->draw_origin[axis];
             box[axis] = std::max(box[axis], centre - half);
             box[axis + 2] = std::min(box[axis + 2], centre + half);

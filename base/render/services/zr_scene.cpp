@@ -6355,7 +6355,7 @@ static bool view_depth_of(const ZrViewParams &view, ZrSceneViewDepth *out) {
     const float picture_width = std::max(static_cast<float>(ZR_GAME_WIDTH), 2.0f * (2048.0f - view.draw_origin[0]));
     float box[4] = {0.0f, 0.0f, picture_width, static_cast<float>(ZR_GAME_HEIGHT)};
     for (int axis = 0; axis < 2; axis++) {
-        const float half = std::fabs(view.screen_scale[axis]) / camera.guard;
+        const float half = std::fabs(view.screen_scale[axis]) / zr_view_guard(&camera, axis);
         const float centre = view.screen_offset[axis] - view.draw_origin[axis];
         box[axis] = std::max(box[axis], centre - half);
         box[axis + 2] = std::min(box[axis + 2], centre + half);

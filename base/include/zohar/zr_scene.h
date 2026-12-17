@@ -226,9 +226,15 @@ typedef struct ZrViewCamera {
     float tan_half_fov;  /* the tangent of half the vertical field of view */
     float aspect;        /* the projection's width over its height, the pixels' aspect included */
     float guard;         /* how many times wider and higher than the visible window the clip volume is */
+    float guard_x;       /* how many times wider alone, where it differs from the height's; 0 for guard */
     float near_z, far_z; /* the distances of the near and the far planes */
     float jump_distance; /* a move of the camera this far or farther in one frame is a cut, 0 for no limit */
 } ZrViewCamera;
+
+/* The clip volume's width (axis 0) or height (axis 1) over that of the visible window. */
+static inline float zr_view_guard(const ZrViewCamera *camera, int axis) {
+    return axis == 0 && camera->guard_x > 0.0f ? camera->guard_x : camera->guard;
+}
 
 typedef struct ZrViewParams {
     float clip_matrix[16]; /* world to clip space: the camera's view matrix with its projection */
