@@ -9,6 +9,7 @@
 
 #ifdef ZOHAR_HAVE_FFMPEG
 
+#include "zv_convert.h"
 #include "zv_source.h"
 
 extern "C" {
@@ -121,6 +122,7 @@ struct ZvMovie {
     /* A movie the library's probing recognised, not one of the games' own kinds. */
     bool probed = false;
     int64_t index = 0;
+    zv::ConvertScratch convert_scratch;
     std::vector<uint8_t> rgba;
     /* Paced reading (zv_picture_at): the next picture decoded ahead, and the times of the one
      * shown in microseconds. */
@@ -135,81 +137,10 @@ struct ZvMovie {
 
 namespace {
 
-uint8_t clamp8(int v) {
-    return static_cast<uint8_t>(v < 0 ? 0 : v > 255 ? 255 : v);
-}
-
-/* The coefficients of a matrix from YUV to RGB in units of 1/65536: the brightness scale, red from
- * Cr, green from Cb and Cr, blue from Cb. */
-struct Matrix {
-    int luma, r_cr, g_cb, g_cr, b_cb;
-    bool full_range;
-};
-
-/* Planar 4:2:0 or 4:2:2 or 4:4:4 video into RGBA. Samples of more than 8 bits (T uint16_t) are
- * brought to 8 by shift. */
-template <typename T>
-void convert(const AVFrame *f, int shift_x, int shift_y, int shift, const Matrix &k, std::vector<uint8_t> &out) {
-    out.resize(static_cast<size_t>(f->width) * static_cast<size_t>(f->height) * 4);
-    for (int y = 0; y < f->height; y++) {
-        const T *row_y = reinterpret_cast<const T *>(f->data[0] + static_cast<ptrdiff_t>(y) * f->linesize[0]);
-        const T *row_u = reinterpret_cast<const T *>(f->data[1] + static_cast<ptrdiff_t>(y >> shift_y) * f->linesize[1]);
-        const T *row_v = reinterpret_cast<const T *>(f->data[2] + static_cast<ptrdiff_t>(y >> shift_y) * f->linesize[2]);
-        uint8_t *dst = &out[static_cast<size_t>(y) * static_cast<size_t>(f->width) * 4];
-        for (int x = 0; x < f->width; x++) {
-            int luma = row_y[x] >> shift, cb = (row_u[x >> shift_x] >> shift) - 128, cr = (row_v[x >> shift_x] >> shift) - 128;
-            int r, g, b;
-            if (k.full_range) {
-                r = luma + ((k.r_cr * cr + 32768) >> 16);
-                g = luma - ((k.g_cb * cb + k.g_cr * cr + 32768) >> 16);
-                b = luma + ((k.b_cb * cb + 32768) >> 16);
-            } else {
-                int c = k.luma * (luma - 16);
-                r = (c + k.r_cr * cr + 32768) >> 16;
-                g = (c - k.g_cb * cb - k.g_cr * cr + 32768) >> 16;
-                b = (c + k.b_cb * cb + 32768) >> 16;
-            }
-            dst[0] = clamp8(r);
-            dst[1] = clamp8(g);
-            dst[2] = clamp8(b);
-            dst[3] = 128;
-            dst += 4;
-        }
-    }
-}
-
-/* The matrices of standard-definition video (the games' movies) and of HD video. */
-const Matrix kStudio601 = {76309, 104597, 25675, 53279, 132201, false};
-const Matrix kFull601 = {65536, 91881, 22554, 46802, 116130, true};
-const Matrix kStudio709 = {76309, 117489, 13954, 34903, 138438, false};
-const Matrix kFull709 = {65536, 103206, 12276, 30679, 121609, true};
-
 /* Converts the decoded frame f into the movie's RGBA picture. */
 int convert_frame(ZvMovie *m, const AVFrame *f) {
-    int shift_x = 1, shift_y = 1, bits = 8;
-    bool full_range = f->color_range == AVCOL_RANGE_JPEG;
-    switch (f->format) {
-    case AV_PIX_FMT_YUVJ420P: full_range = true; break;
-    case AV_PIX_FMT_YUV420P: break;
-    case AV_PIX_FMT_YUV422P: shift_y = 0; break;
-    case AV_PIX_FMT_YUV444P: shift_x = shift_y = 0; break;
-    case AV_PIX_FMT_YUV420P10LE: bits = 10; break;
-    case AV_PIX_FMT_YUV422P10LE: shift_y = 0; bits = 10; break;
-    case AV_PIX_FMT_YUV444P10LE: shift_x = shift_y = 0; bits = 10; break;
-    default:
-        zlog_write(log_channel(), ZLOG_ERROR, "picture format %d is not handled", f->format);
-        return Z_ERROR_UNSUPPORTED;
-    }
-    /* High-definition pictures of a replacement movie use the HD matrix unless the file names the
-     * standard-definition one. */
-    const bool hd = m->probed && f->height >= 720 && f->colorspace != AVCOL_SPC_BT470BG &&
-                    f->colorspace != AVCOL_SPC_SMPTE170M;
-    const Matrix &k = hd ? (full_range ? kFull709 : kStudio709) : (full_range ? kFull601 : kStudio601);
-    if (bits == 8)
-        convert<uint8_t>(f, shift_x, shift_y, 0, k, m->rgba);
-    else
-        convert<uint16_t>(f, shift_x, shift_y, bits - 8, k, m->rgba);
-    return Z_OK;
+    const bool mpeg2 = m->codec && (m->codec->codec_id == AV_CODEC_ID_MPEG2VIDEO || m->codec->codec_id == AV_CODEC_ID_IPU);
+    return zv::convert_avframe(f, m->probed, mpeg2, m->convert_scratch, m->rgba);
 }
 
 void release(ZvMovie *m) {

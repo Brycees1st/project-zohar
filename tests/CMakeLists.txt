@@ -169,6 +169,9 @@ zohar_test(test_zv_pss test_zv_pss.cpp)
 set_tests_properties(test_zv_pss PROPERTIES SKIP_RETURN_CODE 77)
 # The reader of the sound of the Sofdec movies, on a stream made in the test.
 zohar_test(test_zv_sfd test_zv_sfd.cpp)
+
+zohar_test(test_zv_filter test_zv_filter.cpp)
+target_include_directories(test_zv_filter PRIVATE ${PROJECT_SOURCE_DIR}/base/services/video)
 # Replacement movies with their sound, paced by their time, and the export of a movie's form.
 zohar_test(test_zv_movie_sound test_zv_movie_sound.cpp)
 set_tests_properties(test_zv_movie_sound PROPERTIES SKIP_RETURN_CODE 77)

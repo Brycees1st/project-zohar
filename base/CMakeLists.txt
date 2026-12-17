@@ -35,6 +35,7 @@ add_library(zohar_base STATIC
     services/save/zsv_lzari.cpp
     services/save/zsv_picture.cpp
     services/video/zv.cpp
+    services/video/zv_convert.cpp
     services/video/zv_pss.cpp
     services/video/zv_pss_reader.cpp
     services/video/zv_sfd.cpp
