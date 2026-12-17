@@ -928,6 +928,11 @@ LauncherHome *home_create(ZrGpuDevice *gpu, int width, int height, int log, bool
         if (zui_load_font(path.c_str(), f.family, f.weight, f.fallback) != Z_OK)
             zlog_write(log, ZLOG_WARN, "the font %s could not be loaded", path.c_str());
     }
+    char fallback_font[1024];
+    if (zp_system_fallback_font(fallback_font, sizeof(fallback_font)) == Z_OK) {
+        if (zui_load_font(fallback_font, nullptr, 400, true) != Z_OK)
+            zlog_write(log, ZLOG_WARN, "the fallback font %s could not be loaded", fallback_font);
+    }
     Rml::Context *context = static_cast<Rml::Context *>(zui_rml_context(ui));
     Rml::ElementDocument *document = context->LoadDocument(base + "ui/launcher.rml");
     if (!document) {

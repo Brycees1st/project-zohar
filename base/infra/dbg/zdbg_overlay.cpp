@@ -993,7 +993,16 @@ ImFont *load_popup_font(const std::string &path) {
     ImGuiIO &io = ImGui::GetIO();
     if (io.Fonts->Fonts.empty())
         io.Fonts->AddFontDefault(); /* first: it stays the overlay's own */
-    return io.Fonts->AddFontFromFileTTF(path.c_str(), 20.0f);
+    ImFont *font = io.Fonts->AddFontFromFileTTF(path.c_str(), 20.0f);
+    if (font) {
+        char fallback[1024];
+        if (zp_system_fallback_font(fallback, sizeof(fallback)) == Z_OK) {
+            ImFontConfig cfg;
+            cfg.MergeMode = true;
+            io.Fonts->AddFontFromFileTTF(fallback, 20.0f, &cfg);
+        }
+    }
+    return font;
 }
 
 void apply_popup_fonts(ZdbgOverlay *o) {

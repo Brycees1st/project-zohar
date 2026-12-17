@@ -1074,6 +1074,56 @@ int zp_path(int which, char *out, size_t size) {
     return copy_path(path, out, size);
 }
 
+int zp_system_fallback_font(char *out, size_t size) {
+    auto readable = [](const std::string &path) {
+        std::FILE *f = std::fopen(path.c_str(), "rb");
+        if (!f)
+            return false;
+        std::fclose(f);
+        return true;
+    };
+#if defined(_WIN32)
+    const char *windir = std::getenv("WINDIR");
+    const std::string base = (windir && windir[0]) ? std::string(windir) + "\\Fonts\\" : "C:\\Windows\\Fonts\\";
+    static const char *const kNames[] = {"segoeui.ttf", "arial.ttf"};
+    for (const char *name : kNames) {
+        const std::string path = base + name;
+        if (readable(path))
+            return copy_path(path, out, size);
+    }
+#elif defined(__APPLE__)
+    static const char *const kPaths[] = {
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    };
+    for (const char *path : kPaths) {
+        if (readable(path))
+            return copy_path(path, out, size);
+    }
+#else
+    static const char *const kPaths[] = {
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/gnu-free/FreeSans.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+    };
+    for (const char *path : kPaths) {
+        if (readable(path))
+            return copy_path(path, out, size);
+    }
+#endif
+    return Z_ERROR_NOT_FOUND;
+}
+
 int zp_preferred_languages(char *out, size_t size) {
     std::string list;
     int count = 0;
