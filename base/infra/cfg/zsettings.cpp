@@ -33,29 +33,29 @@ const Place kPlaces[] = {
     {"video.antialiasing_level", "graphics", "quality"},
     {"video.mipmaps", "graphics", "quality"},
     {"video.anisotropy", "graphics", "quality"},
-    {"video.dither", "graphics", "quality"},
-    {"video.lighting", "graphics", "effects"},
-    {"video.materials", "graphics", "effects"},
-    {"video.shadows", "graphics", "effects"},
-    {"video.shadow_quality", "graphics", "effects"},
-    {"video.shadow_strength", "graphics", "effects"},
-    {"video.shadow_softness", "graphics", "effects"},
-    {"video.occlusion", "graphics", "effects"},
-    {"video.occlusion_places", "graphics", "effects"},
-    {"video.occlusion_characters", "graphics", "effects"},
-    {"video.occlusion_radius", "graphics", "effects"},
+    {"video.lighting", "graphics", "lighting"},
+    {"video.materials", "graphics", "lighting"},
+    {"video.shadows", "graphics", "lighting"},
+    {"video.shadow_quality", "graphics", "lighting"},
+    {"video.shadow_strength", "graphics", "lighting"},
+    {"video.shadow_softness", "graphics", "lighting"},
+    {"video.occlusion", "graphics", "lighting"},
+    {"video.occlusion_places", "graphics", "lighting"},
+    {"video.occlusion_characters", "graphics", "lighting"},
+    {"video.occlusion_radius", "graphics", "lighting"},
+    {"video.bounce_light", "graphics", "lighting"},
+    {"video.bounce_light_strength", "graphics", "lighting"},
+    {"video.bounce_light_radius", "graphics", "lighting"},
+    {"video.bounce_light_scenery", "graphics", "lighting"},
+    {"video.reflections", "graphics", "effects"},
+    {"video.reflection_strength", "graphics", "effects"},
     {"video.glow", "graphics", "effects"},
     {"video.glow_light", "graphics", "effects"},
     {"video.glow_bloom", "graphics", "effects"},
-    {"video.reflections", "graphics", "effects"},
-    {"video.reflection_strength", "graphics", "effects"},
-    {"video.bounce_light", "graphics", "effects"},
-    {"video.bounce_light_strength", "graphics", "effects"},
-    {"video.bounce_light_radius", "graphics", "effects"},
-    {"video.bounce_light_scenery", "graphics", "effects"},
     {"video.tone_mapping", "graphics", "effects"},
     {"video.dof", "graphics", "effects"},
     {"video.lens_flare", "graphics", "effects"},
+    {"video.dither", "graphics", "effects"},
     {"video.fmv_chroma_smoothing", "graphics", "movies"},
     {"video.fmv_deblocking", "graphics", "movies"},
     {"video.fmv_filter", "graphics", "movies"},
@@ -105,11 +105,11 @@ const Place kPlaces[] = {
  * come after the listed ones. */
 struct GroupOrder {
     const char *id;
-    const char *sections[4];
+    const char *sections[5];
 };
 const GroupOrder kGroups[] = {
     {"display", {"window", "picture", "frames"}},
-    {"graphics", {"quality", "effects", "movies", "advanced"}},
+    {"graphics", {"quality", "lighting", "effects", "movies", "advanced"}},
     {"audio", {"volume", "output"}},
     {"input", {}},
     {"game", {"speed", "saves", "field"}},
@@ -200,7 +200,7 @@ const char *zsettings_group_id(int index) {
 }
 
 const char *zsettings_group_section(int group, int index) {
-    if (!zsettings_group_id(group) || index < 0 || index >= 4)
+    if (!zsettings_group_id(group) || index < 0 || index >= 5)
         return nullptr;
     return kGroups[group].sections[index];
 }
