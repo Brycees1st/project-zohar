@@ -165,8 +165,11 @@ void zmod_table_format(const char *const *cells, int count, bool header,
 
 /* ---- A mod and its manifest ---- */
 
-/* The fields of mod.toml, all strings. id, name, version and game are required; id holds lowercase
- * letters, digits and the characters - _ . only, since the active list names mods by it. */
+/* The fields of mod.toml. id, name, version and game are required strings; id holds lowercase
+ * letters, digits and the characters - _ . only, since the active list names mods by it.
+ * font_shadow is an optional boolean: 0 = unspecified (keep game default), 1 = true, -1 = false
+ * (disable the games' built-in font shadow/outline passes so high-res font mods can bake their
+ * own clean outline into the PNG). */
 typedef struct ZmodManifest {
     char id[64];
     char name[128];
@@ -174,6 +177,7 @@ typedef struct ZmodManifest {
     char game[16];
     char author[128];
     char description[1024];
+    int font_shadow;
 } ZmodManifest;
 
 typedef struct ZmodInfo {
@@ -213,6 +217,10 @@ ZmodList *zmod_list_create(void);
 void zmod_list_destroy(ZmodList *list);
 int zmod_list_count(const ZmodList *list);
 const ZmodInfo *zmod_list_at(const ZmodList *list, int index);
+/* Effective font_shadow setting across an ordered list of active mods (lowest to highest
+ * priority): returns false when the highest valid mod that specifies font_shadow sets it to
+ * false, and true otherwise. */
+bool zmod_list_font_shadow(const ZmodList *list);
 /* Reads the mod at path (zmod_read) and adds it at the end, valid or not. Returns zmod_read's result. */
 int zmod_list_add(ZmodList *list, const char *path, const char *game_id);
 /* Adds every folder and every .zpk directly inside folder, in the order of their names: the mods of

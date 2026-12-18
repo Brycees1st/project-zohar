@@ -44,6 +44,10 @@ A refused picture is left out with a warning in the game's log ([The log](troubl
 
 A larger picture is drawn in the place of the original. Its extra detail shows only when the game is drawn with more pixels than the console's: choose a higher internal resolution in the Graphics settings of the launcher (the setting `video.resolution`). A picture enlarged by repeating each pixel looks the same as the original, so an upscaler or careful painting decides what the extra pixels add.
 
+### High-resolution font sheets
+
+When replacing a game's font sheet (such as `textures/data/font0.tex/03.png`), the game's built-in black drop shadow and outline passes draw extra copies of each glyph at fixed PlayStation 2 pixel offsets. If your high-resolution font PNG already bakes its own clean outline or shadow, add `font_shadow = false` to your `mod.toml` to disable those built-in shadow and outline passes across all three games.
+
 ## PBR material maps
 
 Beside any 3D texture (`NN.png`), a mod can supply optional linear PBR companion maps that add surface relief, per-pixel roughness, metallic response and parallax depth. You do **not** have to replace `NN.png` to use them: a mod can keep the game's original colour texture and provide only companion maps.

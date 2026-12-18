@@ -1843,6 +1843,10 @@ void x3_xglFontFlushSub(int code, int textureU, int size, int height) {
     if (cursor->effect == FONT_EFFECT_BOLD) {
         offset = x3_fontEffectBoldOffsets;
     } else {
+        const ZGameRunArgs *session = x3_frame_session();
+        if (session != 0 && session->disable_font_shadow) {
+            return;
+        }
         fontColor(cursor->effect_red, cursor->effect_green, cursor->effect_blue, cursor->alpha);
         if (cursor->effect == FONT_EFFECT_SHADOW) {
             offset = x3_fontEffectShadowOffsets;

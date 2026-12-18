@@ -346,12 +346,20 @@ int main(int argc, char **argv) {
         ZTEST_CHECK_STR(m.version, "2.1");
         ZTEST_CHECK_STR(m.game, "x1");
         ZTEST_CHECK_STR(m.author, "Someone");
+        ZTEST_CHECK_EQ(m.font_shadow, 0);
+        const std::string no_shadow = good + "font_shadow = false\n";
+        ZTEST_CHECK_EQ(zmod_parse_manifest(no_shadow.data(), no_shadow.size(), &m, error, sizeof(error)), Z_OK);
+        ZTEST_CHECK_EQ(m.font_shadow, -1);
+        const std::string with_shadow = good + "font_shadow = true\n";
+        ZTEST_CHECK_EQ(zmod_parse_manifest(with_shadow.data(), with_shadow.size(), &m, error, sizeof(error)), Z_OK);
+        ZTEST_CHECK_EQ(m.font_shadow, 1);
         const char *bad[] = {
             "name = \"a\"\nversion = \"1\"\ngame = \"x1\"\n",               /* no id */
             "id = \"Big\"\nname = \"a\"\nversion = \"1\"\ngame = \"x1\"\n", /* upper case in the id */
             "id = \"a,b\"\nname = \"a\"\nversion = \"1\"\ngame = \"x1\"\n", /* a comma */
             "id = \"a\"\nname = \"a\"\nversion = 1\ngame = \"x1\"\n",       /* a number */
             "id = \"a\"\nname = \"a\"\nversion = \"1\"\n",                  /* no game */
+            "id = \"a\"\nname = \"a\"\nversion = \"1\"\ngame = \"x1\"\nfont_shadow = \"no\"\n", /* not bool */
             "id = \"a\" name",                                              /* not TOML */
         };
         for (const char *text : bad) {
@@ -363,6 +371,23 @@ int main(int argc, char **argv) {
             "id = \"a\"\nname = \"" + std::string(200, 'n') + "\"\nversion = \"1\"\ngame = \"x1\"\n";
         ZTEST_CHECK_EQ(zmod_parse_manifest(long_name.data(), long_name.size(), &m, error, sizeof(error)),
                        Z_ERROR_FORMAT);
+
+        /* Priority resolution of font_shadow across active mods. */
+        const fs::path fs_mods = root / "font-shadow-mods";
+        write_file(fs_mods / "off" / "mod.toml", manifest("off", "x1") + "font_shadow = false\n");
+        write_file(fs_mods / "neutral" / "mod.toml", manifest("neutral", "x1"));
+        write_file(fs_mods / "on" / "mod.toml", manifest("on", "x1") + "font_shadow = true\n");
+        ZmodList *fs_list = zmod_list_create();
+        ZTEST_CHECK(zmod_list_font_shadow(fs_list));
+        ZTEST_CHECK_EQ(zmod_list_add(fs_list, (fs_mods / "off").string().c_str(), "x1"), Z_OK);
+        ZTEST_CHECK(!zmod_list_font_shadow(fs_list));
+        /* A higher mod that leaves font_shadow unspecified keeps the lower mod's setting. */
+        ZTEST_CHECK_EQ(zmod_list_add(fs_list, (fs_mods / "neutral").string().c_str(), "x1"), Z_OK);
+        ZTEST_CHECK(!zmod_list_font_shadow(fs_list));
+        /* A higher mod that explicitly sets font_shadow = true overrides it. */
+        ZTEST_CHECK_EQ(zmod_list_add(fs_list, (fs_mods / "on").string().c_str(), "x1"), Z_OK);
+        ZTEST_CHECK(zmod_list_font_shadow(fs_list));
+        zmod_list_destroy(fs_list);
     }
 
     /* ---- Discovery and the active list ---- */

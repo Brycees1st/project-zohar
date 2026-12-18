@@ -470,6 +470,9 @@ typedef struct ZGameRunArgs {
      * page (the setting field.fast_text). Called with service_user, from the game's threads. Null
      * defaults to false. */
     bool (*fast_text_on)(void *user);
+    /* Whether an active mod disabled the games' built-in font shadow and outline passes
+     * (mod.toml: font_shadow = false). False keeps the original shadow and outline passes. */
+    bool disable_font_shadow;
 } ZGameRunArgs;
 
 /* The picture additions of ZGameModule.picture_additions. */

@@ -159,9 +159,12 @@ int mods_prepare_layer(const ZGameModule *game, const ZmodList *mods, const std:
                        const std::function<bool()> &stop);
 
 /* For a session: mounts the mods above the game's packs and the generated layer above them,
- * building the layer when it is not in the cache folder (with its progress on the log). Returns
- * the number of mods mounted. */
+ * building the layer when it is not in the cache folder (with its progress on the log). When
+ * font_shadow_out is given, writes the effective font_shadow flag from the mounted mods' manifests
+ * (true unless the highest mod specifying font_shadow sets it to false). Returns the number of
+ * mods mounted. */
 int mods_mount_session(ZfsSystem *files, const ZGameModule *game, const char *active,
-                       const std::vector<std::string> &command_line, const std::string &main_pack, int log_channel);
+                       const std::vector<std::string> &command_line, const std::string &main_pack, int log_channel,
+                       bool *font_shadow_out = nullptr);
 
 #endif

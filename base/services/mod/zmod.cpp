@@ -486,6 +486,15 @@ int zmod_parse_manifest(const char *text, size_t size, ZmodManifest *out, char *
             break;
         copy_text(f.to, f.room, value);
     }
+    if (problem.empty()) {
+        toml_datum_t font_shadow = toml_seek(result.toptab, "font_shadow");
+        if (font_shadow.type != TOML_UNKNOWN) {
+            if (font_shadow.type != TOML_BOOLEAN)
+                problem = "font_shadow in mod.toml is not a boolean";
+            else
+                out->font_shadow = font_shadow.u.boolean ? 1 : -1;
+        }
+    }
     toml_free(result);
     for (const char *c = out->id; problem.empty() && *c; c++)
         if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_' || *c == '.'))
@@ -671,6 +680,18 @@ const ZmodInfo *zmod_list_at(const ZmodList *list, int index) {
     if (!list || index < 0 || index >= static_cast<int>(list->mods.size()))
         return nullptr;
     return &list->mods[static_cast<size_t>(index)];
+}
+
+bool zmod_list_font_shadow(const ZmodList *list) {
+    bool enabled = true;
+    if (!list)
+        return enabled;
+    for (const ZmodInfo &m : list->mods) {
+        if (!m.valid || m.manifest.font_shadow == 0)
+            continue;
+        enabled = m.manifest.font_shadow > 0;
+    }
+    return enabled;
 }
 
 int zmod_list_add(ZmodList *list, const char *path, const char *game_id) {

@@ -301,9 +301,15 @@ int mods_prepare_layer(const ZGameModule *game, const ZmodList *mods, const std:
 }
 
 int mods_mount_session(ZfsSystem *files, const ZGameModule *game, const char *active,
-                       const std::vector<std::string> &command_line, const std::string &main_pack, int log_channel) {
+                       const std::vector<std::string> &command_line, const std::string &main_pack, int log_channel,
+                       bool *font_shadow_out) {
     ZmodList *mods = mods_active(game, active, command_line, log_channel);
     const int mounted = zmod_mount(files, mods, log_channel);
+    const bool font_shadow = zmod_list_font_shadow(mods);
+    if (font_shadow_out)
+        *font_shadow_out = font_shadow;
+    if (!font_shadow)
+        zlog_write(log_channel, ZLOG_INFO, "mods: built-in font shadow/outline pass disabled by mod.toml (font_shadow = false)");
     if (mounted > 0) {
         mods_log_conflicts(game, mods, files, log_channel);
         /* The layer's progress on the log, at each stage and every tenth of it. */

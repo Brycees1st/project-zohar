@@ -1375,7 +1375,12 @@ static void xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
         sprite.bottom = old_bottom + 16;
         sprite_put(x1_cursor, &sprite);
     } else if (x1_cursor->effect >= FONT_EFFECT_SHADOW) {
-        /* Shadow and outline draw copies of the quad in the effect colour. */
+        /* Shadow and outline draw copies of the glyph in the effect colour, unless disabled by an
+         * active mod's mod.toml (font_shadow = false). */
+        const ZGameRunArgs *session = x1_frame_session();
+        if (session != 0 && session->disable_font_shadow) {
+            return;
+        }
         unsigned int old_left = sprite.left;
         unsigned int old_top = sprite.top;
         unsigned int old_right = sprite.right;
