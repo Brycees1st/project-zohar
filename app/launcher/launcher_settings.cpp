@@ -1047,9 +1047,13 @@ void launcher_settings_end_live(LauncherSettings *s) {
 HomeMove launcher_settings_pointer(LauncherSettings *s, Rml::Event &event) {
     Rml::Element *target = event.GetTargetElement();
     if (event == Rml::EventId::Click) {
-        for (Rml::Element *p = target; p; p = p->GetParentNode()) {
-            if (p->GetId() == "prompt-clear-box") {
+        if (Rml::Element *prompt = launcher_with_class(target, "prompt-action")) {
+            if (prompt->GetId() == "prompt-clear-box") {
                 clear_row(s, SETTINGS_CLEAR_ALL);
+                return MOVE_NONE;
+            }
+            if (prompt->GetId() == "prompt-reset-box") {
+                reset_row(s);
                 return MOVE_NONE;
             }
         }

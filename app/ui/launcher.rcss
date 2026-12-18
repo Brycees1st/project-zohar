@@ -320,12 +320,26 @@ body {
   white-space: nowrap;
 }
 /* not in the demo: shown for a game that has converted data */
-#prompt-data-box { display: none; cursor: pointer; }
+#prompt-data-box { display: none; }
 #prompt-data-box.is-shown { display: block; }
-#prompt-clear-box { cursor: pointer; }
 #prompt-clear-box.is-hidden { display: none; }
 #prompt-reset-box.is-hidden { display: none; }   /* a list of files has no defaults */
 .prompts span.is-hidden { display: none; }
+.prompt-action {
+  cursor: pointer;
+  transition: color 0.16s cubic-out;
+}
+.prompt-action .key, .key.prompt-action {
+  transition: border-color color 0.16s cubic-out;
+}
+.prompt-action:hover {
+  color: #6fe6f0;
+  font-effect: zohar-glow(var(--fx-0-3) 0px 0px #505fffcc);
+}
+.prompt-action:hover .key, .key.prompt-action:hover {
+  border-color: #6fe6f0;
+  color: #6fe6f0;
+}
 .key {
   font-family: Orbitron;
   font-weight: 700;
@@ -770,7 +784,7 @@ body {
 #mods-note-box { flex: 0 1 auto; white-space: nowrap; font-size: 1.35rem; color: #6fe6f0; }
 #mods-note { visibility: hidden; }
 #mods-note.is-shown { visibility: visible; }
-#prompt-remove-box { visibility: hidden; cursor: pointer; }   /* not in the demo: shown for a mod of the folder */
+#prompt-remove-box { visibility: hidden; }   /* not in the demo: shown for a mod of the folder */
 #prompt-remove-box.is-shown { visibility: visible; }
 
 /* ===== the window over a running game =====
@@ -853,7 +867,8 @@ body {
    stops, and pressed tabs don't squeeze. */
 @media (theme: reduced-motion) {
   .plate, .rim, .episode-title, .episode-sub, .menu-item, .menu-item .fill, .dialog-button, .dialog-button .fill,
-  .halo, .screen, .in-game .bar, .category, .category .fill, .row .row-name, #art, #art-next { transition: none; }
+  .halo, .screen, .in-game .bar, .category, .category .fill, .row .row-name, #art, #art-next,
+  .prompt-action, .prompt-action .key { transition: none; }
   .row.is-listening .bind-cell, .row.is-listening .item-text { animation: none; }
   .menu-item:focus .shine { animation: none; opacity: 0; }
   .menu-item.is-pressed { transform: none; }

@@ -807,10 +807,12 @@ bool pointer_in_game(LauncherHome *h, Rml::Event &event) {
     const bool click = event.GetId() == Rml::EventId::Click;
     if (launcher_settings_live(h->settings, nullptr, nullptr)) {
         Rml::Element *arrow = launcher_with_class(target, "arrow");
+        Rml::Element *prompt = launcher_with_class(target, "prompt-action");
         if (event.GetId() == Rml::EventId::Mousedown && arrow && event.GetParameter("button", 0) == 0)
             hold_arrow(h, arrow->IsClassSet("arrow-left") ? MOVE_LEFT : MOVE_RIGHT);
-        else if (click && !launcher_with_class(target, "live-strip"))
-            launcher_settings_end_live(h->settings); /* a click beside the strip */
+        else if (click && ((prompt && prompt->GetId() == "prompt-live-done-box") ||
+                           !launcher_with_class(target, "live-strip")))
+            launcher_settings_end_live(h->settings); /* clicking Done or beside the strip */
         return true;
     }
     if (Rml::Element *button = launcher_with_class(target, "bar-button")) {
@@ -840,6 +842,23 @@ void PointerListener::ProcessEvent(Rml::Event &event) {
     if (home_->screen != SCREEN_MAIN && !home_->dialog_open) {
         if (home_->in_game && pointer_in_game(home_, event))
             return;
+        if (event.GetId() == Rml::EventId::Click) {
+            if (Rml::Element *prompt = launcher_with_class(event.GetTargetElement(), "prompt-action")) {
+                const std::string &id = prompt->GetId();
+                if (id == "prompt-back-box" || id == "prompt-back-box-2") {
+                    do_move(home_, MOVE_BACK);
+                    return;
+                }
+                if (id == "prev-key" || id == "mods-prev-key") {
+                    do_move(home_, MOVE_PREV);
+                    return;
+                }
+                if (id == "next-key" || id == "mods-next-key") {
+                    do_move(home_, MOVE_NEXT);
+                    return;
+                }
+            }
+        }
         if (home_->screen == SCREEN_MODS) {
             launcher_mods_pointer(home_->mods, event);
             return;
