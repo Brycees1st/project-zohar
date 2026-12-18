@@ -363,6 +363,11 @@ std::string twin_owner(std::string name) {
             name.resize(mark);
             continue;
         }
+        const size_t bar = name.rfind('|');
+        if (bar != std::string::npos && bar > 0 && name.find_first_of("\\/", bar + 1) == std::string::npos) {
+            name.resize(bar);
+            continue;
+        }
         return name;
     }
 }
@@ -2207,7 +2212,8 @@ int command_info(const Context &c) {
     auto twins = view.twins.find(is_member ? container : path);
     if (twins != view.twins.end())
         for (const std::string &name : twins->second)
-            if (name == path || name.rfind(path + "#", 0) == 0 || name.rfind(path + "@", 0) == 0)
+            if (name == path || name.rfind(path + "#", 0) == 0 || name.rfind(path + "@", 0) == 0 ||
+                name.rfind(path + "|", 0) == 0)
                 names.push_back(name);
     for (const std::string &name : names) {
         size_t count = 0;

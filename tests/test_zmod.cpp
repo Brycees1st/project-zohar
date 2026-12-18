@@ -196,6 +196,8 @@ int main(int argc, char **argv) {
             {"textures/data/chara/kosmos.lex#set/00.png", "data\\chara\\kosmos.lex#set.edit\\00.png",
              ZMOD_KIND_TEXTURES},
             {"textures/data/effect/e01.bin@2048/00.png", "data\\effect\\e01.bin@2048.edit\\00.png", ZMOD_KIND_TEXTURES},
+            {"textures/mdl/chr/pc/C3kosmos01.chr~txy#0/17.png", "mdl\\chr\\pc\\C3kosmos01.chr|txy#0.edit\\17.png",
+             ZMOD_KIND_TEXTURES},
             {"textures/font0.us/00.png", "font0.us.edit\\00.png", ZMOD_KIND_TEXTURES},
             {"models/data/char/pc/shion.lex/model.gltf", "data\\char\\pc\\shion.lex.edit\\model.gltf",
              ZMOD_KIND_MODELS},
@@ -214,6 +216,7 @@ int main(int argc, char **argv) {
             {"files/data/scene/ST0210.a#3", "data\\scene\\ST0210.a#3", ZMOD_KIND_FILES},
             {"files/cf/cf0010.txt", "cf\\cf0010.txt", ZMOD_KIND_FILES},
             {"files/twin/data/font1.tex", "twin:data\\font1.tex", ZMOD_KIND_FILES},
+            {"files/twin/mdl/chr/pc/C3kosmos01.chr~txy#0", "twin:mdl\\chr\\pc\\C3kosmos01.chr|txy#0", ZMOD_KIND_FILES},
             {"files/0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef", ZMOD_KIND_FILES},
             /* A form whose name says no kind lies below files/ with its forms folder. */
             {"files/data/base.evt.edit/xeno/Enepc.txt", "data\\base.evt.edit\\xeno\\Enepc.txt", ZMOD_KIND_FILES},

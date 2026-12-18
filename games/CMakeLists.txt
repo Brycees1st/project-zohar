@@ -1,6 +1,6 @@
 # Game modules. Each game has a converter part (used by the program and zconv) and its game code.
 add_library(zohar_x1_convert STATIC x1/convert/x1_convert.cpp x1/convert/x1_modding.cpp x1/convert/x1_model_forms.cpp
-    x1/convert/x1_movie_form.cpp
+    x1/convert/x1_motion.cpp x1/convert/x1_movie_form.cpp
     x1/convert/x1_texture_twin.cpp
     x1/convert/x1_lex.cpp x1/convert/x1_model_twin.cpp x1/convert/x1_script_volume.cpp
     x1/convert/x1_text_forms.cpp x1/convert/x1_sound_forms.cpp

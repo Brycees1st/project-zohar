@@ -312,12 +312,23 @@ int place_of_key(const std::string &key, int kind, std::string &path) {
     path.clear();
     if (key.empty())
         return ZMOD_KIND_NONE;
+    /* On disk, '\' becomes '/' and '|' becomes '~' so container-section keys (such as Episode III's
+     * "<path>|txy#0") remain valid file names on Windows as well as POSIX. */
+    auto to_disk = [](std::string text) {
+        for (char &c : text) {
+            if (c == '\\')
+                c = '/';
+            else if (c == '|')
+                c = '~';
+        }
+        return text;
+    };
     auto slashed = [](std::string text) {
         std::replace(text.begin(), text.end(), '\\', '/');
         return text;
     };
     if (key.rfind("twin:", 0) == 0) {
-        path = std::string(kKindFolders[ZMOD_KIND_FILES]) + "/" + kTwinFolder + "/" + slashed(key.substr(5));
+        path = std::string(kKindFolders[ZMOD_KIND_FILES]) + "/" + kTwinFolder + "/" + to_disk(key.substr(5));
         return ZMOD_KIND_FILES;
     }
     const std::string text_prefix = ZMOD_TEXT_PREFIX;
@@ -345,12 +356,12 @@ int place_of_key(const std::string &key, int kind, std::string &path) {
             for (size_t i = 0; fits && i < parts.size(); i++)
                 fits = (parts[i].find('.') != std::string::npos) == (i + 1 == parts.size());
             if (fits) {
-                path = std::string(kKindFolders[form]) + "/" + slashed(owner) + "/" + slashed(name);
+                path = std::string(kKindFolders[form]) + "/" + to_disk(owner) + "/" + to_disk(name);
                 return form;
             }
         }
     }
-    path = std::string(kKindFolders[ZMOD_KIND_FILES]) + "/" + slashed(key);
+    path = std::string(kKindFolders[ZMOD_KIND_FILES]) + "/" + to_disk(key);
     return ZMOD_KIND_FILES;
 }
 
@@ -389,12 +400,16 @@ int zmod_key_of_path(const char *path, char *key, size_t size) {
     for (int k = ZMOD_KIND_NONE + 1; k < ZMOD_KIND_COUNT; k++)
         if (parts[0] == kKindFolders[k])
             kind = k;
+    auto from_disk = [](std::string text) {
+        std::replace(text.begin(), text.end(), '~', '|');
+        return text;
+    };
     std::string found;
     if (kind == ZMOD_KIND_FILES) {
         if (parts[1] == kTwinFolder && parts.size() > 2)
-            found = "twin:" + joined(parts, 2, parts.size(), '\\');
+            found = "twin:" + from_disk(joined(parts, 2, parts.size(), '\\'));
         else
-            found = joined(parts, 1, parts.size(), '\\');
+            found = from_disk(joined(parts, 1, parts.size(), '\\'));
     } else if (kind == ZMOD_KIND_TEXT) {
         found = ZMOD_TEXT_PREFIX + joined(parts, 1, parts.size(), '\\');
     } else if (kind == ZMOD_KIND_TABLES) {
@@ -406,7 +421,8 @@ int zmod_key_of_path(const char *path, char *key, size_t size) {
             end++;
         if (end + 1 >= parts.size())
             return ZMOD_KIND_NONE;
-        found = joined(parts, 1, end + 1, '\\') + ZMOD_FORMS_SUFFIX "\\" + joined(parts, end + 1, parts.size(), '\\');
+        found = from_disk(joined(parts, 1, end + 1, '\\')) + ZMOD_FORMS_SUFFIX "\\" +
+                from_disk(joined(parts, end + 1, parts.size(), '\\'));
     } else {
         return ZMOD_KIND_NONE;
     }
