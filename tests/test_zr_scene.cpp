@@ -2623,7 +2623,7 @@ void ground_guard_overhead(ZrTextureSet *set, const uint8_t set_key[16]) {
     persp.camera.far_z = far_plane;
 
     std::vector<TestMaterial> materials(1);
-    std::vector<TestBlock> blocks(7);
+    std::vector<TestBlock> blocks(10);
     blocks[0] = {"overhead_w_neg",
                  false,
                  false,
@@ -2673,6 +2673,30 @@ void ground_guard_overhead(ZrTextureSet *set, const uint8_t set_key[16]) {
                  ZR_VARIANT_VERTEX_COLOR,
                  {{0, {vertex(0.0f, -0.1f, -2.0f, 180, 120, 60), vertex(10.0f, -0.1f, -0.55f, 180, 120, 60),
                        vertex(-10.0f, -0.1f, -0.55f, 180, 120, 60)}}}};
+    /* Sloped upward-facing surface rising above camera Y within 0.25 units of the camera (e.g. ev2380 console): dropped. */
+    blocks[7] = {"sloped_close_console_w_neg",
+                 false,
+                 false,
+                 ZR_FAMILY_PLAIN,
+                 ZR_VARIANT_VERTEX_COLOR,
+                 {{0, {vertex(0.0f, 0.22f, -2.0f, 180, 120, 60), vertex(-5.0f, -0.044f, 0.2f, 180, 120, 60),
+                       vertex(5.0f, -0.044f, 0.2f, 180, 120, 60)}}}};
+    /* Uphill ramp rising above camera Y with >= 0.25 clearance above its plane: kept. */
+    blocks[8] = {"uphill_ramp_w_neg",
+                 false,
+                 false,
+                 ZR_FAMILY_PLAIN,
+                 ZR_VARIANT_VERTEX_COLOR,
+                 {{0, {vertex(0.0f, 0.5f, -2.0f, 60, 180, 120), vertex(-5.0f, -0.6f, 0.2f, 60, 180, 120),
+                       vertex(5.0f, -0.6f, 0.2f, 60, 180, 120)}}}};
+    /* Downward-facing sloped ceiling straddling camera Y with w <= 0: dropped. */
+    blocks[9] = {"sloped_ceiling_straddle_w_neg",
+                 false,
+                 false,
+                 ZR_FAMILY_PLAIN,
+                 ZR_VARIANT_VERTEX_COLOR,
+                 {{0, {vertex(0.0f, 0.5f, -2.0f, 180, 120, 60), vertex(5.0f, -0.6f, 0.2f, 180, 120, 60),
+                       vertex(-5.0f, -0.6f, 0.2f, 180, 120, 60)}}}};
     uint8_t key[16];
     for (int i = 0; i < 16; i++)
         key[i] = static_cast<uint8_t>(0xD2 + i);
@@ -2688,7 +2712,7 @@ void ground_guard_overhead(ZrTextureSet *set, const uint8_t set_key[16]) {
         ZrVertexStageCompare before = {}, after = {};
         if (stage == ZR_VERTEX_STAGE_COMPARE)
             zr_scene_vertex_stage_compare(&before);
-        for (uint32_t b = 0; b < 7; b++) {
+        for (uint32_t b = 0; b < 10; b++) {
             ZrDrawItem it;
             zr_draw_item_default(&it, model, set, b);
             it.key = 0x9900u + b;
@@ -2699,7 +2723,7 @@ void ground_guard_overhead(ZrTextureSet *set, const uint8_t set_key[16]) {
             zr_frame_submit(f);
             zr_scene_settle(ctx);
             read();
-            if (b == 0) {
+            if (b == 0 || b == 7) {
                 ZTEST_CHECK(background(256, 168));
             } else if (b == 1) {
                 ZTEST_CHECK(near(256, 168, 120, 60, 180));
@@ -2707,8 +2731,12 @@ void ground_guard_overhead(ZrTextureSet *set, const uint8_t set_key[16]) {
                 ZTEST_CHECK(near(256, 280, 60, 180, 120));
             } else if (b == 3 || b == 4) {
                 ZTEST_CHECK(background(256, 280));
-            } else {
+            } else if (b == 6) {
                 ZTEST_CHECK(near(256, 280, 180, 120, 60));
+            } else if (b == 8) {
+                ZTEST_CHECK(near(256, 224, 60, 180, 120));
+            } else {
+                ZTEST_CHECK(background(256, 224));
             }
         }
         if (stage == ZR_VERTEX_STAGE_COMPARE) {
@@ -2860,15 +2888,15 @@ void frustum_cull_items(ZrTextureSet *set, const uint8_t set_key[16]) {
     blocks[0].family = ZR_FAMILY_PLAIN;
     blocks[0].variant = ZR_VARIANT_VERTEX_COLOR;
     blocks[0].vertices = quad_xy(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 128, 64, 32);
-    /* 1: rigid quad straddling camera near plane (z from -4 to +2) */
+    /* 1: rigid upward-facing sloped quad straddling camera near plane (z from -4 to +2) */
     blocks[1].name = "straddle";
     blocks[1].family = ZR_FAMILY_PLAIN;
     blocks[1].variant = ZR_VARIANT_VERTEX_COLOR;
     blocks[1].vertices = {
-        vertex(-2.0f, -2.0f, -4.0f, 32, 128, 64),
-        vertex(2.0f, -2.0f, -4.0f, 32, 128, 64),
-        vertex(-2.0f, 2.0f, 2.0f, 32, 128, 64),
-        vertex(2.0f, 2.0f, 2.0f, 32, 128, 64),
+        vertex(2.0f, 2.0f, -4.0f, 32, 128, 64),
+        vertex(-2.0f, 2.0f, -4.0f, 32, 128, 64),
+        vertex(2.0f, -2.0f, 2.0f, 32, 128, 64),
+        vertex(-2.0f, -2.0f, 2.0f, 32, 128, 64),
     };
     /* 2: 2-bone skinned quad whose bind-pose vertices live far off-screen at x = 100 */
     blocks[2].name = "skinned";

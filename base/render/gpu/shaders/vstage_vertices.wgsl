@@ -80,7 +80,7 @@ const H_PREVIOUS_RECORDS: u32 = 17u;
 const H_JITTER: u32 = 18u; // x and y: the offset of the vertices in units of the drawing space
 
 // A view: screen scale x, y, z, screen offset x, y, z, the draw origin in sixteenths.
-const VIEW_WORDS: u32 = 8u;
+const VIEW_WORDS: u32 = 12u;
 // An item.
 const ITEM_WORDS: u32 = 56u;
 const I_CLIP: u32 = 0u;

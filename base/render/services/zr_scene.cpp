@@ -2397,11 +2397,14 @@ void stage_facing_drop(const StageInput &in, uint32_t count, uint8_t *skip) {
  *       4 * world.y^2, within ~63.4 degrees of horizontal, e.g. sloped cockpit canopies and water,
  *       while keeping dead-vertical walls/holograms like MC_ELS01 holo01 subject to the guard), OR
  *   (b) the triangle lies flat in the world (world normal within 45 degrees of vertical), except
- *       when it has a vertex behind the camera (w <= 0, beyond bit 4) and either faces downward
- *       in the world (strip-parity outward world Y < 0, e.g. a ceiling viewed from above as in
- *       Episode I's ev1071 MC_VOK02 ten002) or lies wholly above the camera's world Y (so
- *       overhead/ceiling faces crossing w = 0 are dropped while upward-facing ground below the
- *       camera and positive-w panels stay kept), OR
+ *       when it has a vertex behind the camera (w <= 0, beyond bit 4) and fails the upward ground
+ *       clearance check: it is dropped if it faces downward in the world (e.g. a ceiling as in
+ *       Episode I's ev1071 MC_VOK02 ten002), lies wholly above the camera's world Y (e.g. ev3062
+ *       MC_KUK02 polySurface361F), lies on/behind the camera side of its plane (signed distance
+ *       <= 0), or rises above the camera's world Y while the camera sits within 0.25 world units
+ *       of its plane (e.g. a sloped console cutting across the lens as in ev2380 MC_UTK03
+ *       polySurface33085). Upward-facing ground below the camera, uphill ramps with >= 0.25
+ *       clearance above their plane, and positive-w panels stay kept, OR
  *   (c) all 3 vertices lie strictly on one side (all clip.x < 0 or all clip.x > 0, beyond bits 2/3)
  *       and either all 3 vertices are only horizontally outside the clip volume (beyond bit 1) or
  *       its camera-space geometric normal faces sideways (n_cam.x^2 > n_cam.z^2). */
@@ -2435,15 +2438,26 @@ void stage_ground_guard(const StageInput &in, uint32_t count, const uint16_t *be
         if (horiz2 <= vert2) {
             if (!((b0 | b1 | b2) & 0x10u) || !(in.view->camera.flags & ZR_VIEW_CAMERA_VALID))
                 continue;
-            const float wy0 = ((p0[0] * w[1] + p0[1] * w[4]) + p0[2] * w[7]) + w[10];
-            const float wy1 = ((p1[0] * w[1] + p1[1] * w[4]) + p1[2] * w[7]) + w[10];
-            const float wy2 = ((p2[0] * w[1] + p2[1] * w[4]) + p2[2] * w[7]) + w[10];
-            const float cam_y = in.view->camera.position[1];
-            const bool above = wy0 > cam_y && wy1 > cam_y && wy2 > cam_y;
             const bool downward = (i & 1u) ? (world[1] > 0.0f) : (world[1] < 0.0f);
-            const bool below_ceiling = downward && wy0 <= cam_y && wy1 <= cam_y && wy2 <= cam_y;
-            if (!above && !below_ceiling)
-                continue;
+            if (!downward) {
+                const float wy0 = ((p0[0] * w[1] + p0[1] * w[4]) + p0[2] * w[7]) + w[10];
+                const float wy1 = ((p1[0] * w[1] + p1[1] * w[4]) + p1[2] * w[7]) + w[10];
+                const float wy2 = ((p2[0] * w[1] + p2[1] * w[4]) + p2[2] * w[7]) + w[10];
+                const float *cam = in.view->camera.position;
+                const float cam_y = cam[1];
+                const bool above = wy0 > cam_y && wy1 > cam_y && wy2 > cam_y;
+                if (!above) {
+                    const float wx0 = ((p0[0] * w[0] + p0[1] * w[3]) + p0[2] * w[6]) + w[9];
+                    const float wz0 = ((p0[0] * w[2] + p0[1] * w[5]) + p0[2] * w[8]) + w[11];
+                    const float sign = (i & 1u) ? -1.0f : 1.0f;
+                    const float ox = sign * world[0], oy = sign * world[1], oz = sign * world[2];
+                    const float dot = ((cam[0] - wx0) * ox + (cam[1] - wy0) * oy) + (cam[2] - wz0) * oz;
+                    const bool below_all = wy0 <= cam_y && wy1 <= cam_y && wy2 <= cam_y;
+                    const float len2 = horiz2 + vert2;
+                    if (dot > 0.0f && (below_all || 0.0625f * len2 <= dot * dot))
+                        continue;
+                }
+            }
         }
         if (all & (4u | 8u)) {
             const float nx = (n[0] * m[0] + n[1] * m[4]) + n[2] * m[8];
@@ -2829,9 +2843,11 @@ uint32_t card_add_view(zr_vstage::Frame &cf, const ZrViewParams &view) {
     uint32_t *w = &cf.views[at];
     card_put(w, view.screen_scale, 3);
     card_put(w + 3, view.screen_offset, 3);
-    /* The draw origin as stage_positions takes it. */
+    /* The draw origin as stage_positions takes it, followed by the view's world camera position. */
     w[6] = static_cast<uint32_t>(static_cast<int32_t>(view.draw_origin[0] * 16.0f));
     w[7] = static_cast<uint32_t>(static_cast<int32_t>(view.draw_origin[1] * 16.0f));
+    card_put(w + 8, view.camera.position, 3);
+    w[11] = 0u;
     return index;
 }
 

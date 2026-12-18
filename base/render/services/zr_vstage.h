@@ -46,7 +46,7 @@
 
 namespace zr_vstage {
 
-const uint32_t kViewWords = 8;
+const uint32_t kViewWords = 12;
 const uint32_t kItemWords = 56;
 const uint32_t kRunWords = 8;
 const uint32_t kItemExtraWords = 72;
@@ -120,7 +120,7 @@ enum {
     /* The normals' matrix of the world matrix, the transpose of its inverse: 3 rows of 3. */
     kItemNormalMatrix = 44,
     kItemKey = 53, /* ZrDrawItem.key, low word first */
-    kItemCameraY = 55
+    kItemCameraY = 55 /* unused; world camera position lives in the view record */
 };
 /* Bits of an item's flags. The program is the ColorProgram of zr_scene.cpp, the blend 1 for
  * colors and 2 for positions and normals, the joint mode that of the block. */
