@@ -250,6 +250,136 @@ int t_table_import(ZfsSystem *files, const ZGameTableCell *cells, int count,
     return Z_OK;
 }
 
+bool t_accept_file(ZfsSystem *files, const char *path) {
+    if (!files || !path)
+        return false;
+    static const char kPrefix[] = "data\\movie\\mpeg2\\";
+    static const char kSuffix[] = ".cap";
+    const size_t prefix_len = sizeof(kPrefix) - 1;
+    const size_t suffix_len = sizeof(kSuffix) - 1;
+    std::string p(path);
+    std::string lower = p;
+    for (char &c : lower)
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    if (lower.size() <= prefix_len + suffix_len || lower.rfind(kPrefix, 0) != 0 ||
+        lower.compare(lower.size() - suffix_len, suffix_len, kSuffix) != 0)
+        return false;
+    const std::string name = p.substr(prefix_len, p.size() - prefix_len - suffix_len);
+    if (name.empty() || name.find('\\') != std::string::npos || name.find('/') != std::string::npos)
+        return false;
+    const std::string pss = "data\\movie\\mpeg2\\" + name + ".pss";
+    ZfsFile *f = zfs_open(files, pss.c_str());
+    if (!f)
+        return false;
+    zfs_close(f);
+    return true;
+}
+
+int t_check_file(ZfsSystem *files, const char *path, const void *data, size_t size,
+                 void (*replace)(void *user, const void *data, size_t size), void *user, char *note, size_t note_size,
+                 char *error, size_t error_size) {
+    (void)files;
+    if (!path)
+        return Z_OK;
+    std::string lower(path);
+    for (char &c : lower)
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    if (lower.size() < 4 || lower.compare(lower.size() - 4, 4, ".cap") != 0)
+        return Z_OK;
+    const uint8_t *bytes = static_cast<const uint8_t *>(data);
+    for (size_t i = 0; i < size; i++) {
+        if (bytes[i] == 0) {
+            std::snprintf(error, error_size, "contains NUL byte");
+            return Z_ERROR_FORMAT;
+        }
+    }
+    std::string converted;
+    bool did_convert = false;
+    for (size_t i = 0; i < size; i++) {
+        if (bytes[i] == 0xC3 && i + 1 < size && bytes[i + 1] == 0xA9) {
+            converted += "#28";
+            i++;
+            did_convert = true;
+        } else {
+            converted.push_back(static_cast<char>(bytes[i]));
+        }
+    }
+    if (did_convert) {
+        bytes = reinterpret_cast<const uint8_t *>(converted.data());
+        size = converted.size();
+    }
+    bool has_prev = false;
+    int64_t prev_time = 0;
+    size_t pos = 0;
+    int line_no = 0;
+    while (pos < size) {
+        line_no++;
+        const size_t line_start = pos;
+        while (pos < size && bytes[pos] != '\r' && bytes[pos] != '\n')
+            pos++;
+        const size_t line_end = pos;
+        if (pos < size)
+            pos += (bytes[pos] == '\r' && pos + 1 < size && bytes[pos + 1] == '\n') ? 2 : 1;
+        if (line_start == line_end || bytes[line_start] == ';')
+            continue;
+        size_t p = line_start;
+        if (bytes[p] < '0' || bytes[p] > '9') {
+            std::snprintf(error, error_size, "line %d: missing timestamp", line_no);
+            return Z_ERROR_FORMAT;
+        }
+        int colons = 0;
+        int64_t frames = 0;
+        for (;;) {
+            if (p >= line_end || bytes[p] < '0' || bytes[p] > '9') {
+                std::snprintf(error, error_size, "line %d: invalid timestamp", line_no);
+                return Z_ERROR_FORMAT;
+            }
+            int64_t value = 0;
+            while (p < line_end && bytes[p] >= '0' && bytes[p] <= '9') {
+                if (value < 1000000)
+                    value = value * 10 + (bytes[p] - '0');
+                p++;
+            }
+            frames += value;
+            if (p < line_end && bytes[p] == ':') {
+                colons++;
+                if (colons > 2) {
+                    std::snprintf(error, error_size, "line %d: too many colons", line_no);
+                    return Z_ERROR_FORMAT;
+                }
+                const int64_t scaled = frames * 15;
+                frames = colons == 1 ? scaled * 4 : scaled * 2;
+                p++;
+                continue;
+            }
+            break;
+        }
+        if (p < line_end && bytes[p] != ' ' && bytes[p] != '\t') {
+            std::snprintf(error, error_size, "line %d: invalid timestamp", line_no);
+            return Z_ERROR_FORMAT;
+        }
+        if (frames >= 65535) {
+            std::snprintf(error, error_size, "line %d: timestamp out of range", line_no);
+            return Z_ERROR_FORMAT;
+        }
+        if (has_prev && frames < prev_time) {
+            std::snprintf(error, error_size, "line %d: backwards timestamp", line_no);
+            return Z_ERROR_FORMAT;
+        }
+        prev_time = frames;
+        has_prev = true;
+    }
+    if (did_convert) {
+        if (replace)
+            replace(user, converted.data(), converted.size());
+        if (note && note_size)
+            std::snprintf(note, note_size, "converted raw UTF-8");
+    }
+    return Z_OK;
+}
+
 const ZGameModding kModding = {3,
                                t_is_container,
                                t_split,
@@ -262,7 +392,9 @@ const ZGameModding kModding = {3,
                                t_text_import,
                                t_glyph_patch,
                                t_table_export,
-                               t_table_import};
+                               t_table_import,
+                               t_accept_file,
+                               t_check_file};
 
 const ZGameDiscSpec kDiscs[] = {{"disc 1", "BOOT", "TEST-00001", 59940, nullptr, nullptr, nullptr}};
 
@@ -357,7 +489,8 @@ int main(int argc, char **argv) {
                {"data\\plain.txt", "some words"},
                {"data\\script.bin", "first line\nsecond line\n"},
                {"data\\font.bin", "the font"},
-               {"data\\stats.bin", std::string("\x0a\x14\x1e\x28\x32\x3c", 6)}});
+               {"data\\stats.bin", std::string("\x0a\x14\x1e\x28\x32\x3c", 6)},
+               {"data\\movie\\mpeg2\\intro.pss", "PSS movie"}});
     make_pack(packs / "render.zpk", ZPK_KIND_RENDER,
               {{hex, make_twin(key, 2)}, {"twin:data\\pic.xtx", std::string(reinterpret_cast<char *>(key), 16)}});
     const std::vector<std::string> common = {"--data-dir", (root / "user").string(), "--pack",
@@ -752,6 +885,74 @@ int main(int argc, char **argv) {
         CHECK_TEXT(read_entry(files, "data\\stats.bin"), std::string("\x0b\x15\x1e\x4d\x32\x3c", 6));
         zfs_destroy(files);
         zmod_list_destroy(list);
+    }
+
+    /* companion cutscene captions (.cap): accepted when matching .pss exists, copied by diff,
+     * validated by check (and rejected when .pss is absent or syntax is malformed). */
+    {
+        const std::string good_cap =
+            "; Intro subtitles\r\n\r\n00:00:15 Hello\\nWorld\r\n00:02:00 \r\n180 Third line\r\n";
+        const fs::path cap_tree = root / "cap_tree";
+        write_text(cap_tree / "files" / "data" / "movie" / "mpeg2" / "intro.cap", good_cap);
+        write_text(cap_tree / "files" / "data" / "movie" / "mpeg2" / "missing.cap", good_cap);
+        const fs::path cap_mod = root / "cap_mod";
+        ZTEST_CHECK_EQ(run({"diff", cap_tree.string(), cap_mod.string(), "--id", "caps"}, common), 0);
+        CHECK_TEXT(read_text(cap_mod / "files" / "data" / "movie" / "mpeg2" / "intro.cap"), good_cap);
+        ZTEST_CHECK(!fs::exists(cap_mod / "files" / "data" / "movie" / "mpeg2" / "missing.cap"));
+        ZTEST_CHECK_EQ(run({"check", cap_mod.string()}, common), 0);
+
+        /* packed .zpk with valid .cap also passes check */
+        const fs::path cap_zpk = root / "caps.zpk";
+        ZTEST_CHECK_EQ(run({"pack", cap_mod.string(), cap_zpk.string()}, common), 0);
+        ZTEST_CHECK_EQ(run({"check", cap_zpk.string()}, common), 0);
+
+        /* .cap for nonexistent .pss must fail check */
+        const fs::path bad_cap = root / "bad_cap";
+        auto reset_bad_cap = [&]() {
+            fs::remove_all(bad_cap, ec);
+            write_text(bad_cap / "mod.toml", "id = \"badcap\"\nname = \"Bad Cap\"\nversion = \"1\"\ngame = \"t1\"\n");
+        };
+        reset_bad_cap();
+        write_text(bad_cap / "files" / "data" / "movie" / "mpeg2" / "missing.cap", good_cap);
+        ZTEST_CHECK_EQ(run({"check", bad_cap.string()}, common), 1);
+
+        /* .cap in a subdirectory under mpeg2/ must fail check */
+        reset_bad_cap();
+        write_text(bad_cap / "files" / "data" / "movie" / "mpeg2" / "sub" / "intro.cap", good_cap);
+        ZTEST_CHECK_EQ(run({"check", bad_cap.string()}, common), 1);
+
+        /* malformed .cap: backwards timestamp */
+        reset_bad_cap();
+        write_text(bad_cap / "files" / "data" / "movie" / "mpeg2" / "intro.cap",
+                   "00:02:00 Second\n00:01:00 First\n");
+        ZTEST_CHECK_EQ(run({"check", bad_cap.string()}, common), 1);
+
+        /* malformed .cap: timestamp >= 65535 (16-bit end sentinel) */
+        reset_bad_cap();
+        write_text(bad_cap / "files" / "data" / "movie" / "mpeg2" / "intro.cap", "65535 Too late\n");
+        ZTEST_CHECK_EQ(run({"check", bad_cap.string()}, common), 1);
+        reset_bad_cap();
+        write_text(bad_cap / "files" / "data" / "movie" / "mpeg2" / "intro.cap", "36:24:15 Too late\n");
+        ZTEST_CHECK_EQ(run({"check", bad_cap.string()}, common), 1);
+
+        /* malformed .cap: missing timestamp on a non-comment line */
+        reset_bad_cap();
+        write_text(bad_cap / "files" / "data" / "movie" / "mpeg2" / "intro.cap",
+                   "; comment\n00:01:00 First\nNo timestamp here\n");
+        ZTEST_CHECK_EQ(run({"check", bad_cap.string()}, common), 1);
+
+        /* raw UTF-8 in .cap: zmod check converts and rewrites the file in a mod folder */
+        reset_bad_cap();
+        const fs::path utf8_cap = bad_cap / "files" / "data" / "movie" / "mpeg2" / "intro.cap";
+        write_text(utf8_cap, "00:01:00 C'est l'\xC3\xA9t\xC3\xA9\n");
+        ZTEST_CHECK_EQ(run({"check", bad_cap.string()}, common), 0);
+        CHECK_TEXT(read_text(utf8_cap), "00:01:00 C'est l'#28t#28\n");
+
+        /* malformed .cap: embedded NUL byte */
+        reset_bad_cap();
+        write_text(bad_cap / "files" / "data" / "movie" / "mpeg2" / "intro.cap",
+                   std::string("00:01:00 Hi\0there\n", 18));
+        ZTEST_CHECK_EQ(run({"check", bad_cap.string()}, common), 1);
     }
 
     ZTEST_CHECK_EQ(run({"nonsense"}, common), 2);

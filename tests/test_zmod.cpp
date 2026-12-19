@@ -113,7 +113,7 @@ int test_import_forms(ZfsSystem *files, const char *path, const void *data, size
 
 const ZGameModding kModding = {7,       test_is_container, test_split, test_join, test_feeds_twins, test_build_twins,
                                nullptr, test_import_forms, nullptr,    nullptr,   nullptr,          nullptr,
-                               nullptr};
+                               nullptr, nullptr,           nullptr};
 
 void make_pack(const fs::path &path, uint32_t kind, const std::vector<std::pair<std::string, std::string>> &entries) {
     fs::create_directories(path.parent_path());

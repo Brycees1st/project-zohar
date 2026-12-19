@@ -341,6 +341,18 @@ typedef struct ZGameModding {
                         void (*file)(void *user, const char *key, const void *data, size_t size),
                         void (*problem)(void *user, int cell, const char *text), void *user, char *error,
                         size_t error_size);
+    /* Optional companion files that the game probes at runtime even when absent from the base
+     * packs (e.g. Episode I movie captions data\movie\mpeg2\<name>.cap beside <name>.pss).
+     * Returns true when path is a valid game file location given the mounted base files. May be null. */
+    bool (*accept_file)(ZfsSystem *files, const char *path);
+    /* Optional content validator for raw whole files in a mod (called by zmod check on accepted
+     * files). When the validator normalizes the content (e.g. raw UTF-8 converted to the game's
+     * font encoding), it writes the converted bytes through replace (if non-null) and puts a
+     * warning message in note (if non-null). Returns Z_OK when valid, or a negative ZError with a
+     * reason in error. May be null. */
+    int (*check_file)(ZfsSystem *files, const char *path, const void *data, size_t size,
+                      void (*replace)(void *user, const void *data, size_t size), void *user, char *note,
+                      size_t note_size, char *error, size_t error_size);
 } ZGameModding;
 
 /* The outcome of a field quick heal (ZGameRunArgs.quick_heal_notice). */

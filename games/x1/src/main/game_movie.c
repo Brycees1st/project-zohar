@@ -27,6 +27,9 @@
 #include "x1_movie.h"
 #include "x1_text.h"
 
+#include <stdlib.h>
+#include <string.h>
+
 #define MOVIE_FLAG_SKIP_ALL 0x10000000
 #define PAD_BUTTON_SKIP PAD_TRIANGLE
 #define PAD_BUTTON_REPLAY PAD_CIRCLE
@@ -84,7 +87,7 @@ extern void x1_xglRenderClearDepth(void);
 extern void x1_PartyTimePauseStart(void);
 static char *caption_nextline(char *x1_cursor);
 static char *caption_getparam(char *x1_cursor, int *time, char *out);
-static void caption_convert(char *text);
+static void caption_convert(char *text, int size);
 
 const char x1_movieCaptionControl[] =
     /* Text: {effect 3}{style 3}{line height 13}{char width 8}{spacing 0,0} */
@@ -163,32 +166,27 @@ static void movie_skip(int *mode) {
     }
 }
 
-/* Skips line breaks and ';' markers after a caption entry and returns the start of the next line. */
+/* Skips line breaks and ';' comment lines and returns the start of the next line. */
 static char *caption_nextline(char *x1_cursor) {
-    char character;
-
-    do {
-        if (*x1_cursor != '\r' && *x1_cursor != '\n') {
-            if (*x1_cursor != ';') {
-                break;
-            }
+    for (;;) {
+        if (*x1_cursor == '\r' || *x1_cursor == '\n') {
             x1_cursor++;
+            continue;
         }
-        for (;;) {
-            character = *x1_cursor++;
-            if (character == '\r' || character == '\n') {
-                if (*x1_cursor != '\r' && *x1_cursor != '\n' && *x1_cursor != ';') {
-                    break;
-                }
+        if (*x1_cursor == ';') {
+            while (*x1_cursor != 0 && *x1_cursor != '\r' && *x1_cursor != '\n') {
+                x1_cursor++;
             }
+            continue;
         }
-    } while (0);
+        break;
+    }
     return x1_cursor;
 }
 
 /*
- * Reads one caption entry: an optional time stamp (minutes:seconds:frames, or minutes and
- * seconds), then the text up to CR, LF or a backslash, which starts a further line.
+ * Reads one caption entry: an optional time stamp (minutes:seconds:frames, minutes and seconds,
+ * or frames), then the text up to CR, LF or a backslash, which starts a further line.
  * The text goes to out after a two-byte header; *time gets the stamp in frames, or -1.
  * Returns the start of the next entry.
  */
@@ -198,6 +196,7 @@ static char *caption_getparam(char *x1_cursor, int *time, char *out) {
     int value;
     int scaled;
     int width;
+    int half;
     char ch;
     char *text;
 
@@ -207,21 +206,38 @@ static char *caption_getparam(char *x1_cursor, int *time, char *out) {
         for (;;) {
             value = 0;
             while ((unsigned)((unsigned char)caption_peek(x1_cursor) - '0') < 10) {
-                value = value * 10 + *x1_cursor++ - '0';
-            }
-            frames += value;
-            if (*x1_cursor == ':') {
-                colons++;
-                scaled = frames * 15;
-                frames = scaled * 2;
-                if (colons == 1) {
-                    frames = scaled * 4;
+                if (value < 65535) {
+                    value = value * 10 + *x1_cursor - '0';
                 }
                 x1_cursor++;
             }
-            if (*x1_cursor == ' ' || *x1_cursor == '\t') {
+            if (frames < 65535) {
+                frames += value;
+                if (frames > 65535) {
+                    frames = 65535;
+                }
+            }
+            if (*x1_cursor == ':') {
+                colons++;
+                if (frames < 65535) {
+                    scaled = frames * 15;
+                    frames = scaled * 2;
+                    if (colons == 1) {
+                        frames = scaled * 4;
+                    }
+                    if (frames > 65535) {
+                        frames = 65535;
+                    }
+                }
+                x1_cursor++;
+                continue;
+            }
+            if (*x1_cursor == ' ' || *x1_cursor == '\t' || *x1_cursor == '\r' || *x1_cursor == '\n' ||
+                *x1_cursor == 0) {
                 break;
             }
+            /* Skip any unexpected character inside a timestamp so malformed input cannot hang. */
+            x1_cursor++;
         }
         while (*x1_cursor == ' ' || *x1_cursor == '\t') {
             x1_cursor++;
@@ -229,16 +245,28 @@ static char *caption_getparam(char *x1_cursor, int *time, char *out) {
         for (;;) {
             out += 2;
             text = out;
-            ch = *x1_cursor++;
-            while (ch != '\\' && ch != '\r' && ch != '\n') {
-                *out++ = ch;
-                ch = *x1_cursor++;
+            while (*x1_cursor != 0 && *x1_cursor != '\\' && *x1_cursor != '\r' && *x1_cursor != '\n') {
+                *out++ = *x1_cursor++;
             }
             *out = 0;
             width = x1_xglFontGetStringWidth(text);
+            half = width / 2;
+            if (half < 0) {
+                half = 0;
+            } else if (half > 254) {
+                half = 254;
+            }
             text[-2] = 1;
-            text[-1] = ~(width / 2);
+            text[-1] = (char)~half;
+            ch = *x1_cursor;
             if (ch != '\\') {
+                if (ch == '\r' || ch == '\n') {
+                    x1_cursor++;
+                }
+                break;
+            }
+            x1_cursor++;
+            if (*x1_cursor == 0) {
                 break;
             }
             x1_cursor++;
@@ -253,26 +281,50 @@ static char *caption_getparam(char *x1_cursor, int *time, char *out) {
     return caption_nextline(x1_cursor);
 }
 
-/* Converts a caption file in place: each entry gets its time stamp before its text, and the list ends at the first
- * entry without one. */
-static void caption_convert(char *text) {
+/* Converts a caption file into the runtime format in text: each entry gets its time stamp before
+ * its text, and the list ends at the first entry without one. Parses from a NUL-terminated copy
+ * of size bytes so sector-aligned files never overrun and short headers cannot overwrite unread
+ * source bytes. */
+static void caption_convert(char *text, int size) {
+    char *copy;
     char *src;
+    char *dst;
     int time;
 
-    src = text;
-    x1_xglFontGetStringWidth(x1_movieCaptionControl);
-    if (*text == ';') {
-        src = caption_nextline(text);
+    if (size <= 0) {
+        text[0] = 0;
+        text[1] = (char)0xFF;
+        text[2] = (char)0xFF;
+        text[3] = 0;
+        return;
     }
-    *text++ = 0;
+    copy = (char *)malloc((size_t)size + 1);
+    if (copy == 0) {
+        text[0] = 0;
+        text[1] = (char)0xFF;
+        text[2] = (char)0xFF;
+        text[3] = 0;
+        return;
+    }
+    memcpy(copy, text, (size_t)size);
+    copy[size] = 0;
+    x1_xglFontGetStringWidth(x1_movieCaptionControl);
+    src = caption_nextline(copy);
+    dst = text;
+    *dst++ = 0;
     do {
-        src = caption_getparam(src, &time, text + 2);
-        text[0] = time;
-        text[1] = time >> 8;
-        text += 2;
-        while (*text++ != 0) {
+        src = caption_getparam(src, &time, dst + 2);
+        if (time >= 65535) {
+            time = -1;
+            dst[2] = 0;
+        }
+        dst[0] = (char)time;
+        dst[1] = (char)(time >> 8);
+        dst += 2;
+        while (*dst++ != 0) {
         }
     } while (time >= 0);
+    free(copy);
 }
 
 /* Plays the movie name with its caption track. Handles pause (START), skip and replay, and the skip-all combo. */
@@ -329,12 +381,12 @@ void x1_GameMpeg2Play(char *name, int mode) {
                     }
                 }
             }
-            /* Read the caption file into text and convert it in place; a failed read leaves size 0. */
+            /* Read the caption file into text and convert it; a failed or empty read leaves size 0. */
             size = x1_xglCdReadFile(text, text, 0, 0);
-            if (size < 0) {
+            if (size <= 0) {
                 size = 0;
             } else {
-                caption_convert(text);
+                caption_convert(text, size);
             }
             x1_xglMpeg2InfoInit2(&mpeg, text + ((size + 63) & ~63), MOVIE_MPEG_CD_RING_SIZE);
             if (size == 0) {

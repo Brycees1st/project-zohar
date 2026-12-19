@@ -317,4 +317,6 @@ extern "C" const ZGameModding x2_game_modding = {
     x2::hook_glyph_patch,
     x2::table_export,
     x2::table_import,
+    nullptr,
+    nullptr,
 };

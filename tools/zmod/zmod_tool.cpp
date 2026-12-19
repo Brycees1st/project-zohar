@@ -1368,7 +1368,7 @@ Item classify(const Context &c, const View &view, const std::string &key) {
         it.kind = Kind::Member;
         return it;
     }
-    if (view_has(view, key))
+    if (view_has(view, key) || (c.modding && c.modding->accept_file && c.modding->accept_file(view.files, key.c_str())))
         it.kind = Kind::Whole;
     else if (lower_text(key).rfind("text\\", 0) == 0)
         it.kind = Kind::Text;
@@ -1782,7 +1782,47 @@ int command_check(const Context &c) {
         by_kind[it.kind]++;
         std::vector<uint8_t> data;
         switch (it.kind) {
-        case Kind::Whole:
+        case Kind::Whole: {
+            if (c.modding && c.modding->check_file) {
+                if (!read_mod_entry(info, f.key, f.place, data)) {
+                    errors.push_back(f.place + ": it cannot be read");
+                    break;
+                }
+                std::vector<uint8_t> converted;
+                bool has_converted = false;
+                auto on_replace = [](void *user, const void *bytes, size_t size) {
+                    auto *pair = static_cast<std::pair<std::vector<uint8_t> *, bool *> *>(user);
+                    const auto *p = static_cast<const uint8_t *>(bytes);
+                    pair->first->assign(p, p + size);
+                    *pair->second = true;
+                };
+                std::pair<std::vector<uint8_t> *, bool *> ctx(&converted, &has_converted);
+                char note[512] = "";
+                char why[512] = "";
+                if (c.modding->check_file(view.files, f.key.c_str(), data.data(), data.size(), on_replace, &ctx, note,
+                                          sizeof(note), why, sizeof(why)) != Z_OK) {
+                    errors.push_back(f.place + ": " +
+                                     (why[0] ? std::string(why) : std::string("the file is not valid")));
+                } else if (has_converted) {
+                    const std::string msg = note[0] ? std::string(note) : std::string("file content was normalized");
+                    if (!info.pack) {
+                        const fs::path target = fs::path(info.path) / fs::path(f.place);
+                        if (!write_disk(target, converted.data(), converted.size())) {
+                            errors.push_back(f.place + ": " + msg + ", but the file could not be written");
+                        } else {
+                            notes.push_back(f.place + ": " + msg + " (file updated)");
+                        }
+                    } else {
+                        notes.push_back(f.place + ": " + msg +
+                                        " (packed mod was not modified; run zmod check on the mod folder before "
+                                        "packing)");
+                    }
+                } else if (note[0]) {
+                    notes.push_back(f.place + ": " + std::string(note));
+                }
+            }
+            break;
+        }
         case Kind::TwinData: break;
         case Kind::Member: {
             if (!view_has(view, it.container)) {
