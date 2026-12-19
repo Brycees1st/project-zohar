@@ -488,6 +488,9 @@ typedef struct ZGameRunArgs {
     /* Extra horizontal margin in console pixels (0..4) added on each side of proportional glyph
      * quads (clamped to the glyph's cell) without changing cursor advance (mod.toml: font_margin). */
     int font_margin;
+    /* Opacity percentage (0..100, 0 = off) for a soft-edged dark background band behind Episode I
+     * cutscene .cap captions, centered over the NTSC-U burnt-in subtitle area (mod.toml: caption_background). */
+    int caption_background;
 } ZGameRunArgs;
 
 /* The picture additions of ZGameModule.picture_additions. */

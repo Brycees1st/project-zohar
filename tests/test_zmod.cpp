@@ -348,6 +348,19 @@ int main(int argc, char **argv) {
         ZTEST_CHECK_STR(m.author, "Someone");
         ZTEST_CHECK_EQ(m.font_shadow, 0);
         ZTEST_CHECK_EQ(m.font_margin, -1);
+        ZTEST_CHECK_EQ(m.caption_background, -1);
+        const std::string with_cap_bg = good + "caption_background = true\n";
+        ZTEST_CHECK_EQ(zmod_parse_manifest(with_cap_bg.data(), with_cap_bg.size(), &m, error, sizeof(error)), Z_OK);
+        ZTEST_CHECK_EQ(m.caption_background, 85);
+        const std::string no_cap_bg = good + "caption_background = false\n";
+        ZTEST_CHECK_EQ(zmod_parse_manifest(no_cap_bg.data(), no_cap_bg.size(), &m, error, sizeof(error)), Z_OK);
+        ZTEST_CHECK_EQ(m.caption_background, 0);
+        const std::string pct_cap_bg = good + "caption_background = 75\n";
+        ZTEST_CHECK_EQ(zmod_parse_manifest(pct_cap_bg.data(), pct_cap_bg.size(), &m, error, sizeof(error)), Z_OK);
+        ZTEST_CHECK_EQ(m.caption_background, 75);
+        const std::string full_cap_bg = good + "caption_background = 100\n";
+        ZTEST_CHECK_EQ(zmod_parse_manifest(full_cap_bg.data(), full_cap_bg.size(), &m, error, sizeof(error)), Z_OK);
+        ZTEST_CHECK_EQ(m.caption_background, 100);
         const std::string no_shadow = good + "font_shadow = false\n";
         ZTEST_CHECK_EQ(zmod_parse_manifest(no_shadow.data(), no_shadow.size(), &m, error, sizeof(error)), Z_OK);
         ZTEST_CHECK_EQ(m.font_shadow, -1);
@@ -375,6 +388,9 @@ int main(int argc, char **argv) {
             "id = \"a\"\nname = \"a\"\nversion = \"1\"\ngame = \"x1\"\nfont_margin = 5\n",      /* out of range */
             "id = \"a\"\nname = \"a\"\nversion = \"1\"\ngame = \"x1\"\nfont_margin = \"2\"\n",  /* not int */
             "id = \"a\"\nname = \"a\"\nversion = \"1\"\ngame = \"x1\"\nfont_margin = 1.5\n",    /* float */
+            "id = \"a\"\nname = \"a\"\nversion = \"1\"\ngame = \"x1\"\ncaption_background = \"yes\"\n", /* not bool/int */
+            "id = \"a\"\nname = \"a\"\nversion = \"1\"\ngame = \"x1\"\ncaption_background = -1\n",    /* negative */
+            "id = \"a\"\nname = \"a\"\nversion = \"1\"\ngame = \"x1\"\ncaption_background = 101\n",   /* out of range */
             "id = \"a\" name",                                              /* not TOML */
         };
         for (const char *text : bad) {
@@ -387,30 +403,37 @@ int main(int argc, char **argv) {
         ZTEST_CHECK_EQ(zmod_parse_manifest(long_name.data(), long_name.size(), &m, error, sizeof(error)),
                        Z_ERROR_FORMAT);
 
-        /* Priority resolution of font_shadow and font_margin across active mods. */
+        /* Priority resolution of font_shadow, font_margin and caption_background across active mods. */
         const fs::path fs_mods = root / "font-shadow-mods";
-        write_file(fs_mods / "off" / "mod.toml", manifest("off", "x1") + "font_shadow = false\nfont_margin = 2\n");
+        write_file(fs_mods / "off" / "mod.toml",
+                   manifest("off", "x1") + "font_shadow = false\nfont_margin = 2\ncaption_background = true\n");
         write_file(fs_mods / "neutral" / "mod.toml", manifest("neutral", "x1"));
-        write_file(fs_mods / "on" / "mod.toml", manifest("on", "x1") + "font_shadow = true\nfont_margin = 0\n");
+        write_file(fs_mods / "on" / "mod.toml",
+                   manifest("on", "x1") + "font_shadow = true\nfont_margin = 0\ncaption_background = false\n");
         write_file(fs_mods / "wide" / "mod.toml", manifest("wide", "x1") + "font_margin = 4\n");
         ZmodList *fs_list = zmod_list_create();
         ZTEST_CHECK(zmod_list_font_shadow(fs_list));
         ZTEST_CHECK_EQ(zmod_list_font_margin(fs_list), 0);
+        ZTEST_CHECK_EQ(zmod_list_caption_background(fs_list), 0);
         ZTEST_CHECK_EQ(zmod_list_add(fs_list, (fs_mods / "off").string().c_str(), "x1"), Z_OK);
         ZTEST_CHECK(!zmod_list_font_shadow(fs_list));
         ZTEST_CHECK_EQ(zmod_list_font_margin(fs_list), 2);
-        /* A higher mod that leaves font_shadow/font_margin unspecified keeps the lower mod's settings. */
+        ZTEST_CHECK_EQ(zmod_list_caption_background(fs_list), 85);
+        /* A higher mod that leaves font_shadow/font_margin/caption_background unspecified keeps the lower mod's settings. */
         ZTEST_CHECK_EQ(zmod_list_add(fs_list, (fs_mods / "neutral").string().c_str(), "x1"), Z_OK);
         ZTEST_CHECK(!zmod_list_font_shadow(fs_list));
         ZTEST_CHECK_EQ(zmod_list_font_margin(fs_list), 2);
-        /* A higher mod that explicitly sets font_shadow = true / font_margin = 0 overrides them. */
+        ZTEST_CHECK_EQ(zmod_list_caption_background(fs_list), 85);
+        /* A higher mod that explicitly sets font_shadow = true / font_margin = 0 / caption_background = false overrides them. */
         ZTEST_CHECK_EQ(zmod_list_add(fs_list, (fs_mods / "on").string().c_str(), "x1"), Z_OK);
         ZTEST_CHECK(zmod_list_font_shadow(fs_list));
         ZTEST_CHECK_EQ(zmod_list_font_margin(fs_list), 0);
-        /* A higher mod that sets font_margin = 4 overrides 0 without affecting font_shadow. */
+        ZTEST_CHECK_EQ(zmod_list_caption_background(fs_list), 0);
+        /* A higher mod that sets font_margin = 4 overrides 0 without affecting font_shadow or caption_background. */
         ZTEST_CHECK_EQ(zmod_list_add(fs_list, (fs_mods / "wide").string().c_str(), "x1"), Z_OK);
         ZTEST_CHECK(zmod_list_font_shadow(fs_list));
         ZTEST_CHECK_EQ(zmod_list_font_margin(fs_list), 4);
+        ZTEST_CHECK_EQ(zmod_list_caption_background(fs_list), 0);
         zmod_list_destroy(fs_list);
     }
 

@@ -302,7 +302,7 @@ int mods_prepare_layer(const ZGameModule *game, const ZmodList *mods, const std:
 
 int mods_mount_session(ZfsSystem *files, const ZGameModule *game, const char *active,
                        const std::vector<std::string> &command_line, const std::string &main_pack, int log_channel,
-                       bool *font_shadow_out, int *font_margin_out) {
+                       bool *font_shadow_out, int *font_margin_out, int *caption_background_out) {
     ZmodList *mods = mods_active(game, active, command_line, log_channel);
     const int mounted = zmod_mount(files, mods, log_channel);
     const bool font_shadow = zmod_list_font_shadow(mods);
@@ -317,6 +317,13 @@ int mods_mount_session(ZfsSystem *files, const ZGameModule *game, const char *ac
         zlog_write(log_channel, ZLOG_INFO,
                    "mods: proportional glyph margin set to %d px by mod.toml (font_margin = %d)", font_margin,
                    font_margin);
+    const int caption_background = zmod_list_caption_background(mods);
+    if (caption_background_out)
+        *caption_background_out = caption_background;
+    if (caption_background > 0)
+        zlog_write(log_channel, ZLOG_INFO,
+                   "mods: cutscene caption background band enabled at %d%% opacity by mod.toml (caption_background = %d)",
+                   caption_background, caption_background);
     if (mounted > 0) {
         mods_log_conflicts(game, mods, files, log_channel);
         /* The layer's progress on the log, at each stage and every tenth of it. */

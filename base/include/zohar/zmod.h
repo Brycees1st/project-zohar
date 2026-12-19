@@ -172,7 +172,10 @@ void zmod_table_format(const char *const *cells, int count, bool header,
  * own clean outline into the PNG).
  * font_margin is an optional integer (0..4): -1 = unspecified (keep game default), 0..4 = extra
  * horizontal margin in console pixels added on each side of proportional glyph quads (clamped to
- * the glyph's cell) without changing cursor advance. */
+ * the glyph's cell) without changing cursor advance.
+ * caption_background is an optional boolean or integer (0..100): -1 = unspecified (default 0/off),
+ * 0 = false/off, 1..100 = opacity percentage for a soft-edged dark band behind Episode I cutscene
+ * .cap captions over the NTSC-U burnt-in subtitle area (true maps to 85). */
 typedef struct ZmodManifest {
     char id[64];
     char name[128];
@@ -182,6 +185,7 @@ typedef struct ZmodManifest {
     char description[1024];
     int font_shadow;
     int font_margin;
+    int caption_background;
 } ZmodManifest;
 
 typedef struct ZmodInfo {
@@ -229,6 +233,10 @@ bool zmod_list_font_shadow(const ZmodList *list);
  * priority): returns the value (0..4) of the highest valid mod that specifies font_margin, and 0
  * when none specifies it. */
 int zmod_list_font_margin(const ZmodList *list);
+/* Effective caption_background opacity (0..100) across an ordered list of active mods (lowest to
+ * highest priority): returns the value of the highest valid mod that specifies caption_background
+ * (true = 85, false = 0), and 0 when none specifies it. */
+int zmod_list_caption_background(const ZmodList *list);
 /* Reads the mod at path (zmod_read) and adds it at the end, valid or not. Returns zmod_read's result. */
 int zmod_list_add(ZmodList *list, const char *path, const char *game_id);
 /* Adds every folder and every .zpk directly inside folder, in the order of their names: the mods of

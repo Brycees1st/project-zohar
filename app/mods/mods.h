@@ -163,9 +163,11 @@ int mods_prepare_layer(const ZGameModule *game, const ZmodList *mods, const std:
  * font_shadow_out is given, writes the effective font_shadow flag from the mounted mods' manifests
  * (true unless the highest mod specifying font_shadow sets it to false). When font_margin_out is
  * given, writes the effective font_margin (0..4) from the mounted mods' manifests (0 when none
- * specifies it). Returns the number of mods mounted. */
+ * specifies it). When caption_background_out is given, writes the effective caption_background
+ * opacity (0..100, 0 when none specifies it). Returns the number of mods mounted. */
 int mods_mount_session(ZfsSystem *files, const ZGameModule *game, const char *active,
                        const std::vector<std::string> &command_line, const std::string &main_pack, int log_channel,
-                       bool *font_shadow_out = nullptr, int *font_margin_out = nullptr);
+                       bool *font_shadow_out = nullptr, int *font_margin_out = nullptr,
+                       int *caption_background_out = nullptr);
 
 #endif

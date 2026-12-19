@@ -327,6 +327,116 @@ static void caption_convert(char *text, int size) {
     free(copy);
 }
 
+/* Counts visible lines and finds the widest line (in console pixels) in a converted caption entry
+ * ({0x01, ~half} text [\n {0x01, ~half} text ...]). Returns 0 when empty or whitespace-only. */
+static int caption_visible_lines(const char *text, int *max_half_out) {
+    const unsigned char *p = (const unsigned char *)text;
+    int lines = 0;
+    int has_visible = 0;
+    int max_half = 0;
+
+    if (max_half_out != 0)
+        *max_half_out = 0;
+    if (p == 0 || *p == 0)
+        return 0;
+    for (;;) {
+        int half = 0;
+        if (p[0] == 1 && p[1] != 0) {
+            half = (int)(unsigned char)(~p[1]);
+            if (half > max_half)
+                max_half = half;
+            p += 2;
+        }
+        lines++;
+        while (*p != 0 && *p != '\n') {
+            if (*p > ' ')
+                has_visible = 1;
+            p++;
+        }
+        if (*p == 0)
+            break;
+        p++;
+    }
+    if (max_half_out != 0)
+        *max_half_out = max_half;
+    return has_visible ? lines : 0;
+}
+
+extern void x1_nmlModelDirectDraw(int mode, void (*draw)(void *user), void *user);
+
+typedef struct CaptionBandDraw {
+    int left_x;
+    int right_x;
+    int core_top;
+    int core_bottom;
+    int fade_x;
+    int fade_y;
+    int opacity_pct;
+} CaptionBandDraw;
+
+static CaptionBandDraw captionBandDraw;
+
+static void caption_band_emit(void *user) {
+    const CaptionBandDraw *band = (const CaptionBandDraw *)user;
+    x1_movie_draw_caption_band(band->left_x, band->right_x, band->core_top, band->core_bottom, band->fade_x,
+                               band->fade_y, band->opacity_pct);
+}
+
+/* Draws the active cutscene caption; when mod.toml enables caption_background, places a centered
+ * soft-edged dark band over the NTSC-U burnt-in subtitle zone (Y 345..396) and vertically centers
+ * the caption lines inside it. */
+static void caption_draw(const char *text) {
+    int opacity;
+    int lines;
+    int max_half;
+    int half_core;
+    int core_top;
+    int core_bottom;
+    int cap_y;
+
+    if (text == 0)
+        return;
+    opacity = x1_movie_caption_background();
+    if (opacity <= 0) {
+        x1_xglFontPrint(MOVIE_CAPTION_X, MOVIE_CAPTION_Y, MOVIE_TEXT_WHITE, x1_movieCaptionControl);
+        x1_xglFontPrintDirect((char *)text);
+        return;
+    }
+    lines = caption_visible_lines(text, &max_half);
+    if (lines <= 0)
+        return;
+    /* Cover the NTSC-U burnt-in subtitle title-safe span (368 px wide, x = 72..440) and widen if
+     * the replacement caption line itself is wider. */
+    half_core = max_half + 10;
+    if (half_core < 184)
+        half_core = 184;
+    if (half_core > 240)
+        half_core = 240;
+    if (lines == 1) {
+        core_top = 345;
+        core_bottom = 394;
+        cap_y = 358;
+    } else if (lines == 2) {
+        core_top = 345;
+        core_bottom = 394;
+        cap_y = 345;
+    } else {
+        core_top = 326;
+        core_bottom = 402;
+        cap_y = 330;
+    }
+    captionBandDraw.left_x = 256 - half_core;
+    captionBandDraw.right_x = 256 + half_core;
+    captionBandDraw.core_top = core_top;
+    captionBandDraw.core_bottom = core_bottom;
+    captionBandDraw.fade_x = 32;
+    captionBandDraw.fade_y = 12;
+    captionBandDraw.opacity_pct = opacity;
+    x1_nmlModelDirectDraw(5, caption_band_emit, &captionBandDraw);
+    x1_xglFontPrint(MOVIE_CAPTION_X, cap_y, MOVIE_TEXT_WHITE, x1_movieCaptionControl);
+    x1_xglFontPrintDirect((char *)text);
+}
+
 /* Plays the movie name with its caption track. Handles pause (START), skip and replay, and the skip-all combo. */
 void x1_GameMpeg2Play(char *name, int mode) {
     XglMovieInfo mpeg;
@@ -408,8 +518,7 @@ void x1_GameMpeg2Play(char *name, int mode) {
                             fraction += pieces[0].dt + (count > 1 ? pieces[1].dt : 0.0f);
                             x1_xglMpeg2Show(&mpeg, fraction);
                             if (text != 0) {
-                                x1_xglFontPrint(MOVIE_CAPTION_X, MOVIE_CAPTION_Y, MOVIE_TEXT_WHITE, x1_movieCaptionControl);
-                                x1_xglFontPrintDirect(text);
+                                caption_draw(text);
                             }
                             x1_xglSleepFrame();
                             continue;
@@ -427,8 +536,7 @@ void x1_GameMpeg2Play(char *name, int mode) {
                         if (time >= 0 && mpeg.mpeg.frameCount >= time) {
                             text = (char *)(x1_cursor + 2);
                         }
-                        x1_xglFontPrint(MOVIE_CAPTION_X, MOVIE_CAPTION_Y, MOVIE_TEXT_WHITE, x1_movieCaptionControl);
-                        x1_xglFontPrintDirect(text);
+                        caption_draw(text);
                     }
                     if (status < 0) {
                         x1_xglRenderCopyDisp2Draw();

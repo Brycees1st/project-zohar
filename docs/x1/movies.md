@@ -103,6 +103,7 @@ Although neither retail disc ships `.cap` files, `x1_GameMpeg2Play` probes `data
 - Every other line must start with a timestamp (`MM:SS:FF`, `MM:SS`, or a frame count) followed by whitespace and the caption text (or nothing to clear the caption). Timestamps must be non-decreasing and strictly below 65,535 frames (the 16-bit end sentinel).
 - `\n` splits a caption across multiple lines; each line is centered horizontally and should measure under 510 pixels in the game's font. Embedded NUL bytes are rejected.
 - Captions use Episode I's native font encoding (`#00`–`#3f` / `#86` glyph escapes for accented Latin letters and em-dash, and two-byte EUC-JP for JIS X 0208 rows `0xa1`–`0xcf`, see [translations](translations.md#tags-of-episode-i)). If a `.cap` file is saved in raw UTF-8 (or with a UTF-8 BOM), `zmod check` automatically converts the supported characters to `#xx` / EUC-JP (updating the file in a mod folder and printing a warning note) and rejects characters absent from the font.
+- North American `.pss` cutscenes have English subtitles burnt into the video (`y = 345..396`). Adding `caption_background = true` (default 85% opacity) or an integer percentage `caption_background = 1..100` to `mod.toml` draws a centered dark band with soft gradients on all four sides over that region whenever a `.cap` caption is active and vertically centers the caption inside it, covering the burnt-in English lines cleanly without re-encoding the movies.
 
 ### Reports
 

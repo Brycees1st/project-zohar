@@ -452,6 +452,7 @@ int zmod_parse_manifest(const char *text, size_t size, ZmodManifest *out, char *
         return Z_ERROR_INVALID_ARGUMENT;
     *out = ZmodManifest();
     out->font_margin = -1;
+    out->caption_background = -1;
     const std::string source(text, size);
     toml_result_t result = toml_parse(source.c_str(), static_cast<int>(source.size()));
     if (!result.ok) {
@@ -507,6 +508,21 @@ int zmod_parse_manifest(const char *text, size_t size, ZmodManifest *out, char *
                 out->font_margin = static_cast<int>(font_margin.u.int64);
         }
     }
+    if (problem.empty()) {
+        toml_datum_t caption_bg = toml_seek(result.toptab, "caption_background");
+        if (caption_bg.type != TOML_UNKNOWN) {
+            if (caption_bg.type == TOML_BOOLEAN)
+                out->caption_background = caption_bg.u.boolean ? 85 : 0;
+            else if (caption_bg.type == TOML_INT64) {
+                if (caption_bg.u.int64 < 0 || caption_bg.u.int64 > 100)
+                    problem = "caption_background in mod.toml must be a boolean or an integer between 0 and 100";
+                else
+                    out->caption_background = static_cast<int>(caption_bg.u.int64);
+            } else {
+                problem = "caption_background in mod.toml must be a boolean or an integer between 0 and 100";
+            }
+        }
+    }
     toml_free(result);
     for (const char *c = out->id; problem.empty() && *c; c++)
         if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_' || *c == '.'))
@@ -523,6 +539,7 @@ int zmod_read(const char *path, const char *game_id, ZmodInfo *info) {
         return Z_ERROR_INVALID_ARGUMENT;
     *info = ZmodInfo();
     info->manifest.font_margin = -1;
+    info->manifest.caption_background = -1;
     copy_text(info->path, sizeof(info->path), path);
     std::error_code ec;
     const fs::path where(path);
@@ -717,6 +734,18 @@ int zmod_list_font_margin(const ZmodList *list) {
         margin = m.manifest.font_margin;
     }
     return margin;
+}
+
+int zmod_list_caption_background(const ZmodList *list) {
+    int opacity = 0;
+    if (!list)
+        return opacity;
+    for (const ZmodInfo &m : list->mods) {
+        if (!m.valid || m.manifest.caption_background < 0)
+            continue;
+        opacity = m.manifest.caption_background;
+    }
+    return opacity;
 }
 
 int zmod_list_add(ZmodList *list, const char *path, const char *game_id) {

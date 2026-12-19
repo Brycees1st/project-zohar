@@ -1592,8 +1592,9 @@ int app_run_session(const AppArgs &args) {
     const ZcfgOption *active_mods = mods_active_option(settings, game->id);
     bool mod_font_shadow = true;
     int mod_font_margin = 0;
+    int mod_caption_background = 0;
     mods_mount_session(files, game, active_mods ? zcfg_get_string(active_mods) : "", args.mods, pack, s.log,
-                       &mod_font_shadow, &mod_font_margin);
+                       &mod_font_shadow, &mod_font_margin, &mod_caption_background);
     if (args.stats_every > 0)
         zlog_write(s.log, ZLOG_INFO,
                    "stats: the packs opened in %.1f ms, %.1f ms after the session started, resident "
@@ -1956,6 +1957,7 @@ int app_run_session(const AppArgs &args) {
     run.fast_text_on = fast_text_on;
     run.disable_font_shadow = !mod_font_shadow;
     run.font_margin = mod_font_margin;
+    run.caption_background = mod_caption_background;
     run.program = data_identity.program[0] ? data_identity.program : nullptr;
     /* The game's own arguments, after its id in the place of a program name. */
     std::vector<const char *> game_argv;
