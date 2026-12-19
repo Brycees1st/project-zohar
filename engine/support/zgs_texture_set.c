@@ -16,7 +16,7 @@
 #define TWIN_PATH_PREFIX "twin:"
 #define TWIN_KEY_SIZE 16
 
-#define SET_SLOTS 32
+#define SET_SLOTS 64
 #define SET_PATH_BYTES 64
 
 typedef struct TextureSetImage {

@@ -490,6 +490,7 @@ std::string render_manifest_text(const uint8_t main_identity[16], uint64_t twin_
     text += "texture_twin_version = " + std::to_string(zgc::kTextureTwinVersionLevels) + "\n";
     text += "model_twin_version = " + std::to_string(zgc::kModelTwinVersionEmboss) + "\n";
     text += "pxy_twin_revision = " + std::to_string(zgc::kPxyTwinRevision) + "\n";
+    text += "texture_windows_revision = " + std::to_string(kTextureWindowsRevision) + "\n";
     text += "main_pack_identity = \"" + hash_text(main_identity) + "\"\n";
     text += "twin_count = " + std::to_string(twin_count) + "\n";
     text += "entry_count = " + std::to_string(entry_count) + "\n";
@@ -585,33 +586,26 @@ int build_twins(const zgc::TwinSource &source, const zgc::TwinScope &scope, ZpkW
         options.progress({"twins", path, at, total, at, total});
     };
     /* The texture set files: every one gets the default windows, the whole rectangle of each
-     * upload as 32-bit pixels and the indexed readings its palette uploads allow. */
-    for (uint64_t index = 0; index < entry_count && result == Z_OK; index++) {
-        std::string path;
-        uint64_t size = 0;
-        if (!source.info(index, path, size) || !has_suffix(path.c_str(), ".xtx") || !scope.has(path))
-            continue;
-        if (stopped())
-            break;
-        progress(0, index, entry_count, path.c_str());
-        result = read(index, size, path);
-        if (result != Z_OK)
-            break;
+     * upload as 32-bit pixels and the indexed readings its palette uploads allow, plus any
+     * windows from x2_texture_windows.h. The packed door thumbnail archive (iwase\img\door\doorimg.dat)
+     * holds standalone XTX texture sets indexed as <path>#<member>. */
+    const char kDoorImagePath[] = "iwase\\img\\door\\doorimg.dat";
+    auto write_xtx_twin = [&](const uint8_t *data, size_t data_size, const std::string &twin_path) {
         std::string why;
         zgc::TextureSetSource set;
         std::vector<zgc::TextureWindow> windows;
         std::vector<uint32_t> flags;
-        if (!set.load_xtx(bytes.data(), bytes.size(), why)) {
-            report.notes.push_back(path + ": " + why);
-            continue;
+        if (!set.load_xtx(data, data_size, why)) {
+            report.notes.push_back(twin_path + ": " + why);
+            return;
         }
         set.default_windows(windows, flags);
         /* And the windows that the drawing code reads from this file (x2_texture_windows.h). */
-        texture_set_windows(path, windows);
+        texture_set_windows(twin_path, windows);
         flags.resize(windows.size(), zgc::kTextureImageFromTable);
         if (!zgc::build_texture_twin(set, windows.data(), flags.data(), windows.size(), twin, why)) {
-            report.notes.push_back(path + ": " + why);
-            continue;
+            report.notes.push_back(twin_path + ": " + why);
+            return;
         }
         std::string name = hash_text(set.content_key());
         if (std::find(written.begin(), written.end(), name) == written.end()) {
@@ -621,11 +615,58 @@ int build_twins(const zgc::TwinSource &source, const zgc::TwinScope &scope, ZpkW
             report.texture_sets++;
         }
         if (result == Z_OK) {
-            result = zpk_writer_add(writer, (kTwinPathPrefix + path).c_str(), set.content_key(), 16, 0, 0);
+            result = zpk_writer_add(writer, (kTwinPathPrefix + twin_path).c_str(), set.content_key(), 16, 0, 0);
             report.paths_written++;
         }
         if (result != Z_OK)
-            report.error = "cannot write the twin of " + path;
+            report.error = "cannot write the twin of " + twin_path;
+    };
+    for (uint64_t index = 0; index < entry_count && result == Z_OK; index++) {
+        std::string path;
+        uint64_t size = 0;
+        if (!source.info(index, path, size) || !scope.has(path))
+            continue;
+        const bool is_xtx = has_suffix(path.c_str(), ".xtx");
+        const bool is_door_archive = same_path(path, kDoorImagePath);
+        if (!is_xtx && !is_door_archive)
+            continue;
+        if (stopped())
+            break;
+        progress(0, index, entry_count, path.c_str());
+        result = read(index, size, path);
+        if (result != Z_OK)
+            break;
+        if (is_xtx) {
+            write_xtx_twin(bytes.data(), bytes.size(), path);
+            continue;
+        }
+        /* Packed Segment Address door thumbnails (main/ysegf.c): u32 count followed by u32
+         * offsets[count], each pointing to a standalone XTX texture set. */
+        auto get_u32 = [](const uint8_t *p) -> uint32_t {
+            return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+                   (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+        };
+        if (bytes.size() < 4) {
+            report.notes.push_back(path + ": the file is too short for a count");
+            continue;
+        }
+        const uint32_t count = get_u32(bytes.data());
+        const uint64_t table_end = 4 + static_cast<uint64_t>(count) * 4;
+        if (count == 0 || table_end > bytes.size()) {
+            report.notes.push_back(path + ": the offset table does not lie in the file");
+            continue;
+        }
+        for (uint32_t k = 0; k < count && result == Z_OK; k++) {
+            const size_t start = get_u32(bytes.data() + 4 + static_cast<size_t>(k) * 4);
+            const size_t end =
+                k + 1 < count ? get_u32(bytes.data() + 4 + static_cast<size_t>(k + 1) * 4) : bytes.size();
+            const std::string member_path = path + "#" + std::to_string(k);
+            if (start < table_end || end <= start || end > bytes.size()) {
+                report.notes.push_back(member_path + ": member offset does not lie in the file");
+                continue;
+            }
+            write_xtx_twin(bytes.data() + start, end - start, member_path);
+        }
     }
     /* The texture files whose twins are built: a texture file that changed, or whose model file
      * (the .pxy of its name) changed. */

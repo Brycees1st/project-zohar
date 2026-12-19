@@ -302,10 +302,46 @@ bool monitor_sheet_windows(const TextureSetSource &source, const char *path, std
             w.width = kCellWidth;
             w.height = kCellHeight;
         }
-        if (source.covers(w))
+        if (source.covers_partial(w))
             windows.push_back(w);
     }
     return !windows.empty();
+}
+
+bool TextureSetSource::covers_partial(const TextureWindow &w) const {
+    if (w.width == 0 || w.height == 0 || w.width > 0xFFFF || w.height > 0xFFFF || w.x > 0xFFFF || w.y > 0xFFFF ||
+        w.buffer_width > 0xFFFF)
+        return false;
+    if (w.pixel_format != kPixelFormatCt32 && w.pixel_format != kPixelFormatT8 && w.pixel_format != kPixelFormatT4)
+        return false;
+    if (w.pixel_format != kPixelFormatCt32) {
+        if (w.palette_block == kTextureTwinNoPalette)
+            return false;
+        const bool four_bit = w.pixel_format == kPixelFormatT4;
+        const TextureWindow palette = {w.palette_block, 1, kPixelFormatCt32, kTextureTwinNoPalette,
+                                       0,               0, four_bit ? 8u : 16u, four_bit ? 2u : 16u};
+        if (!covers(palette))
+            return false;
+    }
+    bool any_written = false;
+    for (uint32_t row = 0;; row += 8) {
+        const uint32_t y = w.y + std::min(row, w.height - 1);
+        for (uint32_t column = 0;; column += 8) {
+            const uint32_t x = w.x + std::min(column, w.width - 1);
+            const TexelPlace place = w.pixel_format == kPixelFormatT8   ? place_t8(w.buffer_width, x, y)
+                                     : w.pixel_format == kPixelFormatT4 ? place_t4(w.buffer_width, x, y)
+                                                                        : place_ct32(w.buffer_width, x, y);
+            const uint64_t block = static_cast<uint64_t>(w.base_block) + place.word / TextureMemory::kWordsPerBlock;
+            if (block >= written_.size())
+                return false;
+            any_written |= written_[block] != 0;
+            if (column >= w.width - 1)
+                break;
+        }
+        if (row >= w.height - 1)
+            break;
+    }
+    return any_written;
 }
 
 bool embedded_set_span(const uint8_t *model, size_t size, size_t &offset, size_t &length) {
