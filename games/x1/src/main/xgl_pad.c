@@ -114,6 +114,15 @@ static int padSetActDirect(int port, int slot, unsigned char *actuator) {
     return 1;
 }
 
+/* Presses that the frame pads saw on frames between two logic frames. A button pressed and
+ * let go between two reads of the game's own records would never show in them. */
+static unsigned short sPressedBetween[PAD_PORT_COUNT];
+static unsigned short sDirectionPressedBetween[PAD_PORT_COUNT];
+/* Buttons consumed on a between-tick frame and still held: suppress their rising edge when the
+ * next logic tick reads x1_PadData so one press does not fire twice. */
+static unsigned short sTakenPressed[PAD_PORT_COUNT];
+static unsigned short sTakenDirectionPressed[PAD_PORT_COUNT];
+
 /* Opens both controller ports and clears the pad records, then sets the default repeat, button map and dead zones. */
 void x1_xglPadInitial(void) {
     unsigned int byte_index;
@@ -159,6 +168,12 @@ void x1_xglPadInitial(void) {
         x1_PadData[1].axis_dead_zone[sizeof(x1_PadData[1].axis_dead_zone) - 1 - dead_zone_remaining] = axis_threshold;
         --dead_zone_remaining;
     } while (dead_zone_remaining >= 0);
+
+    memset(x1_PadFrame, 0, sizeof(x1_PadFrame));
+    memset(sPressedBetween, 0, sizeof(sPressedBetween));
+    memset(sDirectionPressedBetween, 0, sizeof(sDirectionPressedBetween));
+    memset(sTakenPressed, 0, sizeof(sTakenPressed));
+    memset(sTakenDirectionPressed, 0, sizeof(sTakenDirectionPressed));
 }
 
 /* Sets the repeat mask, delay and interval of port (-1 sets both ports) and restarts the repeat counters. */
@@ -203,14 +218,11 @@ static int sReadFrame;
 
 static void padReadRecords(void);
 
-/* Presses that the frame pads saw on frames between two logic frames. A button pressed and
- * let go between two reads of the game's own records would never show in them. */
-static unsigned short sPressedBetween[PAD_PORT_COUNT];
-static unsigned short sDirectionPressedBetween[PAD_PORT_COUNT];
-
 void x1_xglPadFrameTaken(int port, unsigned int pressed, unsigned int direction_pressed) {
     sPressedBetween[port] &= (unsigned short)~pressed;
     sDirectionPressedBetween[port] &= (unsigned short)~direction_pressed;
+    sTakenPressed[port] |= (unsigned short)(pressed & x1_PadFrame[port].buttons);
+    sTakenDirectionPressed[port] |= (unsigned short)(direction_pressed & x1_PadFrame[port].directions);
 }
 
 void x1_xglPadRead(void) {
@@ -220,12 +232,18 @@ void x1_xglPadRead(void) {
     sReadFrame = 0;
     padReadRecords();
     for (port = 0; port < PAD_PORT_COUNT; ++port) {
+        x1_PadData[port].pressed &= (unsigned short)~sTakenPressed[port];
+        x1_PadData[port].repeated &= (unsigned short)~sTakenPressed[port];
+        x1_PadData[port].direction_pressed &= (unsigned short)~sTakenDirectionPressed[port];
+        x1_PadData[port].direction_repeated &= (unsigned short)~sTakenDirectionPressed[port];
         x1_PadData[port].pressed |= sPressedBetween[port];
         x1_PadData[port].repeated |= sPressedBetween[port];
         x1_PadData[port].direction_pressed |= sDirectionPressedBetween[port];
         x1_PadData[port].direction_repeated |= sDirectionPressedBetween[port];
         sPressedBetween[port] = 0;
         sDirectionPressedBetween[port] = 0;
+        sTakenPressed[port] = 0;
+        sTakenDirectionPressed[port] = 0;
     }
 }
 
@@ -255,6 +273,10 @@ void x1_xglPadFrameRead(void) {
     sReadFrame = 1;
     padReadRecords();
     sReadFrame = 0;
+    for (port = 0; port < PAD_PORT_COUNT; ++port) {
+        sTakenPressed[port] &= x1_PadFrame[port].buttons;
+        sTakenDirectionPressed[port] &= x1_PadFrame[port].directions;
+    }
     if (!x1_xglStepRoundTick()) {
         for (port = 0; port < PAD_PORT_COUNT; ++port) {
             sPressedBetween[port] |= x1_PadFrame[port].pressed;

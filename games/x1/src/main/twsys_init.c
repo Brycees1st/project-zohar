@@ -401,12 +401,13 @@ void x1_TWSYS_piece(void) {
                 if (component->state == TCOMP_STATE_INPUT) {
                     TMenu *menu = (TMenu *)component;
                     int oldSelection = menu->selectedItem;
-                    unsigned int decided = tmenuDecide(menu, pad);
+                    unsigned int taken = tmenuDecide(menu, pad);
 
-                    takenDirections |= decided;
-                    if (decided == 0) {
-                        takenDirections |= tmenuMove(menu, pad, oldSelection);
+                    if (taken == 0) {
+                        taken = tmenuMove(menu, pad, oldSelection);
                     }
+                    takenPressed |= taken;
+                    takenDirections |= taken;
                 } else if (component->state == TCOMP_STATE_REVEAL && x1_fastTextOn() &&
                            ((TMenu *)component)->queryQueue.tail > 0 && (pad->pressed & PAD_CIRCLE)) {
                     tmenuFlushReveal((TMenu *)component);
@@ -418,13 +419,19 @@ void x1_TWSYS_piece(void) {
             break;
         case TCOMP_KIND_SLIDER:
             if ((component->flags & TCOMP_FLAG_WAIT) && component->state == TCOMP_STATE_INPUT) {
-                takenPressed |= x1_TSLIDER_decide(component, pad);
-                takenPressed |= x1_TSLIDER_move(component, pad);
+                unsigned int taken = x1_TSLIDER_decide(component, pad);
+
+                taken |= x1_TSLIDER_move(component, pad);
+                takenPressed |= taken;
+                takenDirections |= taken;
             }
             break;
         case TCOMP_KIND_TEXT_SCENE:
             if (component->flags & TCOMP_FLAG_WAIT) {
-                takenPressed |= twinPress(component, pad->pressed);
+                unsigned int taken = twinPress(component, pad->pressed);
+
+                takenPressed |= taken;
+                takenDirections |= taken;
             }
             break;
         default:
@@ -438,7 +445,10 @@ void x1_TWSYS_piece(void) {
                 takenPressed |= PAD_CIRCLE;
                 takenDirections |= PAD_CIRCLE;
             } else if (component->flags & TCOMP_FLAG_WAIT) {
-                takenPressed |= twinPress(component, pad->pressed);
+                unsigned int taken = twinPress(component, pad->pressed);
+
+                takenPressed |= taken;
+                takenDirections |= taken;
             }
             break;
         }

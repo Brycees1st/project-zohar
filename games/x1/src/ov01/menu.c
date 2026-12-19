@@ -19,6 +19,7 @@
 #include "x1_picture.h"
 #include "zohar/zr.h"
 #include "x1_text.h"
+#include "main/step_loop.h"
 #include "main/xgl_thread.h"
 #include "main/xgl_pad.h"
 
@@ -556,6 +557,10 @@ void x1_menuBatObjFree(ObjectTask *task) {
     BattleUnit *unit;
     MenuBatCmdEntry *table;
 
+    if (!x1_Step.tick && menuResBat != 0) {
+        x1_StepPadTaken(0, PAD_CROSS, PAD_CROSS);
+        return;
+    }
     unit = ((MenuBatWork *)task->work)->unit;
     if (x1_calcUPGet(unit)->flags & CALC_UNIT_FLAG_IS_AGWS) {
         table = agwsTbl_00A3F088;

@@ -5407,7 +5407,7 @@ int x1_curSel(CursorObject *x1_cursor, CursorSelectList *list, int nextMask, int
         if (list->curIdx >= list->count) {
             list->curIdx = 0;
         }
-    } else if (x1_dataPadRead(1) & prevMask) {
+    } else if (x1_dataPadReadFrame(1) & prevMask) {
         list->curIdx--;
         if (list->curIdx < 0) {
             list->curIdx = list->count - 1;
@@ -5522,6 +5522,7 @@ void x1_curSelFrame(void) {
     if (list->curIdx == before) {
         return;
     }
+    x1_StepPadTaken(0, 0, pressed & (curSelFrame.nextMask | curSelFrame.prevMask));
     curSelFrame.to = curSelChoiceAt(list, list->curIdx);
     curSelFrame.pending = 1;
     state = x1_cursor->state;
