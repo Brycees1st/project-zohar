@@ -12,7 +12,9 @@
 #include "main/xglCdReadQueue.h"
 #include "main/xc_decode.h"
 #include "main/assert_fail.h"
+#include "engine/zgs_loaded.h"
 #include "shared.h"
+#include "x3_files.h"
 #include "x3_original_defect.h"
 
 
@@ -425,6 +427,70 @@ s32 x3_xcDecodeLzTwoBitStream(XcStream *stream);
 #define XC_VERSION_LZ_TWO_BIT 0x0401
 #define XC_LZ_LITERAL_FLAG 0x80 /* flag-byte bit (MSB first) that marks a literal byte; also selects a short form */
 
+static u32 xcReadU32(const u8 *p) {
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+/* PORT: notes the game paths of named txy and esp sections of a top-level Xc container so the
+ * texture set and effect loaders resolve them as <base>|txy and <base>|esp (or <base>|esp#<n>)
+ * rather than <base>@<offset>, matching games/x3/convert/x3_convert.cpp. */
+static void xc_note_sections(const void *envelope, const void *payload, unsigned int payload_size) {
+    const u8 *hdr = (const u8 *)envelope;
+    const u8 *p = (const u8 *)payload;
+    s16 section_count;
+    char base[ZGS_LOADED_PATH_BYTES];
+    char section_path[ZGS_LOADED_PATH_BYTES + 24];
+    size_t name_at = 0x10;
+    int esp_count = 0;
+    s16 i;
+
+    if (!hdr || !p || payload_size == 0) {
+        return;
+    }
+    if (hdr[0] != 'X' || hdr[1] != 'c' || hdr[0x0E] != 'X' || hdr[0x0F] != 'p') {
+        return;
+    }
+    section_count = (s16)((u16)hdr[0x0C] | ((u16)hdr[0x0D] << 8));
+    if (section_count <= 0 || (size_t)section_count * 8u > (size_t)payload_size) {
+        return;
+    }
+    if (zgs_loaded_path(x3_files_system(), envelope, 0x40, base, sizeof(base)) != 0 || strchr(base, '@') != 0) {
+        return;
+    }
+    for (i = 0; i < section_count; i++) {
+        size_t length = 0;
+        const char *sec_name;
+        u32 off, sz;
+
+        while (name_at + length < 0x40 && hdr[name_at + length] != 0) {
+            length++;
+        }
+        if (name_at + length >= 0x40 || length == 0) {
+            return;
+        }
+        sec_name = (const char *)(hdr + name_at);
+        name_at += length + 1;
+
+        off = xcReadU32(p + (size_t)i * 8u);
+        sz = xcReadU32(p + (size_t)i * 8u + 4u);
+        if (sz == 0 || off > payload_size || sz > payload_size - off) {
+            continue;
+        }
+        if (strcmp(sec_name, "txy") == 0) {
+            snprintf(section_path, sizeof(section_path), "%s|txy", base);
+            zgs_loaded_note(p + off, (size_t)sz, section_path);
+        } else if (strcmp(sec_name, "esp") == 0) {
+            if (esp_count == 0) {
+                snprintf(section_path, sizeof(section_path), "%s|esp", base);
+            } else {
+                snprintf(section_path, sizeof(section_path), "%s|esp#%d", base, esp_count);
+            }
+            esp_count++;
+            zgs_loaded_note(p + off, (size_t)sz, section_path);
+        }
+    }
+}
+
 /* XC header dispatcher: validates the envelope at request->sourceAddress, builds a local stream (payload, length,
  * destination) and runs the decoder selected by the envelope version; the copied count goes to request->copied and the
  * decoder's result is returned (0 for a bad header or unknown version). */
@@ -451,6 +517,9 @@ s32 x3_xcBlockDecode(XcStream *request) {
     default: return 0;
     }
     request->copied = stream.copied;
+    if (result != 0 && stream.copied > 0) {
+        xc_note_sections(envelope, request->destinationAddress, (unsigned int)stream.copied);
+    }
     return result;
 }
 
@@ -634,7 +703,13 @@ s32 x3_xcLocatePayload(void *payloadOut, void *block) {
         return 0;
     }
     *selectedPayload = (envelope->useLongForm != 0) ? envelope->longFormPayload : envelope->shortFormPayload;
-    return envelope->version == 1;
+    if (envelope->version == 1) {
+        if (envelope->copyLength > 0) {
+            xc_note_sections(envelope, *selectedPayload, (unsigned int)envelope->copyLength);
+        }
+        return 1;
+    }
+    return 0;
 }
 
 

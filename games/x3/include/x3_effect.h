@@ -69,6 +69,9 @@ uint64_t x3_effect_file_key(const void *file);
 /* The file an image mapper (type list) holds and the block at which its texture area starts;
  * null clears the mapper. Its pictures are opened on first use and closed when it is cleared. */
 void x3_effect_mapper_set(int mapper, const void *file, unsigned int area_block);
+/* Like x3_effect_mapper_set for a part (0-based) nested inside container (kind-3 effect
+ * packages): its pictures are replaced by <container>#<part> rather than <container>@<offset>. */
+void x3_effect_mapper_set_part(int mapper, const void *container, int part, const void *file, unsigned int area_block);
 /* The mapper whose images the original sent to the texture area last, next to mapper 0, whose
  * area lies apart. */
 void x3_effect_mapper_uploaded(int mapper);

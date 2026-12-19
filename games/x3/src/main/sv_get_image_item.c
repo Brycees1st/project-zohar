@@ -1663,6 +1663,7 @@ void x3_svInitImageMapper(void) {
 void x3_svRegisterResourceFile(int type, SvFileRequest *request) {
     SvResourceBlob *chunk;
     int partIndex;
+    int part_no = 0;
 
     if (((request->size >> 28) & 3) != 3) {
         SvTypeList *list;
@@ -1711,8 +1712,10 @@ void x3_svRegisterResourceFile(int type, SvFileRequest *request) {
                 list->effectKey = request->size;
                 list->file = chunk;
                 x3_svAnalyzeChunk(list, &part.data);
-                x3_effect_mapper_set(partIndex + SV_FIRST_PART_LIST, list->file, (unsigned int)list->vramStart >> 6);
+                x3_effect_mapper_set_part(partIndex + SV_FIRST_PART_LIST, request->data, part_no, list->file,
+                                          (unsigned int)list->vramStart >> 6);
             }
+            part_no++;
             chunk = SV_CHUNK_NEXT(chunk);
             continue;
         case 3:

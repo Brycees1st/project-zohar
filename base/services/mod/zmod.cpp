@@ -1094,21 +1094,27 @@ struct Classified {
     std::string name; /* of a form, below "<path>.edit/" with '/' */
 };
 
-/* A path that may own a form folder: a game file, a member of a container, a model's embedded set,
- * or a place in a file the game read whole ("<file>@<offset>", the pictures of a twin of bytes inside
- * a file). */
+/* A path that may own a form folder: a game file, a member of a container, a section or set inside
+ * one ("<file>|<section>", "<file>#<n>", "<file>#set"), or a place in a file the game read whole
+ * ("<file>@<offset>", the pictures of a twin of bytes inside a file). */
 bool form_owner(ZfsSystem *view, const ZGameModding *modding, const std::string &path) {
     std::string container;
     int member = 0;
+    const size_t hash = path.rfind('#');
+    if (hash != std::string::npos && hash + 1 < path.size()) {
+        const std::string tail = path.substr(hash + 1);
+        if (tail == "set" || tail.find_first_not_of("0123456789") == std::string::npos)
+            return form_owner(view, modding, path.substr(0, hash));
+    }
+    const size_t pipe = path.rfind('|');
+    if (pipe != std::string::npos && pipe + 1 < path.size())
+        return form_owner(view, modding, path.substr(0, pipe));
     const size_t at = path.rfind('@');
     if (at != std::string::npos && at + 1 < path.size() &&
         path.find_first_not_of("0123456789", at + 1) == std::string::npos)
         return form_owner(view, modding, path.substr(0, at));
     if (member_of(path, modding, container, member))
         return view_has(view, container);
-    const std::string set = "#set";
-    if (path.size() > set.size() && path.compare(path.size() - set.size(), set.size(), set) == 0)
-        return view_has(view, path.substr(0, path.size() - set.size()));
     return path.find('#') == std::string::npos && view_has(view, path);
 }
 
