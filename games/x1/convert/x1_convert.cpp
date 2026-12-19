@@ -127,6 +127,12 @@ bool same_path(const std::string &a, const char *b) {
     return true;
 }
 
+/* Battle weapon packs whose packed model differs from every standalone file in data\weapon\pc
+ * and therefore need twins of their own members (#0 model, #1 texture set). */
+bool is_packed_weapon_twin_file(const std::string &path) {
+    return same_path(path, "data\\yamamoto\\wpn\\mmo_rd15.bin");
+}
+
 } // namespace
 
 const char kProgram[] = "SLUS-20469";
@@ -665,6 +671,19 @@ int add_texture_and_model_twins(const Source &source, const Scope &scope, ZpkWri
             set_files.push_back(
                 {stage_member_path(path, kStageTextures), index, size, false, {}, kStageTextures, path});
             report.stage_files++;
+        } else if (is_packed_weapon_twin_file(path)) {
+            /* A battle weapon pack whose packed model has no matching standalone .lex in
+             * data\weapon\pc\; uses the same 3-part yamamoto pack header as a battle stage. */
+            ModelFile file;
+            file.path = stage_member_path(path, kStageModel);
+            file.index = index;
+            file.size = size;
+            file.member = kStageModel;
+            file.source = path;
+            model_bytes += size;
+            models.push_back(std::move(file));
+            set_files.push_back(
+                {stage_member_path(path, kStageTextures), index, size, false, {}, kStageTextures, path});
         } else if (ends_with(path, ".esd") || ends_with(path, ".esp")) {
             effect_files.push_back({path, index, size});
         } else if (is_card_chain_file(path)) {
@@ -2741,15 +2760,16 @@ ModelSetPairing pair_model_with_set(const std::string &model_path, bool has_embe
         return pairing;
     }
     const std::string stage_model = "#" + std::to_string(kStageModel);
-    if (ends_with(model_path, stage_model.c_str()) &&
-        is_stage_file(model_path.substr(0, model_path.size() - stage_model.size()))) {
-        const std::string stage = model_path.substr(0, model_path.size() - stage_model.size());
-        auto found = sets.find(lower_text(stage_member_path(stage, kStageTextures)));
-        if (found != sets.end()) {
-            pairing.kind = kPairingSameName;
-            pairing.set_path = found->second;
+    if (ends_with(model_path, stage_model.c_str())) {
+        const std::string pack = model_path.substr(0, model_path.size() - stage_model.size());
+        if (is_stage_file(pack) || is_packed_weapon_twin_file(pack)) {
+            auto found = sets.find(lower_text(stage_member_path(pack, kStageTextures)));
+            if (found != sets.end()) {
+                pairing.kind = kPairingSameName;
+                pairing.set_path = found->second;
+            }
+            return pairing;
         }
-        return pairing;
     }
     if (!ends_with(model_path, ".lex"))
         return pairing;
