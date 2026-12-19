@@ -70,6 +70,7 @@ Two rules make the mapping one to one:
 | `author` | no | |
 | `description` | no | |
 | `font_shadow` | no | Optional boolean (`true` / `false`). Setting `font_shadow = false` disables the game's built-in font shadow and outline passes so high-resolution font texture mods can bake a clean outline directly into the PNG. Across multiple active mods, the highest-priority mod that sets `font_shadow` wins; mods that omit it leave the setting unchanged |
+| `font_margin` | no | Optional integer (`0` to `4`). Extra horizontal margin in console pixels added on each side of proportional glyph quads (clamped to each glyph's 20-pixel cell) without changing cursor advance, so baked outlines or wider high-resolution glyphs are not clipped by the proportional bounds table. Across multiple active mods, the highest-priority mod that sets `font_margin` wins; defaults to `0` when omitted |
 
 `zmod_parse_manifest` parses the text and `zmod_read` looks at a folder or a pack: a mod is valid when its manifest is there, is sound and names the game. A mod that is not valid carries the reason in plain words (`ZmodInfo.error`) and is never mounted.
 

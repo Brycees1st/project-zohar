@@ -1764,6 +1764,30 @@ static void fontCorner(X3DrawVertex *vertex, unsigned int x, unsigned int y, uns
 /* PORT: the button whose Xbox glyph the next glyph is drawn as, or -1 (x3_symbols.h). Set by x3_xglFontFlushCore
  * around the draw of a symbol that names a button. */
 static int fontSymbolButton = -1;
+/* PORT: nonzero when the next x3_xglFontFlushSub call draws a proportional glyph (eligible for mod.toml font_margin). */
+static int fontGlyphProportional = 0;
+
+/* 12 evenly spaced unit circle directions (k * 30 deg), scaled by 256 for smooth HD outlines. */
+static const short fontHdOutlineRing[12][2] = {
+    {256, 0},   {222, 128},   {128, 222},   {0, 256},    {-128, 222}, {-222, 128},
+    {-256, 0},  {-222, -128}, {-128, -222}, {0, -256},   {128, -222}, {222, -128},
+};
+
+/* Emits a glyph quad as two triangles via X3_DRAW_TRIANGLES (bypassing zr_2d_sprite's unit_texels
+ * console-pixel snap) so sub-console-pixel HD outline offsets stay smooth at high internal resolutions. */
+static void fontDrawQuadTriangles(ZrImage *sheet, int sheetWidth, int sheetHeight, int blend, unsigned int left,
+                                  unsigned int top, unsigned int right, unsigned int bottom, unsigned int depth, int u0,
+                                  int v0, int u1, int v1) {
+    X3DrawVertex quad[6];
+
+    fontCorner(&quad[0], left, top, depth, u0, v0);
+    fontCorner(&quad[1], right, top, depth, u1, v0);
+    fontCorner(&quad[2], left, bottom, depth, u0, v1);
+    quad[3] = quad[2];
+    quad[4] = quad[1];
+    fontCorner(&quad[5], right, bottom, depth, u1, v1);
+    x3_ui2d_draw_image(sheet, sheetWidth, sheetHeight, X3_DRAW_TRIANGLES, blend, quad, 6);
+}
 
 /* Draws one glyph at the draw cursor: uploads its image (index and CLUT from code) and sends a textured sprite
  * (a slanted strip with the horizontal shift) of size texels from (textureU, 0) to (textureU + size, height),
@@ -1819,22 +1843,107 @@ void x3_xglFontFlushSub(int code, int textureU, int size, int height) {
             x3_symbols_font_origin(fontSymbolButton, &glyphU, &glyphV);
         }
     }
+    const ZGameRunArgs *session = x3_frame_session();
+    int margin = (session != 0 && session->font_margin > 0) ? (session->font_margin > 4 ? 4 : session->font_margin) : 0;
+    int padLeft = 0;
+    int padRight = 0;
+    int padULeft;
+    int padURight;
+    int drawPadLeft;
+    int drawPadRight;
+    int u0;
+    int u1;
+    unsigned int quadLeft;
+    unsigned int quadShiftedLeft;
+    unsigned int quadRight;
+    unsigned int quadShiftedRight;
+    int hdEffect;
+
+    if (margin > 0 && fontGlyphProportional && fontSymbolButton < 0 && cursor->effect != FONT_EFFECT_PLAIN) {
+        int spanStart = textureU >> 4;
+        int spanEnd = (textureU + size) >> 4;
+
+        if (spanStart > 0) {
+            padLeft = spanStart < margin ? spanStart : margin;
+        }
+        if (spanEnd < X3_FONT_GLYPH_WIDTH) {
+            int availRight = X3_FONT_GLYPH_WIDTH - spanEnd;
+            padRight = availRight < margin ? availRight : margin;
+        }
+    }
+    padULeft = padLeft << 4;
+    padURight = padRight << 4;
+    drawPadLeft = (padULeft * (short)cursor->scale_x) >> 4;
+    drawPadRight = (padURight * (short)cursor->scale_x) >> 4;
     glyphU = (glyphU << 4) + textureU;
     glyphV <<= 4;
+    u0 = glyphU - padULeft;
+    u1 = glyphU + size + padURight;
     shiftedLeft = left + (xglFontState.horizontal_shift << 4);
+    quadLeft = left - drawPadLeft;
+    quadShiftedLeft = (unsigned int)shiftedLeft - drawPadLeft;
+    quadRight = left + drawWidth + drawPadRight;
+    quadShiftedRight = (unsigned int)shiftedLeft + drawWidth + drawPadRight;
     depth = cursor->depth;
     fontColor(cursor->red, cursor->green, cursor->blue, cursor->alpha);
     if (xglFontState.horizontal_shift != 0) {
         /* The slanted glyph: a strip whose top corners are moved right by the shift. */
-        fontCorner(&corners[0], shiftedLeft, top, depth, glyphU, glyphV);
-        fontCorner(&corners[1], shiftedLeft + drawWidth, top, depth, glyphU + size, glyphV);
-        fontCorner(&corners[2], left, top + drawHeight, depth, glyphU, glyphV + height);
-        fontCorner(&corners[3], left + drawWidth, top + drawHeight, depth, glyphU + size, glyphV + height);
+        fontCorner(&corners[0], quadShiftedLeft, top, depth, u0, glyphV);
+        fontCorner(&corners[1], quadShiftedRight, top, depth, u1, glyphV);
+        fontCorner(&corners[2], quadLeft, top + drawHeight, depth, u0, glyphV + height);
+        fontCorner(&corners[3], quadRight, top + drawHeight, depth, u1, glyphV + height);
         x3_ui2d_draw_image(sheet, sheetWidth, sheetHeight, X3_DRAW_TRIANGLE_STRIP, X3_UI2D_BLEND, corners, 4);
         return;
     }
-    fontCorner(&corners[0], shiftedLeft, top, depth, glyphU, glyphV);
-    fontCorner(&corners[1], left + drawWidth, top + drawHeight, depth, glyphU + size, glyphV + height);
+    hdEffect = zr_image_scale(sheet) > 1 &&
+               (cursor->effect == FONT_EFFECT_SHADOW || cursor->effect == FONT_EFFECT_OUTLINE) &&
+               !(session != 0 && session->disable_font_shadow);
+    if (hdEffect) {
+        /* High-res replacement font with built-in shadow/outline: draw the effect copies FIRST
+         * at depth - 1 using X3_DRAW_TRIANGLES (preserving sub-console-pixel offsets and preventing
+         * AA edge halos; X3 already uses FONT_ZTST_GEQUAL), then draw the main glyph on top at depth. */
+        blend = cursor->effect_alpha == 1 ? 0 : X3_UI2D_BLEND;
+        fontColor(cursor->effect_red, cursor->effect_green, cursor->effect_blue, cursor->alpha);
+        if (cursor->effect == FONT_EFFECT_SHADOW) {
+            for (offset = x3_fontEffectShadowOffsets; offset[0] != 0 || offset[1] != 0; offset += 2) {
+                int offsetX = offset[0] * effectX;
+                int offsetY = offset[1] * effectY;
+
+                fontDrawQuadTriangles(sheet, sheetWidth, sheetHeight, blend, quadShiftedLeft + offsetX, top + offsetY,
+                                      quadRight + offsetX, top + drawHeight + offsetY, depth - 1, u0, glyphV, u1,
+                                      glyphV + height);
+            }
+        } else {
+            int absX = effectX < 0 ? -effectX : effectX;
+            int absY = effectY < 0 ? -effectY : effectY;
+            int maxR = absX > absY ? absX : absY;
+            int rings = maxR > 0 ? (maxR + 15) / 16 : 0;
+            int r;
+            int k;
+
+            for (r = 1; r <= rings; r++) {
+                int rx = effectX * r / rings;
+                int ry = effectY * r / rings;
+
+                for (k = 0; k < 12; k++) {
+                    int sx = fontHdOutlineRing[k][0] * rx;
+                    int sy = fontHdOutlineRing[k][1] * ry;
+                    int offsetX = (sx + (sx >= 0 ? 128 : -128)) / 256;
+                    int offsetY = (sy + (sy >= 0 ? 128 : -128)) / 256;
+
+                    fontDrawQuadTriangles(sheet, sheetWidth, sheetHeight, blend, quadShiftedLeft + offsetX,
+                                          top + offsetY, quadRight + offsetX, top + drawHeight + offsetY, depth - 1, u0,
+                                          glyphV, u1, glyphV + height);
+                }
+            }
+        }
+        fontColor(cursor->red, cursor->green, cursor->blue, cursor->alpha);
+        fontDrawQuadTriangles(sheet, sheetWidth, sheetHeight, X3_UI2D_BLEND, quadShiftedLeft, top, quadRight,
+                              top + drawHeight, depth, u0, glyphV, u1, glyphV + height);
+        return;
+    }
+    fontCorner(&corners[0], quadShiftedLeft, top, depth, u0, glyphV);
+    fontCorner(&corners[1], quadRight, top + drawHeight, depth, u1, glyphV + height);
     x3_ui2d_draw_image(sheet, sheetWidth, sheetHeight, X3_DRAW_SPRITES, X3_UI2D_BLEND, corners, 2);
     if (cursor->effect < FONT_EFFECT_SHADOW) {
         return;
@@ -1843,7 +1952,6 @@ void x3_xglFontFlushSub(int code, int textureU, int size, int height) {
     if (cursor->effect == FONT_EFFECT_BOLD) {
         offset = x3_fontEffectBoldOffsets;
     } else {
-        const ZGameRunArgs *session = x3_frame_session();
         if (session != 0 && session->disable_font_shadow) {
             return;
         }
@@ -1863,9 +1971,8 @@ void x3_xglFontFlushSub(int code, int textureU, int size, int height) {
         int offsetX = offset[0] * effectX;
         int offsetY = offset[1] * effectY;
 
-        fontCorner(&corners[0], shiftedLeft + offsetX, top + offsetY, depth - 1, glyphU, glyphV);
-        fontCorner(&corners[1], left + drawWidth + offsetX, top + drawHeight + offsetY, depth - 1, glyphU + size,
-                   glyphV + height);
+        fontCorner(&corners[0], quadShiftedLeft + offsetX, top + offsetY, depth - 1, u0, glyphV);
+        fontCorner(&corners[1], quadRight + offsetX, top + drawHeight + offsetY, depth - 1, u1, glyphV + height);
         x3_ui2d_draw_image(sheet, sheetWidth, sheetHeight, X3_DRAW_SPRITES, blend, corners, 2);
     }
 }
@@ -2451,7 +2558,9 @@ unsigned char *x3_xglFontFlushCore(FontDrawCursor *cursor, unsigned char *text) 
 
                     code = (unsigned short)x3_xglFontGetProportionalSize(code);
                     width = x3_xglFontGetGlyphWidth(code, &left);
+                    fontGlyphProportional = 1;
                     x3_xglFontFlushSub(code + FONT_GLYPH_SPAN_BASE, left, width << 4, FONT_GLYPH_COMPACT_HEIGHT);
+                    fontGlyphProportional = 0;
                 } else if ((cursor->drawFlags & FONT_CURSOR_PROPORTIONAL) &&
                            code < (unsigned int)(x3_release_is_japanese() ? FONT_PROPORTIONAL_GLYPHS_JP
                                                                           : FONT_PROPORTIONAL_GLYPHS)) {
@@ -2459,7 +2568,9 @@ unsigned char *x3_xglFontFlushCore(FontDrawCursor *cursor, unsigned char *text) 
                     int width = x3_xglFontGetGlyphWidth(code, &left);
 
                     fontSymbolButton = symbolButton;
+                    fontGlyphProportional = 1;
                     x3_xglFontFlushSub(code + FONT_GLYPH_SPAN_BASE, left, width << 4, FONT_GLYPH_HEIGHT);
+                    fontGlyphProportional = 0;
                     fontSymbolButton = -1;
                 } else {
                     fontSymbolButton = symbolButton;

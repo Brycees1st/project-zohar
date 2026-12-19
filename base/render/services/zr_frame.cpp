@@ -183,6 +183,7 @@ struct ZrImage {
     ZrContext *context = nullptr;
     int width = 0, height = 0;
     int levels = 1; /* zr_image_create_levels */
+    int scale = 1;  /* integer scale of the active replacement (zr_image_update_twin), 1 when original */
     ZrGpuTexture *texture = nullptr;     /* owned by the render side */
     ZrGpuTexture *normal_tex = nullptr;  /* optional linear tangent-space normal map (_n) */
     ZrGpuTexture *pbr_rmh_tex = nullptr; /* optional linear packed roughness/metallic/height map */
@@ -6447,6 +6448,7 @@ void update_replaced(ZrImage *image, bool levels, int alpha_reference) {
 void zr_image_update(ZrImage *image, const void *rgba_pixels) {
     image->replacement.reset();
     image->replaced_complete = false;
+    image->scale = 1;
     ImageOp op;
     op.kind = ImageOp::Update;
     op.image = image;
@@ -6462,6 +6464,7 @@ void zr_image_update(ZrImage *image, const void *rgba_pixels) {
 void zr_image_update_levels(ZrImage *image, int levels, const void *rgba_pixels) {
     levels = std::clamp(levels, 1, 16);
     image->replaced_complete = false;
+    image->scale = 1;
     ImageOp op;
     op.kind = ImageOp::Update;
     op.image = image;
@@ -6506,6 +6509,7 @@ void zr_image_update_twin(ZrImage *image, const void *rgba_pixels, const ZrTwinI
     if (!picture || !picture->has_pixels()) {
         image->replacement = std::move(picture);
         image->replaced_complete = false;
+        image->scale = 1;
         ImageOp op;
         op.kind = ImageOp::Update;
         op.image = image;
@@ -6525,6 +6529,7 @@ void zr_image_update_twin(ZrImage *image, const void *rgba_pixels, const ZrTwinI
     const bool complete =
         image->levels > 1 ||
         (picture->mip_levels > 1 && (picture->gpu_format == ZR_GPU_FORMAT_RGBA8 || image->context->has_bc));
+    image->scale = std::max(1, image->width > 0 ? picture->width / image->width : picture->scale);
     image->replacement = std::move(picture);
     image->replaced_complete = false;
     update_replaced(image, image->levels > 1, 0);
@@ -6569,4 +6574,8 @@ void zr_image_size(const ZrImage *image, int *width, int *height) {
         *width = image->width;
     if (height)
         *height = image->height;
+}
+
+int zr_image_scale(const ZrImage *image) {
+    return image ? image->scale : 1;
 }

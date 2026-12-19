@@ -169,7 +169,10 @@ void zmod_table_format(const char *const *cells, int count, bool header,
  * letters, digits and the characters - _ . only, since the active list names mods by it.
  * font_shadow is an optional boolean: 0 = unspecified (keep game default), 1 = true, -1 = false
  * (disable the games' built-in font shadow/outline passes so high-res font mods can bake their
- * own clean outline into the PNG). */
+ * own clean outline into the PNG).
+ * font_margin is an optional integer (0..4): -1 = unspecified (keep game default), 0..4 = extra
+ * horizontal margin in console pixels added on each side of proportional glyph quads (clamped to
+ * the glyph's cell) without changing cursor advance. */
 typedef struct ZmodManifest {
     char id[64];
     char name[128];
@@ -178,6 +181,7 @@ typedef struct ZmodManifest {
     char author[128];
     char description[1024];
     int font_shadow;
+    int font_margin;
 } ZmodManifest;
 
 typedef struct ZmodInfo {
@@ -221,6 +225,10 @@ const ZmodInfo *zmod_list_at(const ZmodList *list, int index);
  * priority): returns false when the highest valid mod that specifies font_shadow sets it to
  * false, and true otherwise. */
 bool zmod_list_font_shadow(const ZmodList *list);
+/* Effective font_margin setting across an ordered list of active mods (lowest to highest
+ * priority): returns the value (0..4) of the highest valid mod that specifies font_margin, and 0
+ * when none specifies it. */
+int zmod_list_font_margin(const ZmodList *list);
 /* Reads the mod at path (zmod_read) and adds it at the end, valid or not. Returns zmod_read's result. */
 int zmod_list_add(ZmodList *list, const char *path, const char *game_id);
 /* Adds every folder and every .zpk directly inside folder, in the order of their names: the mods of

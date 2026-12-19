@@ -136,6 +136,8 @@ typedef enum FontOpcode {
 /* PORT: a glyph of the Xbox button set (x1_buttons.h), drawn from its own image, which the
  * font module treats as one more sheet. */
 #define FONT_DRAW_BUTTONS 0x100
+/* PORT: proportional glyph drawn from a 20-texel cell (eligible for mod.toml font_margin). */
+#define FONT_DRAW_PROPORTIONAL 0x200
 #define FONT_BUTTON_SHEET 4
 /* The longest text whose button names x1_buttons_text rewrites. A longer one is printed as it is. */
 #define FONT_BUTTON_TEXT_BYTES 2048
@@ -971,6 +973,10 @@ static unsigned char blend_from_code(unsigned int code) {
  * the depth for "nearer than what is there" and write it.
  */
 static void state_set_effect(int effect) {
+    const ZGameRunArgs *session = x1_frame_session();
+    const int use_gequal =
+        session != 0 && session->font_margin > 0 && effect != FONT_EFFECT_PLAIN && effect != FONT_EFFECT_BOLD;
+
     switch (effect) {
     case 0:
     case FONT_EFFECT_SHADOW:
@@ -983,7 +989,7 @@ static void state_set_effect(int effect) {
     case FONT_EFFECT_PLAIN:
     default: fontDraw.state.alpha_test = ZR_ATEST_ALWAYS; break;
     }
-    fontDraw.state.depth_test = ZR_DEPTH_GREATER;
+    fontDraw.state.depth_test = use_gequal ? ZR_DEPTH_GEQUAL : ZR_DEPTH_GREATER;
     fontDraw.changed = 1;
 }
 
@@ -1245,6 +1251,40 @@ static void region_put(const struct FontDrawCursor *x1_cursor, const struct Font
     }
 }
 
+/* 12 evenly spaced unit circle directions (k * 30 deg), scaled by 256 for smooth HD outlines. */
+static const short fontHdOutlineRing[12][2] = {
+    {256, 0},   {222, 128},   {128, 222},   {0, 256},    {-128, 222}, {-222, 128},
+    {-256, 0},  {-222, -128}, {-128, -222}, {0, -256},   {128, -222}, {222, -128},
+};
+
+/* Emits a glyph quad as two triangles (bypassing zr_2d_sprite's unit_texels console-pixel snap)
+ * so sub-console-pixel HD outline offsets stay smooth at high internal resolutions. */
+static void sprite_put_triangles(const struct FontDrawCursor *x1_cursor, const struct FontSprite *sprite) {
+    Zr2dVertex a;
+    Zr2dVertex b;
+    Zr2dVertex c;
+    Zr2dVertex d;
+    Zr2dVertex quad[6];
+
+    glyph_corner(x1_cursor, &a, sprite->left, sprite->top, sprite->u0, sprite->v0, sprite->depth, sprite->rgba,
+                 sprite->sheet_width, sprite->sheet_height);
+    glyph_corner(x1_cursor, &d, sprite->right, sprite->bottom, sprite->u1, sprite->v1, sprite->depth, sprite->rgba,
+                 sprite->sheet_width, sprite->sheet_height);
+    b = d;
+    b.y = a.y;
+    b.t = a.t;
+    c = d;
+    c.x = a.x;
+    c.s = a.s;
+    quad[0] = a;
+    quad[1] = b;
+    quad[2] = c;
+    quad[3] = c;
+    quad[4] = b;
+    quad[5] = d;
+    zr_2d_triangles(x1_cursor->frame, quad, 6);
+}
+
 static void sprite_put(const struct FontDrawCursor *x1_cursor, const struct FontSprite *sprite) {
     Zr2dVertex corners[2];
 
@@ -1316,15 +1356,37 @@ static void xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
     if (!state_apply(x1_cursor, sheet)) {
         return;
     }
+    const ZGameRunArgs *session = x1_frame_session();
+    int margin = (session != 0 && session->font_margin > 0) ? (session->font_margin > 4 ? 4 : session->font_margin) : 0;
+    int pad_left = 0;
+    int pad_right = 0;
+    int draw_pad_left = 0;
+    int draw_pad_right = 0;
+    int hd_effect;
+
     if (sheet == FONT_BUTTON_SHEET)
         x1_buttons_glyph_image(&sprite.sheet_width, &sprite.sheet_height);
     else
         x1_font_twin_sheets(&sprite.sheet_width, &sprite.sheet_height);
+    if (margin > 0 && (flags & FONT_DRAW_PROPORTIONAL) && !(flags & FONT_DRAW_BUTTONS) && !fontRegion.u_on &&
+        x1_cursor->effect != FONT_EFFECT_PLAIN) {
+        int cell_offset = (texture_u >> 4) % 20;
+        int span_end = cell_offset + glyph_width;
+
+        if (cell_offset > 0)
+            pad_left = cell_offset < margin ? cell_offset : margin;
+        if (span_end < 20) {
+            int avail_right = 20 - span_end;
+            pad_right = avail_right < margin ? avail_right : margin;
+        }
+        draw_pad_left = (pad_left * 16 * (short)x1_cursor->scale_x) >> 4;
+        draw_pad_right = (pad_right * 16 * (short)x1_cursor->scale_x) >> 4;
+    }
     sprite.rgba = pack_color(x1_cursor->red, x1_cursor->green, x1_cursor->blue, x1_cursor->alpha);
     sprite.depth = x1_cursor->depth;
-    sprite.u0 = texture_u;
+    sprite.u0 = texture_u - pad_left * 16;
     sprite.v0 = texture_v;
-    sprite.u1 = texture_u + texture_width;
+    sprite.u1 = texture_u + texture_width + pad_right * 16;
     sprite.v1 = texture_v + texture_height;
     if (FS.horizontal_shift) {
         /* A slanted glyph: a strip of two triangles whose top edge is moved to the right. It
@@ -1341,21 +1403,75 @@ static void xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
             return;
         }
 
-        glyph_corner(x1_cursor, &strip[0], shifted_left, top, sprite.u0, sprite.v0, sprite.depth, sprite.rgba,
-                     sprite.sheet_width, sprite.sheet_height);
-        glyph_corner(x1_cursor, &strip[1], shifted_left + draw_width, top, sprite.u1, sprite.v0, sprite.depth,
+        glyph_corner(x1_cursor, &strip[0], shifted_left - draw_pad_left, top, sprite.u0, sprite.v0, sprite.depth,
                      sprite.rgba, sprite.sheet_width, sprite.sheet_height);
-        glyph_corner(x1_cursor, &strip[2], left, top + draw_height, sprite.u0, sprite.v1, sprite.depth, sprite.rgba,
-                     sprite.sheet_width, sprite.sheet_height);
-        glyph_corner(x1_cursor, &strip[3], left + draw_width, top + draw_height, sprite.u1, sprite.v1, sprite.depth,
+        glyph_corner(x1_cursor, &strip[1], shifted_left + draw_width + draw_pad_right, top, sprite.u1, sprite.v0,
+                     sprite.depth, sprite.rgba, sprite.sheet_width, sprite.sheet_height);
+        glyph_corner(x1_cursor, &strip[2], left - draw_pad_left, top + draw_height, sprite.u0, sprite.v1, sprite.depth,
                      sprite.rgba, sprite.sheet_width, sprite.sheet_height);
+        glyph_corner(x1_cursor, &strip[3], left + draw_width + draw_pad_right, top + draw_height, sprite.u1, sprite.v1,
+                     sprite.depth, sprite.rgba, sprite.sheet_width, sprite.sheet_height);
         zr_2d_strip(x1_cursor->frame, strip, 4);
         return;
     }
-    sprite.left = left;
+    sprite.left = left - draw_pad_left;
     sprite.top = top;
-    sprite.right = left + draw_width;
+    sprite.right = left + draw_width + draw_pad_right;
     sprite.bottom = top + draw_height;
+    hd_effect = zr_image_scale(fontDraw.state.texture.image) > 1 && !fontRegion.u_on && !fontRegion.v_on &&
+                (x1_cursor->effect == FONT_EFFECT_SHADOW || x1_cursor->effect == FONT_EFFECT_OUTLINE) &&
+                !(session != 0 && session->disable_font_shadow);
+    if (hd_effect) {
+        /* High-res replacement font with built-in shadow/outline: draw the effect copies FIRST
+         * at depth - 1 using zr_2d_triangles (preserving sub-console-pixel offsets and preventing
+         * AA edge halos), then draw the main glyph on top at depth. */
+        struct FontSprite effect_sprite = sprite;
+        const unsigned char saved_depth_test = fontDraw.state.depth_test;
+
+        effect_sprite.depth = sprite.depth - 1;
+        effect_sprite.rgba =
+            pack_color(x1_cursor->effect_red, x1_cursor->effect_green, x1_cursor->effect_blue, x1_cursor->alpha);
+        if (saved_depth_test == ZR_DEPTH_GREATER) {
+            fontDraw.state.depth_test = ZR_DEPTH_GEQUAL;
+            zr_2d_set_state(x1_cursor->frame, &fontDraw.state);
+        }
+        if (x1_cursor->effect == FONT_EFFECT_SHADOW) {
+            effect_sprite.left = sprite.left + effect_x;
+            effect_sprite.top = sprite.top + effect_y;
+            effect_sprite.right = sprite.right + effect_x;
+            effect_sprite.bottom = sprite.bottom + effect_y;
+            sprite_put_triangles(x1_cursor, &effect_sprite);
+        } else if (effect_x > 0 && effect_y > 0) {
+            int max_r = effect_x > effect_y ? effect_x : effect_y;
+            int rings = (max_r + 15) / 16;
+            int r;
+            int k;
+
+            for (r = 1; r <= rings; r++) {
+                int rx = effect_x * r / rings;
+                int ry = effect_y * r / rings;
+
+                for (k = 0; k < 12; k++) {
+                    int sx = fontHdOutlineRing[k][0] * rx;
+                    int sy = fontHdOutlineRing[k][1] * ry;
+                    int offset_x = (sx + (sx >= 0 ? 128 : -128)) / 256;
+                    int offset_y = (sy + (sy >= 0 ? 128 : -128)) / 256;
+
+                    effect_sprite.left = sprite.left + offset_x;
+                    effect_sprite.top = sprite.top + offset_y;
+                    effect_sprite.right = sprite.right + offset_x;
+                    effect_sprite.bottom = sprite.bottom + offset_y;
+                    sprite_put_triangles(x1_cursor, &effect_sprite);
+                }
+            }
+        }
+        if (fontDraw.state.depth_test != saved_depth_test) {
+            fontDraw.state.depth_test = saved_depth_test;
+            zr_2d_set_state(x1_cursor->frame, &fontDraw.state);
+        }
+        sprite_put_triangles(x1_cursor, &sprite);
+        return;
+    }
     sprite_put(x1_cursor, &sprite);
     /* The copies of an effect lie one step behind the glyph, so the depth test keeps them
      * off the glyph's own pixels. */
@@ -1377,7 +1493,6 @@ static void xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
     } else if (x1_cursor->effect >= FONT_EFFECT_SHADOW) {
         /* Shadow and outline draw copies of the glyph in the effect colour, unless disabled by an
          * active mod's mod.toml (font_shadow = false). */
-        const ZGameRunArgs *session = x1_frame_session();
         if (session != 0 && session->disable_font_shadow) {
             return;
         }
@@ -1901,7 +2016,7 @@ static void xglFontFlushCore(struct FontDrawCursor *x1_cursor, const unsigned ch
                             unsigned int glyph = (low + high * FONT_JIS_ROW_SIZE - EUC_FIRST + 0xc4e2) & 0xffff;
                             unsigned int row = (glyph >> 5) & 255;
                             xglFontFlushSub(((glyph & 31) * 20 + ink_left) * 16, (row & 31) * 384,
-                                            (ink_right - ink_left) * 256 + 0x118, row >> 5);
+                                            (ink_right - ink_left) * 256 + 0x118, (row >> 5) | FONT_DRAW_PROPORTIONAL);
                         } else if ((x1_cursor->flags & FONT_CURSOR_PROPORTIONAL) && proportional >= 0) {
                             unsigned int bounds = x1_xglFontGetProportionalSize(proportional);
                             int row = proportional >> 5;
@@ -1910,7 +2025,7 @@ static void xglFontFlushCore(struct FontDrawCursor *x1_cursor, const unsigned ch
                             if (row >= 2)
                                 row = 1 - row;
                             xglFontFlushSub(((proportional & 31) * 20 + left) * 16, row * 384 + 0x2a00,
-                                            (right - left) * 256 + 0x118, 3);
+                                            (right - left) * 256 + 0x118, 3 | FONT_DRAW_PROPORTIONAL);
                         } else {
                             unsigned int glyph = (low + high * FONT_JIS_ROW_SIZE - EUC_FIRST) & 0xffff;
                             if (high < 0xa7)

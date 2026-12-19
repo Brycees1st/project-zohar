@@ -758,6 +758,9 @@ void zr_image_set_movie(ZrImage *image, bool movie);
 /* The image's own size, the one it was made with: a replacement stored larger (zr_image_update_twin)
  * does not change it, and every texture coordinate is computed for it. */
 void zr_image_size(const ZrImage *image, int *width, int *height);
+/* The integer scale factor of the image's active replacement (zr_image_update_twin), or 1 when
+ * using the image's original pixels or a 1x replacement (and 1 for a null image). */
+int zr_image_scale(const ZrImage *image);
 
 /* ---- Image replacement (docs/base/texture-replacement.md) ----
  *

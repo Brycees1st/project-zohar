@@ -46,7 +46,12 @@ A larger picture is drawn in the place of the original. Its extra detail shows o
 
 ### High-resolution font sheets
 
-When replacing a game's font sheet (such as `textures/data/font0.tex/03.png`), the game's built-in black drop shadow and outline passes draw extra copies of each glyph at fixed PlayStation 2 pixel offsets. If your high-resolution font PNG already bakes its own clean outline or shadow, add `font_shadow = false` to your `mod.toml` to disable those built-in shadow and outline passes across all three games.
+When replacing a game's font sheet (such as `textures/data/font0.tex/03.png`) with an upscaled picture (scale > 1×), the games automatically upgrade their built-in outline pass to a smooth 12-direction circular outline drawn beneath the anti-aliased glyph at sub-console-pixel offsets across all three games, so upscaled font sheets look smooth out of the box without any extra configuration.
+
+If your high-resolution font PNG already bakes its own outline or shadow directly into the texture, you can configure two optional `mod.toml` fields across all three games:
+
+- `font_shadow = false` disables the game's built-in shadow and outline passes.
+- `font_margin = N` (integer `0` to `4`, default `0`) expands proportional glyph quads horizontally by up to `N` console pixels on each side (strictly clamped within each glyph's 20-pixel cell so neighboring cells never bleed) without changing character spacing, preventing baked outlines from being clipped by the game's proportional bounds table.
 
 ## PBR material maps
 

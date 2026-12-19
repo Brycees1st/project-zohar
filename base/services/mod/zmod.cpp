@@ -451,6 +451,7 @@ int zmod_parse_manifest(const char *text, size_t size, ZmodManifest *out, char *
     if (!text || !out)
         return Z_ERROR_INVALID_ARGUMENT;
     *out = ZmodManifest();
+    out->font_margin = -1;
     const std::string source(text, size);
     toml_result_t result = toml_parse(source.c_str(), static_cast<int>(source.size()));
     if (!result.ok) {
@@ -495,6 +496,17 @@ int zmod_parse_manifest(const char *text, size_t size, ZmodManifest *out, char *
                 out->font_shadow = font_shadow.u.boolean ? 1 : -1;
         }
     }
+    if (problem.empty()) {
+        toml_datum_t font_margin = toml_seek(result.toptab, "font_margin");
+        if (font_margin.type != TOML_UNKNOWN) {
+            if (font_margin.type != TOML_INT64)
+                problem = "font_margin in mod.toml is not an integer";
+            else if (font_margin.u.int64 < 0 || font_margin.u.int64 > 4)
+                problem = "font_margin in mod.toml must be between 0 and 4";
+            else
+                out->font_margin = static_cast<int>(font_margin.u.int64);
+        }
+    }
     toml_free(result);
     for (const char *c = out->id; problem.empty() && *c; c++)
         if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_' || *c == '.'))
@@ -510,6 +522,7 @@ int zmod_read(const char *path, const char *game_id, ZmodInfo *info) {
     if (!path || !info)
         return Z_ERROR_INVALID_ARGUMENT;
     *info = ZmodInfo();
+    info->manifest.font_margin = -1;
     copy_text(info->path, sizeof(info->path), path);
     std::error_code ec;
     const fs::path where(path);
@@ -692,6 +705,18 @@ bool zmod_list_font_shadow(const ZmodList *list) {
         enabled = m.manifest.font_shadow > 0;
     }
     return enabled;
+}
+
+int zmod_list_font_margin(const ZmodList *list) {
+    int margin = 0;
+    if (!list)
+        return margin;
+    for (const ZmodInfo &m : list->mods) {
+        if (!m.valid || m.manifest.font_margin < 0)
+            continue;
+        margin = m.manifest.font_margin;
+    }
+    return margin;
 }
 
 int zmod_list_add(ZmodList *list, const char *path, const char *game_id) {

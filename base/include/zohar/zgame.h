@@ -485,6 +485,9 @@ typedef struct ZGameRunArgs {
     /* Whether an active mod disabled the games' built-in font shadow and outline passes
      * (mod.toml: font_shadow = false). False keeps the original shadow and outline passes. */
     bool disable_font_shadow;
+    /* Extra horizontal margin in console pixels (0..4) added on each side of proportional glyph
+     * quads (clamped to the glyph's cell) without changing cursor advance (mod.toml: font_margin). */
+    int font_margin;
 } ZGameRunArgs;
 
 /* The picture additions of ZGameModule.picture_additions. */
