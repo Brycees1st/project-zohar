@@ -4,6 +4,7 @@
 #include "main/xgl_cd.h"
 #include "main/xgl_2.h"
 #include "main/xgl_font.h"
+#include "x1_files.h"
 #include "x1_font.h"
 #include "x1_frame.h"
 #include "x1_window.h"
@@ -356,7 +357,10 @@ static FontExtCodeFunc fontExtCodeFunctions[FONT_EXT_CODE_FUNCTIONS];
 
 static int fontExtCodeFunctionCount;
 
-static unsigned char FontImage[FONT_IMAGE_BYTES];
+/* Keep both font files resident in RAM so synchronous switches between font 0 and font 1
+ * skip re-reading and decompressing ~492 KB on every menu/shop/U.M.N. close. */
+static unsigned char FontImages[2][FONT_IMAGE_BYTES];
+static ZfsSystem *FontImageFiles[2];
 
 static unsigned char WindowImage[FONT_WINDOW_IMAGE_BYTES];
 
@@ -2664,18 +2668,26 @@ void x1_xglFontDebugPrintEnable(int enable) {
  */
 unsigned char x1_xglFontLoad(int font_index, int load_flags) {
     unsigned char previous_font;
+    int slot = font_index == 0 ? 0 : 1;
     int read_mode;
     const char *path;
+    ZfsSystem *files = x1_files_system();
 
     previous_font = FS.font_selection;
     FS.font_selection = (unsigned char)font_index;
+    FS.font_image = FontImages[slot];
     read_mode = 1;
     if (load_flags == 0) {
         read_mode = 0;
         load_flags = 1;
     }
     path = font_index == 0 ? fontTexture0Path : fontTexture1Path;
-    x1_xglCdReadFile(path, FS.font_image, read_mode, load_flags);
+    if (read_mode == 0 && files != 0 && FontImageFiles[slot] == files) {
+        x1_font_twin_select(path);
+        return previous_font;
+    }
+    if (x1_xglCdReadFile(path, FS.font_image, read_mode, load_flags) >= 0 && read_mode == 0 && files != 0)
+        FontImageFiles[slot] = files;
     x1_font_twin_select(path);
     return previous_font;
 }
@@ -2687,12 +2699,14 @@ unsigned char x1_xglFontLoad(int font_index, int load_flags) {
  */
 unsigned char x1_xglFontLoadCallback(int font_index, CdCompletionCallback *notify) {
     unsigned char previous_font;
+    int slot = font_index == 0 ? 0 : 1;
     const char *path;
 
     if (notify == 0)
         return x1_xglFontLoad(font_index, 0);
     previous_font = FS.font_selection;
     FS.font_selection = (unsigned char)font_index;
+    FS.font_image = FontImages[slot];
     path = font_index == 0 ? fontTexture0Path : fontTexture1Path;
     x1_xglCdReadFileCallback(path, FS.font_image, 1, notify);
     x1_font_twin_select(path);
@@ -2705,7 +2719,9 @@ unsigned char x1_xglFontLoadCallback(int font_index, CdCompletionCallback *notif
  */
 void x1_xglFontInitial(void) {
     FS.font_selection = 0xFF;
-    FS.font_image = FontImage;
+    FontImageFiles[0] = 0;
+    FontImageFiles[1] = 0;
+    FS.font_image = FontImages[1];
     x1_xglFontLoad(1, 0);
     FS.window_image = WindowImage;
     x1_WindowTexLoad(WindowImage, 0);

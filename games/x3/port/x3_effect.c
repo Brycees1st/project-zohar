@@ -45,6 +45,8 @@ typedef struct Mapper {
     uint64_t key;
     Images *images;
     int tried;
+    int mru_index;
+    ZrImage *mru_image;
 } Mapper;
 
 static struct {
@@ -313,6 +315,8 @@ void x3_effect_mapper_set_part(int mapper, const void *container, int part, cons
     images_close(m->images);
     m->images = 0;
     m->tried = 0;
+    m->mru_index = -1;
+    m->mru_image = 0;
     m->file = file;
     m->container = container;
     m->part = part;
@@ -342,20 +346,37 @@ static ZrImage *mapper_find(Mapper *m, unsigned int base_block, unsigned int pal
         images_close(m->images);
         m->images = 0;
         m->tried = 0;
+        m->mru_index = -1;
+        m->mru_image = 0;
     }
     if (!m->tried) {
         m->tried = 1;
+        m->mru_index = -1;
+        m->mru_image = 0;
         m->images = images_open(m->file, m->container, m->part);
     }
     if (!m->images)
         return 0;
-    for (i = 0; i < m->images->count; i++) {
-        const Picture *picture = &m->images->pictures[i];
+    if (m->mru_index >= 0 && m->mru_index < m->images->count && m->mru_image != 0) {
+        const Picture *picture = &m->images->pictures[m->mru_index];
 
         if (picture->image_block == image_block && picture->palette_block == clut_block) {
             *width = picture->width;
             *height = picture->height;
-            return zr_texture_set_image(m->images->set, (uint32_t)i);
+            return m->mru_image;
+        }
+    }
+    for (i = 0; i < m->images->count; i++) {
+        const Picture *picture = &m->images->pictures[i];
+
+        if (picture->image_block == image_block && picture->palette_block == clut_block) {
+            ZrImage *img = zr_texture_set_image(m->images->set, (uint32_t)i);
+
+            *width = picture->width;
+            *height = picture->height;
+            m->mru_index = i;
+            m->mru_image = img;
+            return img;
         }
     }
     return 0;

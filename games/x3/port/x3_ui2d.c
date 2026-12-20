@@ -76,6 +76,18 @@ void x3_ui2d_scissor(int x0, int y0, int x1, int y1) {
     }
 }
 
+int x3_ui2d_get_scissor(int *x0, int *y0, int *x1, int *y1) {
+    ui_init();
+    if (!ui.state.scissor_enable) {
+        return 0;
+    }
+    *x0 = ui.state.scissor[0];
+    *y0 = ui.state.scissor[1];
+    *x1 = ui.state.scissor[0] + ui.state.scissor[2];
+    *y1 = ui.state.scissor[1] + ui.state.scissor[3];
+    return 1;
+}
+
 void x3_ui2d_texture(unsigned int base_block, unsigned int buffer_width, unsigned int pixel_format,
                      unsigned int palette_block, int texture_alpha, int texture_function) {
     ui_init();

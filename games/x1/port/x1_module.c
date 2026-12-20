@@ -5,6 +5,7 @@
 #include "x1_module.h"
 #include "x1_achievements.h"
 #include "x1_autosave.h"
+#include "x1_battle_ui.h"
 #include "x1_cheats.h"
 #include "x1_save_card.h"
 #include "x1_boot.h"
@@ -12,6 +13,7 @@
 #include "x1_debug_content.h"
 #include "x1_debug_tools.h"
 #include "x1_files.h"
+#include "x1_font.h"
 #include "x1_frame.h"
 #include "x1_options.h"
 #include "x1_overlay.h"
@@ -89,6 +91,8 @@ static int run(const ZGameRunArgs *args) {
     /* The game's own entry: system initialisation, then the thread module runs until the game asks to exit. */
     x1_main(args->argc, (char **)args->argv);
     reason = x1_xglThreadExitReason();
+    x1_battle_ui_release();
+    x1_font_twin_drop();
     /* The program writes the run report when this returns (zreport.h). */
     return reason;
 }

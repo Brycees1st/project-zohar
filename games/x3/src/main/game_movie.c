@@ -28,6 +28,7 @@
 #include "x3_page.h"
 #include "x3_picture.h"
 #include "x3_png.h"
+#include "zohar/zfs.h"
 
 /* The movies with their captions, and the full-screen pictures of the game over, intermission, disc change and
  * synopsis screens.
@@ -1091,31 +1092,23 @@ void x3_movieCopyDisplayPage(void) {
     x3_pageDone();
 }
 
-/* The image the decoded picture is shown with, and what it was filled from: the buffer and a check value of its
- * pixels. The screens draw the same buffer on every frame, and the image is filled again only when the buffer is
- * another one or its pixels changed (a new picture was decoded into it). */
+/* The image the decoded picture is shown with, and what it was filled from: the buffer and its
+ * XXH3 content key. The screens draw the same buffer on every frame, and the image is filled again
+ * only when the buffer is another one or its pixels changed (a new picture was decoded into it). */
 static const char screenPictureKey = 0;
+static ZrImage *screenPictureImage;
+static uint64_t screenPictureGen;
 static const void *screenPictureSource;
-static unsigned long long screenPictureCheck;
-
-/* A check value of the picture's pixels: FNV-1a over its 32-bit words. */
-static unsigned long long screenPictureChecksum(const void *pixels, int count) {
-    const u32 *word = pixels;
-    unsigned long long check = 0xCBF29CE484222325ull;
-    int i;
-
-    for (i = 0; i < count; i++) {
-        check = (check ^ word[i]) * 0x100000001B3ull;
-    }
-    return check;
-}
+static unsigned char screenPictureHash[16];
+static int screenPictureHashValid;
 
 /* Puts the 512 x 448 picture at framebuffer into the frame as the original's transfer into the page shown did: the
  * pixels as they are, no blending, no tests, no depth written. On a wider picture it stays in the middle with black
  * sides. A null framebuffer draws nothing. */
 void x3_DrawImage(u8 *framebuffer) {
     ZrImage *image;
-    unsigned long long check;
+    uint64_t gen;
+    unsigned char hash[16];
 
     if (framebuffer == 0) {
         return;
@@ -1124,11 +1117,16 @@ void x3_DrawImage(u8 *framebuffer) {
     if (image == 0) {
         return;
     }
-    check = screenPictureChecksum(framebuffer, SCREEN_PICTURE_WIDTH * SCREEN_PICTURE_HEIGHT);
-    if ((const void *)framebuffer != screenPictureSource || check != screenPictureCheck) {
+    gen = x3_picture_image_generation(&screenPictureKey);
+    zfs_content_key(framebuffer, (size_t)SCREEN_PICTURE_WIDTH * SCREEN_PICTURE_HEIGHT * 4, hash);
+    if (!screenPictureHashValid || image != screenPictureImage || gen == 0 || gen != screenPictureGen ||
+        (const void *)framebuffer != screenPictureSource || memcmp(hash, screenPictureHash, sizeof(hash)) != 0) {
         zr_image_update(image, framebuffer);
+        screenPictureImage = image;
+        screenPictureGen = gen;
         screenPictureSource = framebuffer;
-        screenPictureCheck = check;
+        memcpy(screenPictureHash, hash, sizeof(hash));
+        screenPictureHashValid = 1;
     }
     x3_frame_layer_begin(ZR_LAYER_INTERFACE);
     x3_picture_black_sides();
@@ -1137,8 +1135,13 @@ void x3_DrawImage(u8 *framebuffer) {
 }
 
 /* The panel the synopsis screen shows and what its image was filled from. */
+static ZrImage *synopsisPanelImage;
+static uint64_t synopsisPanelGen;
 static const void *synopsisPanelSource;
-static unsigned long long synopsisPanelCheck;
+static int synopsisPanelWidth;
+static int synopsisPanelHeight;
+static unsigned char synopsisPanelHash[16];
+static int synopsisPanelHashValid;
 
 /* Draws the synopsis panel: its picture as one sprite at (x, y) in pixels, colour (0x80, 0x80, 0x80, alpha)
  * modulating the picture with its alpha, blended as (Cs - Cd) * As + Cd, the depth test always passing. 0x6FF8 and
@@ -1148,7 +1151,8 @@ void x3_GameSynopsisDrawPanel(GameSynopsisPanel *panel, int x, int y, int alpha)
     ZrState state;
     X3DrawVertex corners[2];
     ZrImage *picture;
-    unsigned long long check;
+    uint64_t gen;
+    unsigned char hash[16];
     int origin_x;
     int origin_y;
 
@@ -1165,11 +1169,19 @@ void x3_GameSynopsisDrawPanel(GameSynopsisPanel *panel, int x, int y, int alpha)
     if (picture == 0) {
         return;
     }
-    check = screenPictureChecksum(panel->image, panel->width * panel->height);
-    if (panel->image != synopsisPanelSource || check != synopsisPanelCheck) {
+    gen = x3_picture_image_generation(&synopsisPanelSource);
+    zfs_content_key(panel->image, (size_t)panel->width * (size_t)panel->height * 4, hash);
+    if (!synopsisPanelHashValid || picture != synopsisPanelImage || gen == 0 || gen != synopsisPanelGen ||
+        panel->image != synopsisPanelSource || panel->width != synopsisPanelWidth ||
+        panel->height != synopsisPanelHeight || memcmp(hash, synopsisPanelHash, sizeof(hash)) != 0) {
         zr_image_update(picture, panel->image);
+        synopsisPanelImage = picture;
+        synopsisPanelGen = gen;
         synopsisPanelSource = panel->image;
-        synopsisPanelCheck = check;
+        synopsisPanelWidth = panel->width;
+        synopsisPanelHeight = panel->height;
+        memcpy(synopsisPanelHash, hash, sizeof(hash));
+        synopsisPanelHashValid = 1;
     }
     origin_x = 0x6FF8;
     origin_y = 0x71F7;
@@ -1470,6 +1482,9 @@ void x3_gameOverScreen(void) {
     x3_xglSleep();
     x3_picture_release(&screenPictureKey);
     screenPictureSource = 0;
+    screenPictureHashValid = 0;
+    screenPictureImage = 0;
+    screenPictureGen = 0;
     x3_poolBlockFree(screenBuffer);
 }
 
@@ -1565,6 +1580,9 @@ void x3_intermissionScreenRun(void) {
             if (x3_saveScreenRun(4) != 0) {
                 x3_picture_release(&screenPictureKey);
                 screenPictureSource = 0;
+                screenPictureHashValid = 0;
+                screenPictureImage = 0;
+                screenPictureGen = 0;
                 x3_poolBlockFree(screenBuffer);
                 screenBuffer = 0;
                 break;
@@ -1602,6 +1620,9 @@ void x3_intermissionScreenRun(void) {
     if (screenBuffer != 0) {
         x3_picture_release(&screenPictureKey);
         screenPictureSource = 0;
+        screenPictureHashValid = 0;
+        screenPictureImage = 0;
+        screenPictureGen = 0;
         x3_poolBlockFree(screenBuffer);
     }
     sGameMovieScreenRunning = 0;
@@ -1780,6 +1801,9 @@ s32 x3_discChangeScreenRun(s32 discMode) {
     }
     x3_picture_release(&screenPictureKey);
     screenPictureSource = 0;
+    screenPictureHashValid = 0;
+    screenPictureImage = 0;
+    screenPictureGen = 0;
     if (discMode < 0x10) {
         x3_poolBlockFree(discWork);
     }
@@ -2153,6 +2177,9 @@ void x3_synopsisViewer(void *suppliedTable) {
     synopsisCrossfadeState.imageAddress = 0;
     x3_picture_release(&screenPictureKey);
     screenPictureSource = 0;
+    screenPictureHashValid = 0;
+    screenPictureImage = 0;
+    screenPictureGen = 0;
     if (suppliedTable == 0) {
         x3_poolBlockFree(synopsisBuffer);
     }

@@ -97,5 +97,7 @@ int x2_effect_state(ZrState *state, uint64_t tex0, uint64_t test, uint64_t alpha
 enum { X2_EFFECT_STRIP = 0, X2_EFFECT_FAN = 1, X2_EFFECT_LINE_STRIP = 2, X2_EFFECT_TRIANGLES = 3 };
 /* Draws primitives into the frame being built, in the effects layer. */
 void x2_effect_draw(const ZrState *state, int kind, const Zr2dVertex *vertices, int count);
+/* Draws batched triangles directly in the effects layer without fullscreen cover scaling. */
+void x2_effect_draw_triangles_raw(const ZrState *state, const Zr2dVertex *vertices, int count);
 
 #endif

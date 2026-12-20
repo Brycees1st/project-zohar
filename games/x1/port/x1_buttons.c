@@ -1025,12 +1025,50 @@ static int rectangles_meet(int u0, int v0, int u1, int v1, int left, int top, in
     return low_u < left + width && high_u > left && low_v < top + height && high_v > top;
 }
 
+int x1_buttons_picture_has_rules(const char *game_path, unsigned int base_block, unsigned int palette_block) {
+    const int swap_only = buttons_original_swap_only();
+    size_t i;
+
+    if (!game_path || base_block != 0)
+        return 0;
+    for (i = 0; i < FACE_PARTS; i++) {
+        const FacePart *p = &face_parts[i];
+
+        if (!part_applies(game_path, base_block, palette_block, p->file, p->palette_rule, p->palette_block))
+            continue;
+        if (!swap_only || !p->cells)
+            return 1;
+        {
+            int c;
+
+            for (c = 0; c < p->cell_count; c++)
+                if (p->cells[c].button == BUTTON_A || p->cells[c].button == BUTTON_B)
+                    return 1;
+        }
+    }
+    if (swap_only)
+        return 0;
+    for (i = 0; i < LABEL_PARTS; i++)
+        if (part_applies(game_path, base_block, palette_block, label_parts[i].file, label_parts[i].palette_rule,
+                         label_parts[i].palette_block))
+            return 1;
+    for (i = 0; i < SPLICE_PARTS; i++)
+        if (part_applies(game_path, base_block, palette_block, splice_parts[i].file, splice_parts[i].palette_rule,
+                         splice_parts[i].palette_block))
+            return 1;
+    for (i = 0; i < WORD_PARTS; i++)
+        if (part_applies(game_path, base_block, palette_block, word_parts[i].file, word_parts[i].palette_rule,
+                         word_parts[i].palette_block))
+            return 1;
+    return 0;
+}
+
 int x1_buttons_picture_part(const char *game_path, unsigned int base_block, unsigned int palette_block, int u0, int v0,
                             int u1, int v1) {
     const int swap_only = buttons_original_swap_only();
     size_t i;
 
-    if (!game_path)
+    if (!game_path || base_block != 0)
         return 0;
     for (i = 0; i < FACE_PARTS; i++) {
         const FacePart *p = &face_parts[i];

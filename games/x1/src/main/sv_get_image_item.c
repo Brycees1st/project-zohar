@@ -38,6 +38,7 @@
 #include "zohar/zr_effects.h"
 
 #include <math.h>
+#include <stdint.h>
 
 /* The image mapper: SV_TYPE_LIST_COUNT type lists of SV_ENTRY_COUNT entries. */
 #define SV_TYPE_LIST_COUNT 40
@@ -86,6 +87,7 @@ typedef struct SvTypeList {
     short height;
     short entryCount;
     const void *file;
+    uint64_t fileKey;
     X1EffectImages *images;
     int imagesTried;
     SvTypeListEntry entries[SV_ENTRY_COUNT];
@@ -1650,6 +1652,8 @@ void x1_svImageListCreate(void) {
     memset(&x1__imageList, 0, sizeof(SvImageList));
 }
 
+static void svGetImageCacheReset(void);
+
 /*
  * Clears the used flag of every entry, saves the list size as savedSize and resets its
  * counters. The pictures of the list's file are released.
@@ -1669,6 +1673,8 @@ void x1_svImageListDestroy(SvTypeList *typeList) {
     typeList->images = 0;
     typeList->imagesTried = 0;
     typeList->file = 0;
+    typeList->fileKey = 0;
+    svGetImageCacheReset();
 
     typeList->savedSize = typeList->size;
     typeList->total = 0;
@@ -1694,15 +1700,36 @@ static SvTypeList *svGetTypeList(int type) {
 }
 
 /* The list an item belongs to, or null for a pointer that is no item of the mapper. */
+/* 1-entry MRU lookup cache for x1_svGetImage: consecutive particles of the same effect
+ * reuse the same (image, clut) entry pair. Invalidated whenever any type list is rebuilt
+ * or destroyed. */
+static struct {
+    const SvTypeListEntry *image;
+    const SvTypeListEntry *clut;
+    X1EffectImages *images;
+    unsigned short imageBase;
+    unsigned short clutBase;
+    ZrImage *result;
+} sSvGetImageMru;
+
+static void svGetImageCacheReset(void) {
+    memset(&sSvGetImageMru, 0, sizeof(sSvGetImageMru));
+}
+
 static SvTypeList *svListOfEntry(const SvTypeListEntry *entry) {
-    int type;
+    uintptr_t base = (uintptr_t)&x1__imageMapper.typeLists[0];
+    uintptr_t ptr = (uintptr_t)entry;
+    uintptr_t span = (uintptr_t)sizeof(x1__imageMapper.typeLists);
+    size_t index;
+    uintptr_t first;
 
-    for (type = 0; type < SV_TYPE_LIST_COUNT; type++) {
-        const SvTypeListEntry *first = x1__imageMapper.typeLists[type].entries;
-
-        if (entry >= first && entry < first + SV_ENTRY_COUNT) {
-            return &x1__imageMapper.typeLists[type];
-        }
+    if (ptr < base || ptr - base >= span) {
+        return 0;
+    }
+    index = (size_t)((ptr - base) / sizeof(SvTypeList));
+    first = (uintptr_t)x1__imageMapper.typeLists[index].entries;
+    if (ptr >= first && ptr < first + sizeof(x1__imageMapper.typeLists[index].entries)) {
+        return &x1__imageMapper.typeLists[index];
     }
     return 0;
 }
@@ -1722,12 +1749,14 @@ static X1EffectImages *svListImages(SvTypeList *typeList) {
         return 0;
     }
     typeList->imagesTried = 1;
-    typeList->images = x1_effect_images_open(typeList->file);
+    typeList->images = x1_effect_images_open_keyed(typeList->file, typeList->fileKey);
     return typeList->images;
 }
 
 ZrImage *x1_svGetImage(const SvTypeListEntry *image, const SvTypeListEntry *clut) {
     SvTypeList *typeList;
+    X1EffectImages *listImages;
+    ZrImage *result;
 
     if (image == 0 || clut == 0 || image->used == 0 || clut->used == 0) {
         return 0;
@@ -1735,11 +1764,26 @@ ZrImage *x1_svGetImage(const SvTypeListEntry *image, const SvTypeListEntry *clut
     if (image->resourceKind != SV_RES_IMAGE || clut->resourceKind != SV_RES_CLUT) {
         return 0;
     }
+    if (sSvGetImageMru.image == image && sSvGetImageMru.clut == clut &&
+        sSvGetImageMru.imageBase == image->basePointer && sSvGetImageMru.clutBase == clut->basePointer &&
+        sSvGetImageMru.result != 0) {
+        return sSvGetImageMru.result;
+    }
     typeList = svListOfEntry(image);
     if (typeList == 0 || svListOfEntry(clut) != typeList) {
         return 0;
     }
-    return x1_effect_images_find(svListImages(typeList), image->basePointer, clut->basePointer, 0, 0);
+    listImages = svListImages(typeList);
+    result = x1_effect_images_find(listImages, image->basePointer, clut->basePointer, 0, 0);
+    if (result != 0) {
+        sSvGetImageMru.image = image;
+        sSvGetImageMru.clut = clut;
+        sSvGetImageMru.images = listImages;
+        sSvGetImageMru.imageBase = image->basePointer;
+        sSvGetImageMru.clutBase = clut->basePointer;
+        sSvGetImageMru.result = result;
+    }
+    return result;
 }
 
 /* Returns the first used entry of the type list whose type byte equals the low byte of flags, or 0. */
@@ -1959,8 +2003,9 @@ static int svAddModel(SvTypeList *typeList, const X1EffectChunk *chunk) {
     entry->width = 0;
     /* The scene renderer draws the model, and the set that a model particle names, from
      * their twins. */
-    x1_nml_twin_register_effect_chunk(typeList->file, (size_t)((const char *)chunk - (const char *)typeList->file),
-                                      chunk->kind == X1_EFFECT_CHUNK_MODEL, entry->data);
+    x1_nml_twin_register_effect_chunk_keyed(typeList->file, typeList->fileKey,
+                                            (size_t)((const char *)chunk - (const char *)typeList->file),
+                                            chunk->kind == X1_EFFECT_CHUNK_MODEL, entry->data);
     return index;
 }
 
@@ -2018,8 +2063,10 @@ static void svAnalyzeChunk(SvTypeList *typeList, void *chunkFile) {
     const X1EffectChunk *chunk;
 
     typeList->file = file;
+    typeList->fileKey = file != 0 ? x1_effect_file_key(file) : 0;
     typeList->images = 0;
     typeList->imagesTried = 0;
+    svGetImageCacheReset();
     for (chunk = x1_effect_chunk_first(file, 0); chunk != 0 && chunk->kind != X1_EFFECT_CHUNK_END;
          chunk = x1_effect_chunk_next(file, 0, chunk)) {
         switch (chunk->kind) {
@@ -2043,6 +2090,7 @@ void x1_svInitImageMapper(void) {
     for (index = 0; index < SV_TYPE_LIST_COUNT; index++) {
         x1_effect_images_close(x1__imageMapper.typeLists[index].images);
     }
+    svGetImageCacheReset();
     memset(&x1__imageMapper, 0, sizeof(x1__imageMapper));
     for (index = 0; index < SV_TYPE_LIST_COUNT; index++) {
         x1__imageMapper.typeLists[index].size = 0;

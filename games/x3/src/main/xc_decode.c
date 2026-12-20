@@ -549,6 +549,38 @@ s32 x3_xcStreamCopy(XcStream *stream) {
     return 1;
 }
 
+/* Fast bit-exact LZSS back-reference copy: uses memcpy when non-overlapping, memset for RLE
+ * (offset == 1), 8-byte chunks for offset >= 8, and byte-by-byte fallback for 2..7 byte overlap. */
+static inline u8 *xcLzCopy(u8 *destination, u32 offset, s32 length) {
+    u8 *backSource = destination - offset;
+
+    if (offset >= (u32)length) {
+        memcpy(destination, backSource, (size_t)length);
+        return destination + length;
+    }
+    if (offset == 1) {
+        memset(destination, backSource[0], (size_t)length);
+        return destination + length;
+    }
+    if (offset >= 8) {
+        while (length >= 8) {
+            memcpy(destination, backSource, 8);
+            destination += 8;
+            backSource += 8;
+            length -= 8;
+        }
+        if (length > 0) {
+            memcpy(destination, backSource, (size_t)length);
+            destination += length;
+        }
+        return destination;
+    }
+    while (length-- != 0) {
+        *destination++ = *backSource++;
+    }
+    return destination;
+}
+
 /* LZ-style stream decoder with 12-bit back offsets: each flag byte gives eight items (MSB first). A set bit copies one
  * literal byte; a clear bit reads two bytes holding a 4-bit length (high nibble, plus 3) and a 12-bit offset (0 ends
  * the stream), then copies that many bytes from offset bytes back. The number of bytes written is stored at
@@ -558,7 +590,6 @@ s32 x3_xcDecodeLzShortStream(XcStream *stream) {
     u8 *destination = stream->destinationAddress;
     u32 flags;
     s32 offset;
-    u8 *backSource;
     s32 written = 0;
     s32 bit;
     s32 length;
@@ -579,10 +610,7 @@ s32 x3_xcDecodeLzShortStream(XcStream *stream) {
                     return 1;
                 }
                 written += length;
-                backSource = destination - offset;
-                while (length-- != 0) {
-                    *destination++ = *backSource++;
-                }
+                destination = xcLzCopy(destination, (u32)offset, length);
             }
             flags <<= 1;
         }
@@ -603,7 +631,6 @@ s32 x3_xcDecodeLzLongStream(XcStream *stream) {
     u8 *destination = stream->destinationAddress;
     u32 flags;
     u32 offset;
-    u8 *backSource;
     s32 written = 0;
     s32 bit;
     s32 length;
@@ -625,10 +652,7 @@ s32 x3_xcDecodeLzLongStream(XcStream *stream) {
                 offset += 1;
                 length++;
                 written += length;
-                backSource = destination - offset;
-                while (length-- != 0) {
-                    *destination++ = *backSource++;
-                }
+                destination = xcLzCopy(destination, offset, length);
             }
             flags <<= 1;
         }
@@ -645,7 +669,6 @@ s32 x3_xcDecodeLzTwoBitStream(XcStream *stream) {
     u8 *destination = stream->destinationAddress;
     u32 flags;
     s32 offset;
-    u8 *backSource;
     s32 written = 0;
     s32 bit;
     s32 length;
@@ -679,10 +702,7 @@ s32 x3_xcDecodeLzTwoBitStream(XcStream *stream) {
                 }
                 offset += 1;
                 written += length;
-                backSource = destination - offset;
-                while (length-- != 0) {
-                    *destination++ = *backSource++;
-                }
+                destination = xcLzCopy(destination, (u32)offset, length);
             }
             flags <<= 1;
         }

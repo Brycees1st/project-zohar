@@ -4383,41 +4383,99 @@ static void AlphaGroupLastEntry(void) {
 }
 
 /*
- * Sorts the s_nAlphaGroup alpha groups by descending sortDistance, far to
- * near. The original is hand-written assembly: a bubble sort that walks the
- * neighbouring pairs from the first group to the last, swaps the two whole
- * records of a pair when the second is not less than or equal to the first,
- * and repeats the walk until one makes no swap. Groups of equal distance
- * keep their entry order. The comparison is the console's (zgs_console_le), which
- * orders every bit pattern: with the host's, a NaN distance made a pair that
- * swapped on every walk, and the sort never ended.
+ * Sorts alpha groups by descending sortDistance, far to near, preserving entry order
+ * for equal distances using the console's total float ordering (zgs_console_le).
+ * Uses a stable insertion + bottom-up merge sort over a static scratch buffer for
+ * guaranteed O(N log N) time instead of the original's O(N^2) bubble sort.
  */
+static void alpha_group_insertion_sort(NmlBlockGroup *groups, int lo, int hi) {
+    int i;
+
+    for (i = lo + 1; i < hi; i++) {
+        NmlBlockGroup key = groups[i];
+        int j = i;
+
+        while (j > lo && !zgs_console_le(key.sortDistance, groups[j - 1].sortDistance)) {
+            groups[j] = groups[j - 1];
+            j--;
+        }
+        groups[j] = key;
+    }
+}
+
 static void alpha_group_sort(NmlBlockGroup *groups, int count) {
-    int swaps;
+    enum { RUN_SIZE = 16 };
+    static NmlBlockGroup scratch[NML_OUT_GROUP_MAX];
+    NmlBlockGroup *src;
+    NmlBlockGroup *dst;
+    int width;
+    int lo;
+
+    _Static_assert(NML_OUT_GROUP_MAX >= NML_GROUP_MAX, "scratch buffer must hold s_aAlphaGroup and s_aOutAlphaGroup");
 
     if (count < 2) {
         return;
     }
-    do {
-        NmlBlockGroup *group = groups;
-        int remaining = count - 1;
+    if (count <= RUN_SIZE || count > NML_OUT_GROUP_MAX) {
+        alpha_group_insertion_sort(groups, 0, count);
+        return;
+    }
+    for (lo = 0; lo < count; lo += RUN_SIZE) {
+        int hi = lo + RUN_SIZE;
 
-        swaps = 0;
-        do {
-            float first = group[0].sortDistance;
-            float second = group[1].sortDistance;
+        if (hi > count) {
+            hi = count;
+        }
+        alpha_group_insertion_sort(groups, lo, hi);
+    }
+    src = groups;
+    dst = scratch;
+    for (width = RUN_SIZE; width < count; width *= 2) {
+        for (lo = 0; lo < count; lo += width * 2) {
+            int mid = lo + width;
+            int hi = mid + width;
 
-            if (!zgs_console_le(second, first)) {
-                NmlBlockGroup saved = group[0];
-
-                group[0] = group[1];
-                group[1] = saved;
-                swaps++;
+            if (mid >= count) {
+                memcpy(dst + lo, src + lo, (size_t)(count - lo) * sizeof(NmlBlockGroup));
+                continue;
             }
-            group++;
-            remaining--;
-        } while (remaining != 0);
-    } while (swaps != 0);
+            if (hi > count) {
+                hi = count;
+            }
+            if (zgs_console_le(src[mid].sortDistance, src[mid - 1].sortDistance)) {
+                memcpy(dst + lo, src + lo, (size_t)(hi - lo) * sizeof(NmlBlockGroup));
+                continue;
+            }
+            {
+                int a = lo;
+                int b = mid;
+                int out = lo;
+
+                while (a < mid && b < hi) {
+                    if (zgs_console_le(src[b].sortDistance, src[a].sortDistance)) {
+                        dst[out++] = src[a++];
+                    } else {
+                        dst[out++] = src[b++];
+                    }
+                }
+                while (a < mid) {
+                    dst[out++] = src[a++];
+                }
+                while (b < hi) {
+                    dst[out++] = src[b++];
+                }
+            }
+        }
+        {
+            NmlBlockGroup *tmp = src;
+
+            src = dst;
+            dst = tmp;
+        }
+    }
+    if (src != groups) {
+        memcpy(groups, src, (size_t)count * sizeof(NmlBlockGroup));
+    }
 }
 
 /* The alpha groups, and apart from them the groups of left-out blocks for the other views. */

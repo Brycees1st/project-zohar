@@ -116,6 +116,12 @@ struct X3SndStream {
     uint8_t *next_owned; /* the next entry, read whole, or null */
     size_t next_size;
     int next_index;
+    /* Async prefetch of the next playlist entry (mirrors file/job above). */
+    ZfsFile *next_file;
+    ZfsJob *next_job;
+    uint8_t *next_loading;
+    size_t next_loading_size;
+    int next_loading_index;
     uint8_t *retired;    /* an entry the list has passed, freed by x3_snd_update */
 };
 
@@ -566,20 +572,29 @@ static void stream_read(X3SndStream *s) {
         zfs_close(file_to_close);
 }
 
-/* Frees an entry the list has passed and reads the next entry of a list once the one that plays is
- * in memory. Called without the lock. */
+/* Frees an entry the list has passed and asynchronously prefetches the next entry of a list once
+ * the one that plays is in memory. Called without the lock; never blocks on ZFS I/O. */
 static void playlist_service(X3SndStream *s) {
     uint8_t *retired;
+    ZfsJob *next_job;
+    ZfsFile *next_file;
+    uint8_t *next_loading;
+    size_t next_loading_size;
+    int next_loading_index;
     int next = -1;
     char path[PLAYLIST_PATH_BYTES];
-    void *data;
-    size_t size = 0;
 
     x3_snd_lock();
     retired = s->retired;
     s->retired = NULL;
-    if (s->seamless && s->next_owned == NULL && s->file == NULL && s->available >= s->size &&
-        s->state != X3_SND_STREAM_ERROR && s->state != X3_SND_STREAM_STOP) {
+    next_job = s->next_job;
+    next_file = s->next_file;
+    next_loading = s->next_loading;
+    next_loading_size = s->next_loading_size;
+    next_loading_index = s->next_loading_index;
+    if (next_job == NULL && next_file == NULL && next_loading == NULL && s->seamless && s->next_owned == NULL &&
+        s->file == NULL && s->available >= s->size && s->state != X3_SND_STREAM_ERROR &&
+        s->state != X3_SND_STREAM_STOP) {
         if (s->playlist_index + 1 < s->playlist_count)
             next = s->playlist_index + 1;
         else if (s->playlist_loop && s->playlist_count > 0)
@@ -590,23 +605,85 @@ static void playlist_service(X3SndStream *s) {
     x3_snd_unlock();
     if (retired != NULL)
         zmem_free(retired);
+
+    if (next_job != NULL) {
+        int64_t done = 0;
+        int status = zfs_job_poll(next_job, &done);
+
+        if (status == 0)
+            return;
+        zfs_job_release(next_job);
+        if (next_file != NULL)
+            zfs_close(next_file);
+        x3_snd_lock();
+        if (s->next_job == next_job) {
+            s->next_job = NULL;
+            s->next_file = NULL;
+            s->next_loading = NULL;
+            if (status > 0 && s->seamless && s->next_owned == NULL) {
+                s->next_owned = next_loading;
+                s->next_size = next_loading_size;
+                s->next_index = next_loading_index;
+                next_loading = NULL;
+            } else if (status < 0 && s->seamless) {
+                /* A failed entry ends the list where it is. */
+                s->playlist_count = s->playlist_index + 1;
+                s->playlist_loop = false;
+            }
+        } else {
+            next_loading = NULL;
+        }
+        x3_snd_unlock();
+        if (next_loading != NULL)
+            zmem_free(next_loading);
+        return;
+    }
+
     if (next < 0)
         return;
-    data = x3_snd_read_file(path, &size);
-    x3_snd_lock();
-    if (data != NULL && s->seamless && s->next_owned == NULL) {
-        s->next_owned = data;
-        s->next_size = size;
-        s->next_index = next;
-        data = NULL;
-    } else if (data == NULL && s->seamless) {
-        /* A missing entry ends the list where it is. */
-        s->playlist_count = s->playlist_index + 1;
-        s->playlist_loop = false;
+    {
+        ZfsFile *file = x3_snd_open_file(path);
+        int64_t bytes = file != NULL ? zfs_size(file) : -1;
+        uint8_t *data = bytes > 0 && x3_snd.scope != NULL ? zmem_alloc(x3_snd.scope, (size_t)bytes, 16, "stream") : NULL;
+        ZfsJob *job = NULL;
+
+        if (data != NULL)
+            job = zfs_read_async(file, 0, data, bytes);
+        if (job == NULL) {
+            if (file != NULL)
+                zfs_close(file);
+            if (data != NULL)
+                zmem_free(data);
+            x3_snd_lock();
+            if (s->seamless) {
+                /* A missing entry ends the list where it is. */
+                s->playlist_count = s->playlist_index + 1;
+                s->playlist_loop = false;
+            }
+            x3_snd_unlock();
+            return;
+        }
+        x3_snd_lock();
+        if (s->taken && s->seamless && s->next_owned == NULL && s->next_job == NULL) {
+            s->next_file = file;
+            s->next_job = job;
+            s->next_loading = data;
+            s->next_loading_size = (size_t)bytes;
+            s->next_loading_index = next;
+            file = NULL;
+            job = NULL;
+            data = NULL;
+        }
+        x3_snd_unlock();
+        if (job != NULL) {
+            zfs_job_cancel(job);
+            zfs_job_release(job);
+        }
+        if (file != NULL)
+            zfs_close(file);
+        if (data != NULL)
+            zmem_free(data);
     }
-    x3_snd_unlock();
-    if (data != NULL)
-        zmem_free(data);
 }
 
 void x3_snd_streams_update(void) {
@@ -680,6 +757,9 @@ void x3_snd_stream_stop(X3SndStream *s) {
     ZfsFile *file;
     uint8_t *owned;
     uint8_t *next_owned;
+    ZfsJob *next_job;
+    ZfsFile *next_file;
+    uint8_t *next_loading;
     uint8_t *retired;
 
     if (s == NULL)
@@ -693,8 +773,14 @@ void x3_snd_stream_stop(X3SndStream *s) {
     file = s->file;
     owned = s->owned;
     next_owned = s->next_owned;
+    next_job = s->next_job;
+    next_file = s->next_file;
+    next_loading = s->next_loading;
     retired = s->retired;
     s->next_owned = NULL;
+    s->next_job = NULL;
+    s->next_file = NULL;
+    s->next_loading = NULL;
     s->retired = NULL;
     s->seamless = false;
     s->playlist_index = 0;
@@ -724,10 +810,18 @@ void x3_snd_stream_stop(X3SndStream *s) {
     }
     if (file != NULL)
         zfs_close(file);
+    if (next_job != NULL) {
+        zfs_job_cancel(next_job);
+        zfs_job_release(next_job);
+    }
+    if (next_file != NULL)
+        zfs_close(next_file);
     if (owned != NULL)
         zmem_free(owned);
     if (next_owned != NULL)
         zmem_free(next_owned);
+    if (next_loading != NULL)
+        zmem_free(next_loading);
     if (retired != NULL)
         zmem_free(retired);
 }
@@ -831,6 +925,9 @@ static int stream_start_file(X3SndStream *s, const char *path, bool seamless) {
     ZfsFile *old_file;
     uint8_t *old_owned;
     uint8_t *old_next_owned;
+    ZfsJob *old_next_job;
+    ZfsFile *old_next_file;
+    uint8_t *old_next_loading;
     uint8_t *old_retired;
     bool taken;
 
@@ -872,9 +969,15 @@ static int stream_start_file(X3SndStream *s, const char *path, bool seamless) {
     old_file = s->file;
     old_owned = s->owned;
     old_next_owned = s->next_owned;
+    old_next_job = s->next_job;
+    old_next_file = s->next_file;
+    old_next_loading = s->next_loading;
     old_retired = s->retired;
     s->job = NULL;
     s->next_owned = NULL;
+    s->next_job = NULL;
+    s->next_file = NULL;
+    s->next_loading = NULL;
     s->retired = NULL;
     s->file = file;
     s->owned = buffer;
@@ -900,10 +1003,18 @@ static int stream_start_file(X3SndStream *s, const char *path, bool seamless) {
     }
     if (old_file != NULL)
         zfs_close(old_file);
+    if (old_next_job != NULL) {
+        zfs_job_cancel(old_next_job);
+        zfs_job_release(old_next_job);
+    }
+    if (old_next_file != NULL)
+        zfs_close(old_next_file);
     if (old_owned != NULL)
         zmem_free(old_owned);
     if (old_next_owned != NULL)
         zmem_free(old_next_owned);
+    if (old_next_loading != NULL)
+        zmem_free(old_next_loading);
     if (old_retired != NULL)
         zmem_free(old_retired);
     stream_read(s);

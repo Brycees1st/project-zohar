@@ -285,14 +285,26 @@ static const Sheet sheets[] = {
 };
 
 static const Sheet *sheet_find(const char *path, unsigned int base_block, unsigned int buffer_width,
-                               unsigned int pixel_format) {
+                               unsigned int pixel_format, int *path_matched) {
     int i;
+    int matched = 0;
+    if (path_matched)
+        *path_matched = 0;
     if (!path)
         return 0;
-    for (i = 0; i < COUNT(sheets); i++)
-        if (sheets[i].base_block == base_block && sheets[i].buffer_width == buffer_width &&
-            sheets[i].pixel_format == pixel_format && strcmp(sheets[i].path, path) == 0)
-            return &sheets[i];
+    for (i = 0; i < COUNT(sheets); i++) {
+        if (strcmp(sheets[i].path, path) == 0) {
+            matched = 1;
+            if (sheets[i].base_block == base_block && sheets[i].buffer_width == buffer_width &&
+                sheets[i].pixel_format == pixel_format) {
+                if (path_matched)
+                    *path_matched = 1;
+                return &sheets[i];
+            }
+        }
+    }
+    if (path_matched)
+        *path_matched = matched;
     return 0;
 }
 
@@ -906,7 +918,7 @@ static int paint_swap_original_cell(Image *image, const Image *original, const S
 int x2_symbols_paint(const char *path, unsigned int base_block, unsigned int buffer_width, unsigned int pixel_format,
                      unsigned int palette_block, unsigned char *rgba, int width, int height,
                      X2SymbolsSource source_pixels, void *source_context) {
-    const Sheet *sheet = sheet_find(path, base_block, buffer_width, pixel_format);
+    const Sheet *sheet = sheet_find(path, base_block, buffer_width, pixel_format, 0);
     const int swap_only = symbols_original_swap_only();
     size_t bytes = (size_t)width * (size_t)height * 4;
     Image image, original;
@@ -1250,6 +1262,9 @@ ZrImage *x2_symbols_font_image(int sheet) {
 /* ---- The pictures of the texture sets ---- */
 
 #define NOTED_MAX 48
+#define IMAGE_CACHE_SLOTS 256
+#define IMAGE_CACHE_MASK (IMAGE_CACHE_SLOTS - 1)
+#define IMAGE_CACHE_MAX_LOAD 192
 
 typedef struct Noted {
     const ZrImage *image; /* the original picture */
@@ -1262,29 +1277,105 @@ typedef struct Noted {
     int failed[SYMBOL_MODES];
 } Noted;
 
+typedef struct ImageCacheSlot {
+    const ZrImage *image; /* null: empty */
+    int noted_index;      /* >= 0: index into noted[]; -1: known non-symbol image */
+} ImageCacheSlot;
+
 static Noted noted[NOTED_MAX];
 static int notedCount;
+static ImageCacheSlot imageCache[IMAGE_CACHE_SLOTS];
+static int imageCacheCount;
+static const ZgsTextureSet *lastNonSymbolSet;
+
+static size_t image_hash(const ZrImage *image) {
+    uint64_t x = (uint64_t)(uintptr_t)image;
+    x >>= 4;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    return (size_t)x & IMAGE_CACHE_MASK;
+}
+
+static void image_cache_insert_raw(const ZrImage *image, int noted_index) {
+    size_t pos = image_hash(image);
+    for (;;) {
+        if (!imageCache[pos].image) {
+            imageCache[pos].image = image;
+            imageCache[pos].noted_index = noted_index;
+            imageCacheCount++;
+            return;
+        }
+        if (imageCache[pos].image == image) {
+            imageCache[pos].noted_index = noted_index;
+            return;
+        }
+        pos = (pos + 1) & IMAGE_CACHE_MASK;
+    }
+}
+
+static void image_cache_rebuild(void) {
+    int i;
+    memset(imageCache, 0, sizeof(imageCache));
+    imageCacheCount = 0;
+    lastNonSymbolSet = 0;
+    for (i = 0; i < notedCount; i++)
+        image_cache_insert_raw(noted[i].image, i);
+}
+
+static void image_cache_insert(const ZrImage *image, int noted_index) {
+    if (imageCacheCount >= IMAGE_CACHE_MAX_LOAD)
+        image_cache_rebuild();
+    image_cache_insert_raw(image, noted_index);
+}
+
+static ZrContext *picturesContext;
+
+static const ImageCacheSlot *image_cache_find(const ZrImage *image) {
+    size_t pos = image_hash(image);
+    for (;;) {
+        if (!imageCache[pos].image)
+            return 0;
+        if (imageCache[pos].image == image)
+            return &imageCache[pos];
+        pos = (pos + 1) & IMAGE_CACHE_MASK;
+    }
+}
 
 void x2_symbols_note(const ZrImage *image, ZgsTextureSet *set, unsigned int base_block, unsigned int buffer_width,
                      unsigned int pixel_format, int match_palette, unsigned int palette_block) {
     const Sheet *sheet;
+    int path_matched = 0;
     int i;
 
     if (!image || !set)
         return;
-    for (i = 0; i < notedCount; i++)
-        if (noted[i].image == image)
-            return;
-    sheet = sheet_find(zgs_texture_set_path(set), base_block, buffer_width, pixel_format);
-    if (!sheet || notedCount == NOTED_MAX)
+    if (render_context() != picturesContext)
+        x2_symbols_forget_pictures();
+    if (image_cache_find(image))
+        return;
+    if (set == lastNonSymbolSet) {
+        image_cache_insert(image, -1);
+        return;
+    }
+    sheet = sheet_find(zgs_texture_set_path(set), base_block, buffer_width, pixel_format, &path_matched);
+    if (!sheet) {
+        if (!path_matched)
+            lastNonSymbolSet = set;
+        image_cache_insert(image, -1);
+        return;
+    }
+    if (notedCount == NOTED_MAX)
         return;
     if (!match_palette)
         palette_block = SAME;
     for (i = 0; i < sheet->count; i++)
         if (palette_block == SAME || cell_drawn_with(&sheet->cells[i], palette_block))
             break;
-    if (i == sheet->count && (sheet->patch_count == 0 || x2_release_is_japanese()))
+    if (i == sheet->count && (sheet->patch_count == 0 || x2_release_is_japanese())) {
+        image_cache_insert(image, -1);
         return;
+    }
     memset(&noted[notedCount], 0, sizeof(noted[0]));
     noted[notedCount].image = image;
     noted[notedCount].set = set;
@@ -1292,16 +1383,50 @@ void x2_symbols_note(const ZrImage *image, ZgsTextureSet *set, unsigned int base
     noted[notedCount].match_palette = match_palette;
     noted[notedCount].palette_block = palette_block;
     noted[notedCount].context = render_context();
+    image_cache_insert(image, notedCount);
     notedCount++;
 }
 
-void x2_symbols_forget(void) {
+void x2_symbols_forget_set(const ZgsTextureSet *set) {
+    ZrContext *current = render_context();
+    int i, s, out = 0;
+
+    if (!set)
+        return;
+    for (i = 0; i < notedCount; i++) {
+        if (noted[i].set == set) {
+            for (s = 0; s < SYMBOL_MODES; s++)
+                if (noted[i].copy[s] && noted[i].context == current)
+                    zr_image_destroy(noted[i].copy[s]);
+        } else {
+            if (out != i)
+                noted[out] = noted[i];
+            out++;
+        }
+    }
+    notedCount = out;
+    /* Rebuild the pointer cache so freed ZrImage addresses from set can never hit stale negatives. */
+    image_cache_rebuild();
+}
+
+void x2_symbols_forget_pictures(void) {
+    ZrContext *current = render_context();
     int i, s;
     for (i = 0; i < notedCount; i++)
         for (s = 0; s < SYMBOL_MODES; s++)
-            if (noted[i].copy[s] && noted[i].context == render_context())
+            if (noted[i].copy[s] && noted[i].context == current)
                 zr_image_destroy(noted[i].copy[s]);
     notedCount = 0;
+    picturesContext = current;
+    image_cache_rebuild();
+}
+
+void x2_symbols_forget_font(void) {
+    font_forget();
+}
+
+void x2_symbols_forget(void) {
+    x2_symbols_forget_pictures();
     font_forget();
 }
 
@@ -1377,11 +1502,24 @@ static int face_hue(int button) {
 
 ZrImage *x2_symbols_sprite_image(const ZrImage *image, int u0, int v0, int u1, int v1, uint32_t *rgba) {
     const int mode = x2_symbols_xbox();
-    const int swap_only = symbols_original_swap_only();
-    int slot, i, c;
+    const ImageCacheSlot *cached;
+    Noted *entry;
+    int swap_only;
+    int slot, c;
 
-    if (!image || !mode)
+    if (!image || !mode || notedCount == 0)
         return 0;
+    if (render_context() != picturesContext) {
+        x2_symbols_forget_pictures();
+        return 0;
+    }
+    cached = image_cache_find(image);
+    if (!cached || cached->noted_index < 0)
+        return 0;
+    entry = &noted[cached->noted_index];
+    if (entry->context != render_context())
+        return 0;
+    swap_only = symbols_original_swap_only();
     slot = mode - 1;
     if (u1 < u0) {
         int t = u0;
@@ -1393,42 +1531,34 @@ ZrImage *x2_symbols_sprite_image(const ZrImage *image, int u0, int v0, int u1, i
         v0 = v1;
         v1 = t;
     }
-    for (i = 0; i < notedCount; i++) {
-        Noted *entry = &noted[i];
-        if (entry->image != image)
+    for (c = 0; c < entry->sheet->count; c++) {
+        const Cell *cell = &entry->sheet->cells[c];
+        /* The sprite shows the cell when the two overlap by more than the texel at the edge
+         * that a sprite's last coordinate reaches. */
+        if (swap_only &&
+            (cell->style == STYLE_PLATE || (cell->mark != X2_SYMBOL_CIRCLE && cell->mark != X2_SYMBOL_CROSS)))
             continue;
-        if (entry->context != render_context())
-            return 0;
-        for (c = 0; c < entry->sheet->count; c++) {
-            const Cell *cell = &entry->sheet->cells[c];
-            /* The sprite shows the cell when the two overlap by more than the texel at the edge
-             * that a sprite's last coordinate reaches. */
-            if (swap_only &&
-                (cell->style == STYLE_PLATE || (cell->mark != X2_SYMBOL_CIRCLE && cell->mark != X2_SYMBOL_CROSS)))
-                continue;
-            if ((entry->palette_block != SAME && !cell_drawn_with(cell, entry->palette_block)) || u1 <= cell->x ||
-                u0 >= cell->x + cell->w || v1 <= cell->y || v0 >= cell->y + cell->h)
+        if ((entry->palette_block != SAME && !cell_drawn_with(cell, entry->palette_block)) || u1 <= cell->x ||
+            u0 >= cell->x + cell->w || v1 <= cell->y || v0 >= cell->y + cell->h)
+            continue;
+        if (!entry->copy[slot] && !entry->failed[slot] && !make_copy(entry, slot))
+            entry->failed[slot] = 1;
+        if (entry->copy[slot] && rgba && cell->style == STYLE_CUT) {
+            const int hue = swap_only ? (cell->mark == X2_SYMBOL_CIRCLE ? 220 : 0)
+                                      : face_hue(swap_face(cell->mark));
+            *rgba = tint_to_hue(*rgba, hue);
+        }
+        return entry->copy[slot];
+    }
+    if (!swap_only && !x2_release_is_japanese()) {
+        for (c = 0; c < entry->sheet->patch_count; c++) {
+            const Patch *patch = &entry->sheet->patches[c];
+            if (u1 <= patch->x || u0 >= patch->x + patch->w || v1 <= patch->y || v0 >= patch->y + patch->h)
                 continue;
             if (!entry->copy[slot] && !entry->failed[slot] && !make_copy(entry, slot))
                 entry->failed[slot] = 1;
-            if (entry->copy[slot] && rgba && cell->style == STYLE_CUT) {
-                const int hue = swap_only ? (cell->mark == X2_SYMBOL_CIRCLE ? 220 : 0)
-                                          : face_hue(swap_face(cell->mark));
-                *rgba = tint_to_hue(*rgba, hue);
-            }
             return entry->copy[slot];
         }
-        if (!swap_only && !x2_release_is_japanese()) {
-            for (c = 0; c < entry->sheet->patch_count; c++) {
-                const Patch *patch = &entry->sheet->patches[c];
-                if (u1 <= patch->x || u0 >= patch->x + patch->w || v1 <= patch->y || v0 >= patch->y + patch->h)
-                    continue;
-                if (!entry->copy[slot] && !entry->failed[slot] && !make_copy(entry, slot))
-                    entry->failed[slot] = 1;
-                return entry->copy[slot];
-            }
-        }
-        return 0;
     }
     return 0;
 }

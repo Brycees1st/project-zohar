@@ -5362,8 +5362,10 @@ int x2_menuSceneRunLoop(void) {
         x2_grCopyFrame(frame->vram.work_buffer_base, frame->draw_buffer_base);
     }
     /* PORT: capture the clean field frame before the menu draws so the Save card can open the save screen
-     * directly from black without flashing the field back on screen. */
-    x2_savePreCaptureFieldThumbnail();
+     * directly from black without flashing the field back on screen. Skip when Save Anywhere is off. */
+    if (x2_save_anywhere_on()) {
+        x2_savePreCaptureFieldThumbnail();
+    }
     x2_pxySkipOverlayDraw();
     x2_gameWork.control |= 0x04000000;
     padPort0 = x2_PadData;

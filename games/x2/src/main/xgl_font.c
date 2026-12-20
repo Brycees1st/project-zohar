@@ -1,5 +1,6 @@
 #include "common.h"
 #include "main/gr_screen.h"
+#include "x2_files.h"
 #include "x2_font.h"
 #include "x2_frame.h"
 #include "x2_release.h"
@@ -348,6 +349,42 @@ static struct {
     int changed;
 } fontDraw;
 
+/* Two-pass batch for HD font outline/shadow runs: accumulates effect quads and face quads
+ * sharing one ZrState and depth so an entire run renders in 2 draw calls instead of 2N. */
+#define HD_EFFECT_VERTS_MAX (2048 * 6)
+#define HD_FACE_VERTS_MAX (512 * 6)
+
+static struct {
+    ZrFrame *frame;
+    ZrState state;
+    unsigned int depth;
+    Zr2dVertex effectVerts[HD_EFFECT_VERTS_MAX];
+    Zr2dVertex faceVerts[HD_FACE_VERTS_MAX];
+    int effectCount;
+    int faceCount;
+} fontHdBatch;
+
+static void hd_batch_flush(void) {
+    if (fontHdBatch.effectCount == 0 && fontHdBatch.faceCount == 0)
+        return;
+    if (fontHdBatch.frame != 0) {
+        if (fontHdBatch.effectCount > 0) {
+            ZrState effect_state = fontHdBatch.state;
+            if (effect_state.depth_test == ZR_DEPTH_GREATER)
+                effect_state.depth_test = ZR_DEPTH_GEQUAL;
+            zr_2d_set_state(fontHdBatch.frame, &effect_state);
+            zr_2d_triangles(fontHdBatch.frame, fontHdBatch.effectVerts, fontHdBatch.effectCount);
+        }
+        if (fontHdBatch.faceCount > 0) {
+            zr_2d_set_state(fontHdBatch.frame, &fontHdBatch.state);
+            zr_2d_triangles(fontHdBatch.frame, fontHdBatch.faceVerts, fontHdBatch.faceCount);
+        }
+    }
+    fontHdBatch.effectCount = 0;
+    fontHdBatch.faceCount = 0;
+    fontDraw.changed = 1;
+}
+
 #define FONT_PIXEL_CENTER 8
 #define FONT_DEPTH_MASK 0xFFFFFF
 
@@ -398,6 +435,7 @@ static void state_set_effect(int effect) {
     const int use_gequal =
         session != 0 && session->font_margin > 0 && effect != FONT_EFFECT_PLAIN && effect != FONT_EFFECT_BOLD;
 
+    hd_batch_flush();
     switch (effect) {
     case 0:
     case FONT_EFFECT_SHADOW:
@@ -415,6 +453,7 @@ static void state_set_effect(int effect) {
 }
 
 static void state_set_blend(const FontDrawCursor *cursor) {
+    hd_batch_flush();
     fontDraw.state.blend = blend_from_code(cursor->alpha_abcd);
     fontDraw.state.fixed_alpha = cursor->alpha_fix;
     fontDraw.changed = 1;
@@ -422,6 +461,7 @@ static void state_set_blend(const FontDrawCursor *cursor) {
 
 /* The state every flush starts with. */
 static void state_reset(FontDrawCursor *cursor) {
+    hd_batch_flush();
     zr_state_default(&fontDraw.state);
     fontDraw.state.fixed_alpha = 0;
     fontDraw.state.filter_linear = 0;
@@ -462,12 +502,14 @@ static int state_apply(FontDrawCursor *cursor, int sheet, int symbol) {
         x2_grScissorApply(&limited);
         if (limited.scissor_enable != fontDraw.state.scissor_enable ||
             memcmp(limited.scissor, fontDraw.state.scissor, sizeof(limited.scissor)) != 0) {
+            hd_batch_flush();
             fontDraw.state.scissor_enable = limited.scissor_enable;
             memcpy(fontDraw.state.scissor, limited.scissor, sizeof(limited.scissor));
             fontDraw.changed = 1;
         }
     }
     if (fontDraw.changed || fontDraw.sheet != sheet || fontDraw.state.texture.image != image) {
+        hd_batch_flush();
         /* The original wrote the frame's alpha as computed, and the top bit of that alpha is
          * the mask of the render services. With the alpha test on, only inked pixels are
          * drawn: their alpha is the cursor's. Without it the mask follows each pixel's alpha. */
@@ -513,14 +555,13 @@ static const short fontHdOutlineRing[12][2] = {
     {-256, 0},  {-222, -128}, {-128, -222}, {0, -256},   {128, -222}, {222, -128},
 };
 
-/* Emits a glyph quad as two triangles (bypassing zr_2d_sprite's unit_texels console-pixel snap)
+/* Appends a glyph quad as two triangles (bypassing zr_2d_sprite's unit_texels console-pixel snap)
  * so sub-console-pixel HD outline offsets stay smooth at high internal resolutions. */
-static void sprite_put_triangles(const FontDrawCursor *cursor, const struct FontSprite *sprite) {
+static void sprite_write_triangles(const FontDrawCursor *cursor, const struct FontSprite *sprite, Zr2dVertex quad[6]) {
     Zr2dVertex a;
     Zr2dVertex b;
     Zr2dVertex c;
     Zr2dVertex d;
-    Zr2dVertex quad[6];
 
     glyph_corner(cursor, &a, sprite->left, sprite->top, sprite->u0, sprite->v0, sprite->depth, sprite->rgba,
                  sprite->sheet_width, sprite->sheet_height);
@@ -538,7 +579,6 @@ static void sprite_put_triangles(const FontDrawCursor *cursor, const struct Font
     quad[3] = c;
     quad[4] = b;
     quad[5] = d;
-    zr_2d_triangles(cursor->frame, quad, 6);
 }
 
 static void sprite_put(const FontDrawCursor *cursor, const struct FontSprite *sprite) {
@@ -610,6 +650,7 @@ void x2_xglFontSetTextureFilter(FontDrawCursor *cursor, int mode) {
         scaled = cursor->scale_x != FONT_SCALE_ONE || cursor->scale_y != FONT_SCALE_ONE;
     }
     /* Glyphs at their own size are drawn texel for pixel, scaled ones with bilinear filtering. */
+    hd_batch_flush();
     fontDraw.state.filter_linear = scaled ? 1 : 0;
     fontDraw.changed = 1;
 }
@@ -1927,11 +1968,6 @@ void x2_xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
     if ((fontStateFromWindow.flags & FONT_STATE_CLIP) && (left > FONT_CLIP_LIMIT || top > FONT_CLIP_LIMIT)) {
         return;
     }
-    /* The sheet of the glyph: bit 0 picks the palette, bit 1 the texture block (the Japanese
-     * font uses all four sheets). */
-    if (!state_apply(cursor, sheet, symbol)) {
-        return;
-    }
     const ZGameRunArgs *session = x2_frame_session();
     int margin = (session != 0 && session->font_margin > 0) ? (session->font_margin > 4 ? 4 : session->font_margin) : 0;
     int pad_left = 0;
@@ -1940,7 +1976,6 @@ void x2_xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
     int draw_pad_right = 0;
     int hd_effect;
 
-    x2_font_twin_sheets(&sprite.sheet_width, &sprite.sheet_height);
     if (margin > 0 && (flags & FONT_DRAW_PROPORTIONAL) && symbol < 0 && cursor->effect != FONT_EFFECT_PLAIN) {
         int cell_offset = (texture_u >> 4) % 20;
         int span_end = cell_offset + (texture_width >> 4);
@@ -1955,6 +1990,82 @@ void x2_xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
         draw_pad_left = (pad_left * 16 * scale_x) >> 4;
         draw_pad_right = (pad_right * 16 * scale_x) >> 4;
     }
+    /* Scissor & viewport culling: reject glyphs whose expanded bounds lie outside the active
+     * scissor rectangle or viewport before emitting any state or quads. */
+    {
+        ZrState clip_state;
+        int sx0 = (int)((left - draw_pad_left) - cursor->offset_x * 16u) + FONT_PIXEL_CENTER;
+        int sy0 = (int)(top - cursor->offset_y * 16u) + FONT_PIXEL_CENTER;
+        int sx1 = (int)((left + draw_width + draw_pad_right) - cursor->offset_x * 16u) + FONT_PIXEL_CENTER;
+        int sy1 = (int)((top + draw_height) - cursor->offset_y * 16u) + FONT_PIXEL_CENTER;
+        int extend;
+        int vp_x0;
+        int vp_x1;
+
+        if (sx0 > sx1) {
+            int tmp = sx0;
+            sx0 = sx1;
+            sx1 = tmp;
+        }
+        if (sy0 > sy1) {
+            int tmp = sy0;
+            sy0 = sy1;
+            sy1 = tmp;
+        }
+        if (fontStateFromWindow.horizontal_shift) {
+            int shift = fontStateFromWindow.horizontal_shift * 16;
+            if (shift > 0)
+                sx1 += shift;
+            else
+                sx0 += shift;
+        } else if (cursor->effect == FONT_EFFECT_BOLD) {
+            sx1 += 16;
+            sy1 += 16;
+        } else if (cursor->effect == FONT_EFFECT_SHADOW) {
+            if (effect_x > 0)
+                sx1 += effect_x;
+            else
+                sx0 += effect_x;
+            if (effect_y > 0)
+                sy1 += effect_y;
+            else
+                sy0 += effect_y;
+        } else if (cursor->effect >= FONT_EFFECT_OUTLINE) {
+            int ex = effect_x > 0 ? effect_x : -effect_x;
+            int ey = effect_y > 0 ? effect_y : -effect_y;
+            sx0 -= ex;
+            sx1 += ex;
+            sy0 -= ey;
+            sy1 += ey;
+        }
+        clip_state.scissor_enable = 0;
+        x2_grScissorApply(&clip_state);
+        if (clip_state.scissor_enable) {
+            int sc_x0 = (int)clip_state.scissor[0] * 16;
+            int sc_y0 = (int)clip_state.scissor[1] * 16;
+            int sc_x1 = sc_x0 + (int)clip_state.scissor[2] * 16;
+            int sc_y1 = sc_y0 + (int)clip_state.scissor[3] * 16;
+
+            if (clip_state.scissor[2] <= 0 || clip_state.scissor[3] <= 0 || sx1 < sc_x0 - 16 || sx0 > sc_x1 + 16 ||
+                sy1 < sc_y0 - 16 || sy0 > sc_y1 + 16) {
+                return;
+            }
+        }
+        extend = x2_frame_picture_extend();
+        if (extend < 0)
+            extend = 0;
+        vp_x0 = (-2 * extend) * 16;
+        vp_x1 = (ZR_GAME_WIDTH + 2 * extend) * 16;
+        if (sx1 < vp_x0 - 16 || sx0 > vp_x1 + 16 || sy1 < -16 || sy0 > ZR_GAME_HEIGHT * 16 + 16) {
+            return;
+        }
+    }
+    /* The sheet of the glyph: bit 0 picks the palette, bit 1 the texture block (the Japanese
+     * font uses all four sheets). */
+    if (!state_apply(cursor, sheet, symbol)) {
+        return;
+    }
+    x2_font_twin_sheets(&sprite.sheet_width, &sprite.sheet_height);
     if (symbol >= 0) {
         unsigned char rgb[3] = {cursor->red, cursor->green, cursor->blue};
 
@@ -1974,6 +2085,11 @@ void x2_xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
         unsigned int shifted_left = left + fontStateFromWindow.horizontal_shift * 16;
         Zr2dVertex strip[4];
 
+        hd_batch_flush();
+        if (fontDraw.changed) {
+            fontDraw.changed = 0;
+            zr_2d_set_state(cursor->frame, &fontDraw.state);
+        }
         glyph_corner(cursor, &strip[0], shifted_left - draw_pad_left, top, sprite.u0, sprite.v0, sprite.depth,
                      sprite.rgba, sprite.sheet_width, sprite.sheet_height);
         glyph_corner(cursor, &strip[1], shifted_left + draw_width + draw_pad_right, top, sprite.u1, sprite.v0,
@@ -1993,27 +2109,43 @@ void x2_xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
                 (cursor->effect == FONT_EFFECT_SHADOW || cursor->effect == FONT_EFFECT_OUTLINE) &&
                 !(session != 0 && session->disable_font_shadow);
     if (hd_effect) {
-        /* High-res replacement font with built-in shadow/outline: draw the effect copies FIRST
-         * at depth - 1 using zr_2d_triangles (preserving sub-console-pixel offsets and preventing
-         * AA edge halos), then draw the main glyph on top at depth. */
+        /* High-res replacement font with built-in shadow/outline: batch effect quads at depth - 1
+         * (emitted in pass 1 under ZR_DEPTH_GEQUAL) and face quads at depth (emitted in pass 2
+         * under ZR_DEPTH_GREATER) so a string renders in 2 draw calls instead of 2N. */
         struct FontSprite effect_sprite = sprite;
-        const unsigned char saved_depth_test = fontDraw.state.depth_test;
+        int rings = 0;
+        int needed_effect_verts = 0;
 
+        if (cursor->effect == FONT_EFFECT_SHADOW) {
+            needed_effect_verts = 6;
+        } else if (effect_x > 0 && effect_y > 0) {
+            int max_r = effect_x > effect_y ? effect_x : effect_y;
+            rings = (max_r + 15) / 16;
+            needed_effect_verts = rings * 12 * 6;
+        }
+        if ((fontHdBatch.effectCount > 0 || fontHdBatch.faceCount > 0) &&
+            (fontHdBatch.frame != cursor->frame || fontHdBatch.depth != sprite.depth ||
+             memcmp(&fontHdBatch.state, &fontDraw.state, sizeof(ZrState)) != 0 ||
+             fontHdBatch.effectCount + needed_effect_verts > HD_EFFECT_VERTS_MAX ||
+             fontHdBatch.faceCount + 6 > HD_FACE_VERTS_MAX)) {
+            hd_batch_flush();
+        }
+        if (fontHdBatch.effectCount == 0 && fontHdBatch.faceCount == 0) {
+            fontHdBatch.frame = cursor->frame;
+            fontHdBatch.state = fontDraw.state;
+            fontHdBatch.depth = sprite.depth;
+            fontDraw.changed = 0;
+        }
         effect_sprite.depth = sprite.depth - 1;
         effect_sprite.rgba = pack_color(cursor->effect_red, cursor->effect_green, cursor->effect_blue, cursor->alpha);
-        if (saved_depth_test == ZR_DEPTH_GREATER) {
-            fontDraw.state.depth_test = ZR_DEPTH_GEQUAL;
-            zr_2d_set_state(cursor->frame, &fontDraw.state);
-        }
         if (cursor->effect == FONT_EFFECT_SHADOW) {
             effect_sprite.left = sprite.left + effect_x;
             effect_sprite.top = sprite.top + effect_y;
             effect_sprite.right = sprite.right + effect_x;
             effect_sprite.bottom = sprite.bottom + effect_y;
-            sprite_put_triangles(cursor, &effect_sprite);
-        } else if (effect_x > 0 && effect_y > 0) {
-            int max_r = effect_x > effect_y ? effect_x : effect_y;
-            int rings = (max_r + 15) / 16;
+            sprite_write_triangles(cursor, &effect_sprite, &fontHdBatch.effectVerts[fontHdBatch.effectCount]);
+            fontHdBatch.effectCount += 6;
+        } else if (rings > 0) {
             int r;
             int k;
 
@@ -2031,16 +2163,19 @@ void x2_xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
                     effect_sprite.top = sprite.top + offset_y;
                     effect_sprite.right = sprite.right + offset_x;
                     effect_sprite.bottom = sprite.bottom + offset_y;
-                    sprite_put_triangles(cursor, &effect_sprite);
+                    sprite_write_triangles(cursor, &effect_sprite, &fontHdBatch.effectVerts[fontHdBatch.effectCount]);
+                    fontHdBatch.effectCount += 6;
                 }
             }
         }
-        if (fontDraw.state.depth_test != saved_depth_test) {
-            fontDraw.state.depth_test = saved_depth_test;
-            zr_2d_set_state(cursor->frame, &fontDraw.state);
-        }
-        sprite_put_triangles(cursor, &sprite);
+        sprite_write_triangles(cursor, &sprite, &fontHdBatch.faceVerts[fontHdBatch.faceCount]);
+        fontHdBatch.faceCount += 6;
         return;
+    }
+    hd_batch_flush();
+    if (fontDraw.changed) {
+        fontDraw.changed = 0;
+        zr_2d_set_state(cursor->frame, &fontDraw.state);
     }
     sprite_put(cursor, &sprite);
     /* The copies of an effect lie one step behind the glyph, so the depth test keeps them off
@@ -2520,8 +2655,10 @@ void x2_xglFontFlushCore(FontDrawCursor *cursor, unsigned char *text) {
             unsigned int call = ((unsigned int)command->function_high << 16) +
                                 ((unsigned int)command->function_middle << 8) + command->function_low;
             text += sizeof(*command);
-            if (call < fontQueuedCallCount)
+            if (call < fontQueuedCallCount) {
+                hd_batch_flush();
                 fontQueuedCalls[call].function(cursor, fontQueuedCalls[call].argument);
+            }
             break;
         }
         case FONT_OP_COMPACT:
@@ -2842,6 +2979,7 @@ void x2_xglFontFlush(void) {
 
                     offset = record->next_low + (record->next_high << 8);
                     if (fontRecordAnchor[own] != active_anchor) {
+                        hd_batch_flush();
                         active_anchor = fontRecordAnchor[own];
                         x2_frame_anchor_apply(active_anchor);
                         fontDraw.changed = 1;
@@ -2853,6 +2991,7 @@ void x2_xglFontFlush(void) {
             slot++;
         } while (remaining >= 0);
     }
+    hd_batch_flush();
     x2_frame_anchor_apply(x2_frame_anchor());
     fontDraw.changed = 1;
     x2_frame_layer_end();
@@ -2888,37 +3027,47 @@ void x2_xglFontDebugPrintEnable(int enable) {
         fontStateFromWindow.flags &= ~FONT_STATE_DEBUG_PRINT;
 }
 
+static void *fontLoadedBuffer;
+static ZfsSystem *fontLoadedFiles;
+
 unsigned char x2_xglFontLoad(int font_index, CdCompletionCallback *notify) {
     unsigned char previous_font;
     int read_mode;
+    const char *path;
+    ZfsSystem *files = x2_files_system();
 
     previous_font = fontStateFromWindow.font_selection;
     fontStateFromWindow.font_selection = (unsigned char)font_index;
+    if (font_index == 0)
+        path = x2_release_is_japanese() ? "font0.tex" : x2_fontTexture0Path;
+    else
+        path = x2_release_is_japanese() ? "font1.tex" : x2_fontTexture1Path;
+    if (previous_font == (unsigned char)font_index && fontLoadedBuffer == fontStateFromWindow.texture_buffer &&
+        fontLoadedFiles == files && x2_font_twin_ready() && x2_font_twin_path() != 0 &&
+        strcmp(x2_font_twin_path(), path) == 0 && (notify == CD_NOTIFY_CURRENT || notify == CD_NOTIFY_DUMMY)) {
+        return previous_font;
+    }
     read_mode = 1;
     if (notify == CD_NOTIFY_CURRENT) {
-        if (font_index != 0) {
-            read_mode = 0;
-            notify = CD_NOTIFY_DUMMY;
-        } else {
-            read_mode = 0;
-            notify = CD_NOTIFY_DUMMY;
-        }
+        read_mode = 0;
+        notify = CD_NOTIFY_DUMMY;
     }
-    if (font_index == 0) {
-        const char *path = x2_release_is_japanese() ? "font0.tex" : x2_fontTexture0Path;
-        x2_xglCdReadFile(path, fontStateFromWindow.texture_buffer, read_mode, notify);
-        x2_font_twin_select(path);
+    if (x2_xglCdReadFile(path, fontStateFromWindow.texture_buffer, read_mode, notify) >= 0 && read_mode == 0) {
+        fontLoadedBuffer = fontStateFromWindow.texture_buffer;
+        fontLoadedFiles = files;
     } else {
-        const char *path = x2_release_is_japanese() ? "font1.tex" : x2_fontTexture1Path;
-        x2_xglCdReadFile(path, fontStateFromWindow.texture_buffer, read_mode, notify);
-        x2_font_twin_select(path);
+        fontLoadedBuffer = 0;
+        fontLoadedFiles = 0;
     }
+    x2_font_twin_select(path);
     return previous_font;
 }
 
 void x2_xglFontInitial(void) {
     fontStateFromWindow.font_selection = 0xFF;
     fontStateFromWindow.texture_buffer = fontTextureBuffer;
+    fontLoadedBuffer = 0;
+    fontLoadedFiles = 0;
     x2_xglFontLoad(1, CD_NOTIFY_CURRENT);
     x2_buffer_reset();
     fontStateFromWindow.flags = FONT_STATE_ENABLED | FONT_STATE_CLIP | (debugPrintAllowed ? FONT_STATE_DEBUG_PRINT : 0);

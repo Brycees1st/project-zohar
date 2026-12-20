@@ -40,6 +40,12 @@ ZrImage *x2_symbols_sprite_image(const ZrImage *image, int u0, int v0, int u1, i
 /* Forgets the noted pictures and destroys the copies: the sets they came from are closed or
  * replaced. */
 void x2_symbols_forget(void);
+/* Forgets only the noted pictures belonging to set without touching font copies. */
+void x2_symbols_forget_set(const ZgsTextureSet *set);
+/* Forgets all noted pictures without touching font copies. */
+void x2_symbols_forget_pictures(void);
+/* Forgets only the painted font sheet copies without touching picture copies. */
+void x2_symbols_forget_font(void);
 
 /* The button whose symbol glyph of the font lies at the sheet and texel corner, or -1. The font
  * module asks it with the corner of each glyph it draws. */

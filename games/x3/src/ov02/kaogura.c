@@ -110,6 +110,9 @@ typedef struct FaceCutInStepSnap {
 } FaceCutInStepSnap;
 
 static FaceCutInStepSnap sFaceCutInStep[FACE_CUT_IN_COUNT];
+static u8 sFaceCutInDirty[FACE_CUT_IN_COUNT];
+static ZrImage *sFaceCutInImage[FACE_CUT_IN_COUNT];
+static uint64_t sFaceCutInGen[FACE_CUT_IN_COUNT];
 
 /* Read-only tables of this TU (read by asm functions and by the C ones below), in address order. */
 const FaceCutInPlacement x3_gFaceCutInPlacements[3] = {
@@ -181,6 +184,9 @@ static void x3_faceCutInVoiceTapSet(X3SndStreamTap tap) {
 void x3_faceCutInsInit(void) {
     memset(&gFaceCutIns, 0, sizeof(FaceCutInTable));
     memset(sFaceCutInStep, 0, sizeof(sFaceCutInStep));
+    sFaceCutInDirty[0] = sFaceCutInDirty[1] = 1;
+    sFaceCutInImage[0] = sFaceCutInImage[1] = 0;
+    sFaceCutInGen[0] = sFaceCutInGen[1] = 0;
     gFaceCutIns.cutIns[0].jpegBytes = x3_memWindowAt(X3_WIN_FACE_FILE_0);
     gFaceCutIns.cutIns[1].jpegBytes = x3_memWindowAt(X3_WIN_FACE_FILE_1);
     gFaceCutIns.cutIns[0].decodedBuffer = x3_memWindowAt(X3_WIN_FACE_DECODE_0);
@@ -211,6 +217,9 @@ void x3_faceCutInJpegReadDone(void *argument) {
     decodeControl.decodedBuffer = cutIn->decodedBuffer;
     decodeControl.jpegBytes = jpegBytes;
     x3_xglJpegDecode(&decodeControl);
+    if ((u32)fileRequest->callbackParam < FACE_CUT_IN_COUNT) {
+        sFaceCutInDirty[fileRequest->callbackParam] = 1;
+    }
     x3_seVoiceStartDefault(0x27);
 }
 
@@ -367,16 +376,22 @@ void x3_captionPlayIndex(s32 index);
 void x3_xglFontPrint(int x, int y, unsigned int color, const char *text);
 void x3_xglMatrixStackScale(const Vector4 *vector);
 
-/* The image of the decoded picture of a cut-in, filled from its decode buffer (the original sent the picture to
- * texture memory before each draw). */
+/* The image of the decoded picture of a cut-in, filled once when decoded (dirty flag) rather than every frame. */
 static ZrImage *faceCutInImage(FaceCutInRecord *cutIn) {
     static u8 rgba[FACE_PICTURE_WIDTH * FACE_PICTURE_HEIGHT * 4];
     ZrImage *image;
+    uint64_t gen;
+    s32 slot = (s32)(cutIn - gFaceCutIns.cutIns);
     s32 pixel;
 
     image = x3_picture_image(cutIn->decodedBuffer, FACE_PICTURE_WIDTH, FACE_PICTURE_HEIGHT);
     if (image == 0) {
         return 0;
+    }
+    gen = x3_picture_image_generation(cutIn->decodedBuffer);
+    if (slot >= 0 && slot < FACE_CUT_IN_COUNT && !sFaceCutInDirty[slot] && sFaceCutInImage[slot] == image &&
+        gen != 0 && sFaceCutInGen[slot] == gen) {
+        return image;
     }
     for (pixel = 0; pixel < FACE_PICTURE_WIDTH * FACE_PICTURE_HEIGHT; pixel++) {
         rgba[pixel * 4 + 0] = cutIn->decodedBuffer[pixel * 4 + 0];
@@ -385,6 +400,11 @@ static ZrImage *faceCutInImage(FaceCutInRecord *cutIn) {
         rgba[pixel * 4 + 3] = FACE_PICTURE_ALPHA;
     }
     zr_image_update(image, rgba);
+    if (slot >= 0 && slot < FACE_CUT_IN_COUNT) {
+        sFaceCutInDirty[slot] = 0;
+        sFaceCutInImage[slot] = image;
+        sFaceCutInGen[slot] = gen;
+    }
     return image;
 }
 
