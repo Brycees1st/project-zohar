@@ -5,6 +5,7 @@
 #include "zohar/zlog.h"
 
 #include <algorithm>
+#include <cfenv>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -13,6 +14,11 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <thread>
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
+#endif
 
 extern const char zr_gpu_shader_soft_float[];
 extern const char zr_gpu_shader_vstage_integer[];
@@ -184,16 +190,49 @@ bool build(Context *c, int variant) {
         operations = zr_gpu_shader_vstage_native;
     const std::string vertices = operations + zr_gpu_shader_vstage_vertices;
     const std::string triangles = operations + zr_gpu_shader_vstage_triangles;
-    const auto t0 = std::chrono::steady_clock::now();
-    c->vertex_pass[variant] = zr_gpu_compute_create(c->gpu, vertices.c_str(), "vertex_pass");
-    const auto t1 = std::chrono::steady_clock::now();
-    c->triangle_pass[variant] = zr_gpu_compute_create(c->gpu, triangles.c_str(), "triangle_pass");
-    const auto t2 = std::chrono::steady_clock::now();
+    bool parallel = std::thread::hardware_concurrency() > 1;
+    if (const char *threads_env = std::getenv("ZOHAR_GPU_WARM_THREADS")) {
+        char *end = nullptr;
+        const long val = std::strtol(threads_env, &end, 10);
+        if (end != threads_env && *end == '\0' && val >= 0)
+            parallel = val > 1;
+    }
+    long long vertex_ms = 0, triangle_ms = 0;
+    if (parallel) {
+        std::fenv_t caller_fenv;
+        std::fegetenv(&caller_fenv);
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+        const unsigned int caller_mxcsr = _mm_getcsr();
+#endif
+        ZrGpuCompute *tri_built = nullptr;
+        std::thread tri_thread([&] {
+            std::fesetenv(&caller_fenv);
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+            _mm_setcsr(caller_mxcsr);
+#endif
+            const auto ts = std::chrono::steady_clock::now();
+            tri_built = zr_gpu_compute_create(c->gpu, triangles.c_str(), "triangle_pass");
+            triangle_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - ts).count();
+        });
+        const auto vs = std::chrono::steady_clock::now();
+        c->vertex_pass[variant] = zr_gpu_compute_create(c->gpu, vertices.c_str(), "vertex_pass");
+        vertex_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - vs).count();
+        tri_thread.join();
+        c->triangle_pass[variant] = tri_built;
+    } else {
+        const auto t0 = std::chrono::steady_clock::now();
+        c->vertex_pass[variant] = zr_gpu_compute_create(c->gpu, vertices.c_str(), "vertex_pass");
+        const auto t1 = std::chrono::steady_clock::now();
+        c->triangle_pass[variant] = zr_gpu_compute_create(c->gpu, triangles.c_str(), "triangle_pass");
+        const auto t2 = std::chrono::steady_clock::now();
+        vertex_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+        triangle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count();
+    }
     zlog_write(log_channel(), ZLOG_INFO,
                "the %s passes of the vertex stage built: vertex pass %lld ms, triangle pass %lld ms",
-               variant == kInteger ? "integer" : "native",
-               static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count()),
-               static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count()));
+               variant == kInteger ? "integer" : "native", vertex_ms, triangle_ms);
     if (!c->vertex_pass[variant] || !c->triangle_pass[variant]) {
         zlog_write(log_channel(), ZLOG_WARN, "the %s passes of the vertex stage cannot be built on this device",
                    variant == kInteger ? "integer" : "native");
