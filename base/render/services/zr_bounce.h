@@ -25,6 +25,9 @@ struct Inputs {
     bool dither = false;
     bool hdr = false;
     int picture_rate = 30;
+    /* Optional zero-copy target swap for RGBA16F safe-screen compositing. */
+    ZrGpuTexture **target_swap = nullptr;
+    ZrGpuTexture **swap_scratch = nullptr;
 };
 
 /* The sizes of the levels of the light for a target of width x height: each a texture of two halves

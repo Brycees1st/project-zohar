@@ -483,6 +483,25 @@ bool run(ZrGpuDevice *gpu, State *s, const Inputs &in) {
     a[6] = scenery ? std::clamp(in.scenery, 0.0f, 2.0f) : 0.0f;
     a[7] = 4.0f * cell;
     if (use_safe_screen) {
+        const bool can_swap = in.target_swap && *in.target_swap == in.target && in.swap_scratch && *in.swap_scratch &&
+                              zr_gpu_texture_format(*in.swap_scratch) == target_fmt;
+        if (can_swap) {
+            int sw = 0, sh = 0;
+            zr_gpu_texture_size(*in.swap_scratch, &sw, &sh);
+            if (sw == in.width && sh == in.height) {
+                if (s->apply_copy)
+                    free_texture(gpu, s->apply_copy);
+                ZrGpuTexture *dst = *in.swap_scratch;
+                int spw = 0, sph = 0;
+                zr_gpu_texture_space(in.target, &spw, &sph);
+                zr_gpu_texture_set_space(dst, spw, sph);
+                ZrGpuTexture *apply_inputs[6] = {now, in.depth, in.base, s->level[0], scenery_now, in.target};
+                if (!zr_gpu_image_pass(gpu, apply_prog, dst, apply_inputs, a, sizeof(a)))
+                    return false;
+                std::swap(*in.target_swap, *in.swap_scratch);
+                return true;
+            }
+        }
         const int copy_usage =
             ZR_GPU_USAGE_TARGET | ZR_GPU_USAGE_SAMPLED | ZR_GPU_USAGE_COPY_DEST | ZR_GPU_USAGE_COPY_SOURCE;
         ZrGpuTexture *copy = sized(gpu, s->apply_copy, in.width, in.height, copy_usage);

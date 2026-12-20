@@ -340,14 +340,17 @@ bool record(Context *c, Frame *f, int variant, Outputs &out) {
     grow(d, out.positions, std::max<uint64_t>(f->vertices, 1) * 12, 0);
     grow(d, out.indices, std::max<uint64_t>(f->triangles, 1) * 12, ZR_GPU_BUFFER_INDEX);
     const uint64_t items = f->items.size() / kItemWords;
-    grow(d, out.counts, std::max<uint64_t>(items, 1) * kCounterWords * 4, 0);
+    const uint64_t count_bytes = f->count_triangles ? std::max<uint64_t>(items, 1) * kCounterWords * 4 : 16;
+    grow(d, out.counts, count_bytes, 0);
     if (!out.vertices || !out.surface || !out.flags || !out.positions || !out.indices || !out.counts || !c->arena ||
         !c->params)
         return false;
-    /* The counts start from 0. The write lands after the work submitted before, so the read of an
-     * earlier frame's counts still sees that frame's. */
-    c->zeros.assign(static_cast<size_t>(std::max<uint64_t>(items, 1) * kCounterWords), 0);
-    zr_gpu_buffer_write(d, out.counts, 0, c->zeros.data(), c->zeros.size() * 4);
+    /* The counts start from 0 when triangle counting is enabled. The write lands after the work
+     * submitted before, so the read of an earlier frame's counts still sees that frame's. */
+    if (f->count_triangles) {
+        c->zeros.assign(static_cast<size_t>(std::max<uint64_t>(items, 1) * kCounterWords), 0);
+        zr_gpu_buffer_write(d, out.counts, 0, c->zeros.data(), c->zeros.size() * 4);
+    }
     ZrGpuBuffer *vertex_buffers[6] = {c->params, c->arena, out.vertices, out.flags, out.positions, out.surface};
     ZrGpuBuffer *triangle_buffers[6] = {c->params, c->arena, out.flags, out.positions, out.indices, out.counts};
     const uint32_t axis = std::max<uint32_t>(c->caps.max_workgroups_per_dimension, 1);
@@ -430,7 +433,7 @@ void execute_before(Context *c, Frame *f) {
     w[kHeadVertices] = f->vertices;
     w[kHeadRunCount] = static_cast<uint32_t>(f->runs.size() / kRunWords);
     w[kHeadSeconds] = f->seconds;
-    w[kHeadFlags] = f->no_snap ? 1u : 0u;
+    w[kHeadFlags] = (f->no_snap ? 1u : 0u) | (f->count_triangles ? 2u : 0u) | (f->motion ? 4u : 0u);
     w[kHeadJitter] = bits_of(f->jitter[0]);
     w[kHeadJitter + 1] = bits_of(f->jitter[1]);
     grow(d, c->params, w.size() * 4, 0);
@@ -443,7 +446,7 @@ void execute_before(Context *c, Frame *f) {
             record(c, f, kNative, c->out[kNative]);
         return;
     }
-    if (!record(c, f, f->variant, c->out[0]) || f->serial == 0)
+    if (!record(c, f, f->variant, c->out[0]) || !f->count_triangles || f->serial == 0)
         return;
     /* The per item counts come back without a wait, for the frame's records. */
     const uint64_t items = f->items.size() / kItemWords;
@@ -651,6 +654,8 @@ bool run_now(Context *c, Frame *f, int variant, std::vector<uint32_t> &vertices,
     f->compare = false;
     f->variant = variant;
     f->serial = 0;
+    f->count_triangles = true;
+    f->motion = !f->previous_records.empty();
     execute_before(c, f);
     Outputs &out = c->out[0];
     if (!c->vertex_pass[variant] || !out.vertices || !out.flags || !out.indices || !out.counts)

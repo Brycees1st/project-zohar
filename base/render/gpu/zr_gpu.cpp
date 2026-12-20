@@ -23,12 +23,12 @@
 #include <atomic>
 #include <cfenv>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <map>
 #include <mutex>
 #include <numeric>
 #include <string>
@@ -69,25 +69,27 @@ const int kSamplerLevels = 1 << 3, kSamplerMinOther = 1 << 4, kSamplerAnisotropy
 const float kCardLevelStart = 1.0f;
 
 struct DrawUniform {
-    float target_size[4];
-    float fog_color[4];
-    uint32_t modes[4];
-    uint32_t flags[4];
-    float space[4];    /* target pixels per unit of the drawing space, x and y */
-    uint32_t light[4]; /* the draw's lighting record in lane 0 (ZrGpuDrawParams.lighting - 1), the blend's part
-                        * in lane 1, the second layer's lighting record + 1 in lane 2 */
-    /* The second layer (ZrGpuDrawParams.second): its texture function, texture alpha flag, alpha test
-     * and reference; lane 1 its fog, lane 2 its premultiply (bit 2: whole levels), lane 3 1 when its
-     * alpha replaces the first layer's; its FIX / 128. */
-    uint32_t second_modes[4];
-    uint32_t second_flags[4];
-    float second_fix[4];
-    float second_fog[4]; /* the second layer's fog color */
+    float target_space[4]; /* target width, target height, space_x, space_y */
+    float bias[4];         /* layer 1 point sampling bias (xy), layer 2 point sampling bias (zw) */
     /* The level of detail of a texture with smaller levels (ZrGpuTextureLevels): k, scale, the
      * highest level (negative for the nearest level, 0 for level 0 alone) and q_scale; for
      * ZR_GPU_LEVELS_CARD the bias, the level where the card's levels start, 0 and -1. */
     float levels[4];
+    uint32_t light[4]; /* the draw's lighting record in lane 0 (ZrGpuDrawParams.lighting - 1), the blend's part
+                        * in lane 1, the second layer's lighting record + 1 in lane 2, reflect | (contact << 16) in lane 3 */
+    /* Packed modes & flags (draw.wgsl):
+     *   packed0[0]: layer 1 tfx(0..1), tcc(2), alpha_test(3..5), textured(6..7), alpha_ref(8..15),
+     *               fog_enable(16), alpha_test_invert(17), alpha_aa(18..19), rmh_bits(20..22), sample_filter(23..24)
+     *   packed0[1]: layer 1 flags_w (premultiply 0..1, integer_color 2, hdr 3, pbr 4, norm 5, rmh 6, norm_rg 7, luma 8..31)
+     *   packed0[2]: layer 1 fog_r(0..7), fog_g(8..15), fog_b(16..23), fix(24..31)
+     *   packed0[3]: layer 2 tfx(0..1), tcc(2), alpha_test(3..5), textured(6..7), alpha_ref(8..15),
+     *               fog_enable(16), premultiply(17..18), integer_color(19), blend(20..21), write_alpha(22)
+     *   packed1[0]: layer 2 fog_r(0..7), fog_g(8..15), fog_b(16..23), fix(24..31) */
+    uint32_t packed0[4];
+    uint32_t packed1[4];
 };
+static_assert(sizeof(DrawUniform) <= 128, "DrawUniform must fit within 128-byte immediate data");
+static_assert(sizeof(DrawUniform) % 16 == 0, "DrawUniform must match WGSL 16-byte struct stride");
 
 /* The presentation pass's parameters (struct Blit of present.wgsl). */
 struct BlitUniform {
@@ -406,14 +408,18 @@ struct ZrGpuDevice {
     struct ImageGroupEntry {
         WGPUBindGroup group = nullptr;
         const void *program = nullptr;
+        uint64_t hash = 0;
+        uint64_t used = 0;
         int input_count = 0;
         ZrGpuTexture *inputs[ZR_GPU_IMAGE_INPUTS] = {};
     };
-    static constexpr int kImageGroupCacheSize = 96;
+    static constexpr int kImageGroupCacheSize = 256;
+    static constexpr int kImageGroupProbe = 16;
     ImageGroupEntry image_groups[kImageGroupCacheSize] = {};
-    int image_group_next = 0;
+    uint64_t image_group_clock = 0;
     /* The programs of image passes and image compute passes made (zr_gpu_image_program_count). */
     std::atomic<int> image_programs_made{0};
+    std::atomic<bool> image_parallel_compile{false};
     WGPUShaderModule draw_shader = nullptr, present_shader = nullptr;
     /* The draw programs of the passes with extra outputs, per set (made on first use), and
      * whether a set can be drawn: 0 not tried, 1 yes, -1 no. */
@@ -497,6 +503,7 @@ struct ZrGpuDevice {
 
     WGPUBuffer shadow_receive_buffer = nullptr;
     ZrGpuShadowReceive shadow_receive = {};
+    uint32_t shadow_receiver_layers = 0; /* cascade layers with a ShadowReceiverPass in this encode */
     ZrGpuShadowMap *shadow_map = nullptr;
     ZrGpuShadowMap *shadow_blank = nullptr;
     ZrGpuShadowMap *lighting_group_map = nullptr;
@@ -514,10 +521,12 @@ struct ZrGpuDevice {
     int second_support = 0;
     bool second_exact = false; /* the rule gave the two draws' picture byte for byte */
     int level_rule = 0;
-    std::map<uint64_t, ZrGpuPipeline *> pipelines;
+    std::unordered_map<uint64_t, ZrGpuPipeline *> pipelines;
     /* The library's pipelines by the key of their mask class: states that differ only in the
      * mask reference share one. */
-    std::map<uint64_t, WGPURenderPipeline> handles;
+    std::unordered_map<uint64_t, WGPURenderPipeline> handles;
+    std::mutex computes_mutex;
+    std::vector<ZrGpuCompute *> computes;
     /* The draw programs of the pipelines made (zr_gpu_program_count). */
     std::vector<DrawProgram> programs;
     WGPURenderPipeline blit_pipeline = nullptr, ui_pipeline = nullptr;
@@ -596,6 +605,14 @@ struct ZrGpuCompute {
     WGPUShaderModule shader = nullptr;
     WGPUComputePipeline pipeline = nullptr;
     WGPUBindGroupLayout layout = nullptr;
+    struct GroupEntry {
+        WGPUBindGroup group = nullptr;
+        uint64_t used = 0;
+        std::vector<WGPUBuffer> buffers;
+        std::vector<uint64_t> sizes;
+    };
+    std::vector<GroupEntry> groups;
+    uint64_t group_clock = 0;
 };
 
 namespace {
@@ -610,6 +627,7 @@ std::atomic<uint32_t> g_upload_probe_mib_s{0};
 
 /* zr_gpu_set_pass_timing: 0 = off, N > 0 = sample 1 in every N frames. */
 std::atomic<uint32_t> g_pass_timing_every{0};
+std::atomic<int> g_pass_timing_state{-1};
 
 uint64_t timing_now_ns() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1231,10 +1249,10 @@ std::string occlusion_tail(int group, bool lit) {
                 "    var duv_dy = vec2f(0.0);\n"
                 "    var dz_dx = 0.0;\n"
                 "    var dz_dy = 0.0;\n"
-                "    if ((draw.flags.w & (DRAW_FLAG_HAS_PBR_RMH | DRAW_FLAG_HAS_NORMAL_MAP)) != 0u && draw.flags.x != 0u) {\n"
+                "    if ((draw_flags_w() & (DRAW_FLAG_HAS_PBR_RMH | DRAW_FLAG_HAS_NORMAL_MAP)) != 0u && draw_textured() != 0u) {\n"
                 "        duv_dx = dpdx(in.uv);\n"
                 "        duv_dy = dpdy(in.uv);\n"
-                "        if ((draw.flags.w & DRAW_FLAG_HAS_PBR_RMH) != 0u) {\n"
+                "        if ((draw_flags_w() & DRAW_FLAG_HAS_PBR_RMH) != 0u) {\n"
                 "            let z_inv = 1.0 / max(in.position.w, 1e-6);\n"
                 "            dz_dx = dpdx(z_inv);\n"
                 "            dz_dy = dpdy(z_inv);\n"
@@ -1310,23 +1328,25 @@ std::string soft_particle_tail(int group) {
            "@fragment\n"
            "fn fs_main_soft(in: VertexOut) -> @location(0) vec4f {\n"
            "    let fade = soft_particle_fade(soft_depth, soft_params, in.position.xy, in.position.z);\n"
-           "    if ((draw.light.y & 3u) != 0u && (draw.flags.w & 3u) == 0u) {\n"
+           "    let fw = draw_flags_w();\n"
+           "    let tex_flag = draw_textured();\n"
+           "    if ((draw.light.y & 3u) != 0u && (fw & 3u) == 0u) {\n"
            "        let texel = texel_of(in.uv, in.position.w);\n"
            "        var texel2 = vec4f(0.0);\n"
-           "        if (SECOND_LAYER && draw.second_flags.x != 0u) {\n"
+           "        if (SECOND_LAYER && draw_second_textured() != 0u) {\n"
            "            var uv2 = in.uv2;\n"
-           "            if (draw.second_fix.y != 0.0 || draw.second_fix.z != 0.0 || draw.second_fix.w != 0.0) {\n"
-           "                uv2 = uv2 + (vec2f(draw.second_fix.y) + draw.second_fix.zw) / vec2f(textureDimensions(tex2));\n"
+           "            if (draw.bias.z != 0.0 || draw.bias.w != 0.0) {\n"
+           "                uv2 = uv2 + draw.bias.zw / vec2f(textureDimensions(tex2));\n"
            "            }\n"
            "            texel2 = textureSample(tex2, samp2, uv2);\n"
            "        }\n"
            "        let cf = in.color.rgb * 255.0;\n"
-           "        let at = select(texel.a * 255.0, texel.a * 128.0, draw.flags.x == 2u);\n"
-           "        let whole = (draw.flags.w & 4u) != 0u;\n"
-           "        let hdr = (draw.flags.w & 8u) != 0u;\n"
+           "        let at = select(texel.a * 255.0, texel.a * 128.0, tex_flag == 2u);\n"
+           "        let whole = (fw & 4u) != 0u;\n"
+           "        let hdr = (fw & 8u) != 0u;\n"
            "        var ct = texel.rgb * 255.0;\n"
-           "        let luma_packed = draw.flags.w >> 8u;\n"
-           "        if (luma_packed != 0u && draw.flags.x != 0u) {\n"
+           "        let luma_packed = fw >> 8u;\n"
+           "        if (luma_packed != 0u && tex_flag != 0u) {\n"
            "            let w = vec3f(f32(luma_packed & 255u), f32((luma_packed >> 8u) & 255u), f32((luma_packed >> 16u) & 255u));\n"
            "            if (whole) {\n"
            "                let terms = floor(floor(ct + 0.5) * w / 128.0);\n"
@@ -1335,15 +1355,16 @@ std::string soft_particle_tail(int group) {
            "                ct = vec3f(min(dot(ct, w) / 128.0, 255.0));\n"
            "            }\n"
            "        }\n"
-           "        var layer = layer_color(cf, in.color.a * 255.0, ct, at, draw.flags.x != 0u, draw.modes,\n"
-           "                                draw.flags.y != 0u, in.fog, draw.fog_color.rgb, whole, hdr);\n"
-           "        let alpha_aa = (draw.flags.z >> 1u) & 3u;\n"
+           "        let modes = draw_modes();\n"
+           "        var layer = layer_color(cf, in.color.a * 255.0, ct, at, tex_flag != 0u, modes,\n"
+           "                                draw_fog_on(), in.fog, draw_fog_rgb(), whole, hdr);\n"
+           "        let alpha_aa = draw_alpha_aa();\n"
            "        if (alpha_aa != 0u) {\n"
-           "            let fw = fwidth(layer.alpha);\n"
-           "            if (fw > 1e-4) {\n"
-           "                let threshold = select(max(f32(draw.modes.w) - 0.5, 0.0), f32(draw.modes.w) + 0.5, draw.modes.z == 6u);\n"
-           "                let lo = select(threshold, max(threshold - 0.5 * fw, 0.0), alpha_aa == 1u);\n"
-           "                let hi = select(threshold + fw, threshold + 0.5 * fw, alpha_aa == 1u);\n"
+           "            let fw_a = fwidth(layer.alpha);\n"
+           "            if (fw_a > 1e-4) {\n"
+           "                let threshold = select(max(f32(modes.w) - 0.5, 0.0), f32(modes.w) + 0.5, modes.z == 6u);\n"
+           "                let lo = select(threshold, max(threshold - 0.5 * fw_a, 0.0), alpha_aa == 1u);\n"
+           "                let hi = select(threshold + fw_a, threshold + 0.5 * fw_a, alpha_aa == 1u);\n"
            "                let cov = smoothstep(lo, hi, layer.alpha);\n"
            "                if (alpha_aa == 2u) {\n"
            "                    layer.passes = layer.passes && cov > 0.01;\n"
@@ -1353,19 +1374,19 @@ std::string soft_particle_tail(int group) {
            "                layer.alpha = layer.alpha * cov;\n"
            "            }\n"
            "        }\n"
-           "        if (DISCARDS && layer.passes == ((draw.flags.z & 1u) != 0u)) {\n"
+           "        if (DISCARDS && layer.passes == draw_atest_invert()) {\n"
            "            discard;\n"
            "        }\n"
            "        let faded_alpha = layer.alpha * fade;\n"
            "        let part = draw.light.y;\n"
-           "        let factor = select(faded_alpha / 128.0, draw.fog_color.a, (part & 4u) != 0u);\n"
+           "        let factor = select(faded_alpha / 128.0, draw_fix(), (part & 4u) != 0u);\n"
            "        if (DISCARDS && (factor > 1.0) != ((part & 3u) == 2u)) {\n"
            "            discard;\n"
            "        }\n"
            "        return finish_shaded(in, LayeredStage(layer.rgb, faded_alpha, faded_alpha, texel2), vec3f(1.0), vec3f(1.0));\n"
            "    } else {\n"
            "        var color = draw_color(in);\n"
-           "        if ((draw.flags.w & 3u) != 0u) {\n"
+           "        if ((fw & 3u) != 0u) {\n"
            "            color = vec4f(color.rgb * fade, color.a);\n"
            "        } else if ((draw.light.y & 8u) == 0u) {\n"
            "            color = vec4f(color.rgb, color.a * fade);\n"
@@ -1392,11 +1413,11 @@ fn fs_view(in: VertexOut) -> @location(0) vec4f {
     let uv_dy = dpdy(in.uv);
     let c = draw_color(in);
     if (VIEW_MODE == 1u) {
-        return vec4f(draw.fog_color.rgb, c.a);
+        return vec4f(draw_fog_rgb(), c.a);
     }
     if (VIEW_MODE == 2u) {
         let brightness = dot(c.rgb, vec3f(0.299, 0.587, 0.114));
-        return vec4f(draw.fog_color.rgb * (0.3 + 0.7 * brightness), c.a);
+        return vec4f(draw_fog_rgb() * (0.3 + 0.7 * brightness), c.a);
     }
     if (VIEW_MODE == 3u) {
         return vec4f(1.0 / 255.0, 0.0, 0.0, 1.0);
@@ -1424,7 +1445,7 @@ fn fs_view(in: VertexOut) -> @location(0) vec4f {
             (VIEW_MODE == 8u && strongest * c.a < 2.0 / 255.0)) {
             discard;
         }
-        return vec4f(draw.fog_color.rgb, 1.0);
+        return vec4f(draw_fog_rgb(), 1.0);
     }
     return c;
 }
@@ -1495,10 +1516,10 @@ WGPUShaderModule output_shader(ZrGpuDevice *d, int outputs, bool lit) {
         "    var duv_dy = vec2f(0.0);\n"
         "    var dz_dx = 0.0;\n"
         "    var dz_dy = 0.0;\n"
-        "    if ((draw.flags.w & (DRAW_FLAG_HAS_PBR_RMH | DRAW_FLAG_HAS_NORMAL_MAP)) != 0u && draw.flags.x != 0u) {\n"
+        "    if ((draw_flags_w() & (DRAW_FLAG_HAS_PBR_RMH | DRAW_FLAG_HAS_NORMAL_MAP)) != 0u && draw_textured() != 0u) {\n"
         "        duv_dx = dpdx(in.uv);\n"
         "        duv_dy = dpdy(in.uv);\n"
-        "        if ((draw.flags.w & DRAW_FLAG_HAS_PBR_RMH) != 0u) {\n"
+        "        if ((draw_flags_w() & DRAW_FLAG_HAS_PBR_RMH) != 0u) {\n"
         "            let z_inv = 1.0 / max(in.position.w, 1e-6);\n"
         "            dz_dx = dpdx(z_inv);\n"
         "            dz_dy = dpdy(z_inv);\n"
@@ -2969,10 +2990,26 @@ void encode_commands(ZrGpuDevice *d, WGPUCommandEncoder encoder) {
             break;
         }
         case CmdType::Compute: {
+            /* Batch consecutive CmdType::Compute dispatches into a single WGPUComputePassEncoder,
+             * splitting only around span_set timestamp boundaries when GPU span timing is active. */
+            size_t run_end = cmd_idx + 1;
+            int run_timing = d->span_set ? cmd.timing : 0;
+            if (!(run_timing & 2)) {
+                while (run_end < d->commands.size() && d->commands[run_end].type == CmdType::Compute) {
+                    const int nt = d->span_set ? d->commands[run_end].timing : 0;
+                    if (nt & 1)
+                        break;
+                    run_end++;
+                    if (nt & 2) {
+                        run_timing |= 2;
+                        break;
+                    }
+                }
+            }
             WGPUComputePassDescriptor pass_desc = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
             WGPUPassTimestampWrites writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
-            const bool timed = d->span_set && cmd.timing != 0;
-            if (timed && (cmd.timing & 1)) {
+            const bool timed = d->span_set && run_timing != 0;
+            if (timed && (run_timing & 1)) {
                 /* A free slot for the result, or none: the span is then not measured. */
                 span_slot = -1;
                 for (int k = 0; k < kSpanSlots && span_slot < 0; k++) {
@@ -2983,19 +3020,30 @@ void encode_commands(ZrGpuDevice *d, WGPUCommandEncoder encoder) {
             }
             if (timed && span_slot >= 0) {
                 writes.querySet = d->span_set;
-                writes.beginningOfPassWriteIndex = (cmd.timing & 1) ? 0 : WGPU_QUERY_SET_INDEX_UNDEFINED;
-                writes.endOfPassWriteIndex = (cmd.timing & 2) ? 1 : WGPU_QUERY_SET_INDEX_UNDEFINED;
+                writes.beginningOfPassWriteIndex = (run_timing & 1) ? 0 : WGPU_QUERY_SET_INDEX_UNDEFINED;
+                writes.endOfPassWriteIndex = (run_timing & 2) ? 1 : WGPU_QUERY_SET_INDEX_UNDEFINED;
                 pass_desc.timestampWrites = &writes;
             }
             WGPUComputePassEncoder compute = wgpuCommandEncoderBeginComputePass(encoder, &pass_desc);
-            wgpuComputePassEncoderSetPipeline(compute, cmd.compute);
-            wgpuComputePassEncoderSetBindGroup(compute, 0, cmd.group, 0, nullptr);
-            wgpuComputePassEncoderDispatchWorkgroups(compute, cmd.groups[0], cmd.groups[1], cmd.groups[2]);
+            WGPUComputePipeline bound_cp = nullptr;
+            WGPUBindGroup bound_cg = nullptr;
+            for (size_t k = cmd_idx; k < run_end; k++) {
+                const Cmd &c = d->commands[k];
+                if (c.compute != bound_cp) {
+                    wgpuComputePassEncoderSetPipeline(compute, c.compute);
+                    bound_cp = c.compute;
+                }
+                if (c.group != bound_cg) {
+                    wgpuComputePassEncoderSetBindGroup(compute, 0, c.group, 0, nullptr);
+                    bound_cg = c.group;
+                }
+                wgpuComputePassEncoderDispatchWorkgroups(compute, c.groups[0], c.groups[1], c.groups[2]);
+                wgpuBindGroupRelease(c.group);
+                stats.compute_dispatches++;
+            }
             wgpuComputePassEncoderEnd(compute);
             wgpuComputePassEncoderRelease(compute);
-            wgpuBindGroupRelease(cmd.group);
-            stats.compute_dispatches++;
-            if (timed && span_slot >= 0 && (cmd.timing & 2)) {
+            if (timed && span_slot >= 0 && (run_timing & 2)) {
                 wgpuCommandEncoderResolveQuerySet(encoder, d->span_set, 0, 2, d->span_resolve, 0);
                 wgpuCommandEncoderCopyBufferToBuffer(encoder, d->span_resolve, 0, d->span_slots[span_slot].buffer, 0,
                                                      16);
@@ -3003,6 +3051,7 @@ void encode_commands(ZrGpuDevice *d, WGPUCommandEncoder encoder) {
                 d->span_next = (span_slot + 1) % kSpanSlots;
                 span_slot = -1;
             }
+            cmd_idx = run_end - 1;
             break;
         }
         case CmdType::Draw: {
@@ -3316,62 +3365,64 @@ void encode_commands(ZrGpuDevice *d, WGPUCommandEncoder encoder) {
             wgpuRenderPassEncoderRelease(pass);
             pass = nullptr;
             if (active_shadow_map) {
-                /* Replay the layer's dynamic casters into caster_max_depth (GREATER depth test) so
-                 * shadow_receiver.wgsl peels against the farthest caster surface at each texel. */
-                WGPURenderPassDepthStencilAttachment max_depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-                max_depth.view = active_shadow_map->caster_max_layer_views[static_cast<size_t>(active_shadow_layer)];
-                max_depth.depthLoadOp = WGPULoadOp_Clear;
-                max_depth.depthStoreOp = WGPUStoreOp_Store;
-                max_depth.depthClearValue = 0.0f;
-                WGPURenderPassDescriptor max_rp = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-                max_rp.colorAttachmentCount = 0;
-                max_rp.colorAttachments = nullptr;
-                max_rp.depthStencilAttachment = &max_depth;
-                WGPUPassTimestampWrites max_times;
-                max_rp.timestampWrites = time_pass(d, ZR_GPU_TIMED_SHADOW, max_times);
-                WGPURenderPassEncoder max_pass = wgpuCommandEncoderBeginRenderPass(encoder, &max_rp);
-                stats.passes++;
-                if (d->shadow_group) {
-                    wgpuRenderPassEncoderSetBindGroup(max_pass, 0, d->shadow_group, 0, nullptr);
-                    WGPURenderPipeline mp_pipe = nullptr;
-                    WGPUBindGroup mp_tex = nullptr;
-                    WGPUBuffer mp_vb = nullptr, mp_ib = nullptr;
-                    for (size_t s = shadow_draw_begin; s < cmd_idx; s++) {
-                        const Cmd &sc = d->commands[s];
-                        if (sc.type != CmdType::ShadowDraw)
-                            continue;
-                        WGPURenderPipeline p = d->shadow_max_pipelines[sc.texture ? 1 : 0];
-                        if (p != mp_pipe) {
-                            wgpuRenderPassEncoderSetPipeline(max_pass, p);
-                            mp_pipe = p;
-                            stats.pipeline_sets++;
-                        }
-                        if (sc.texture) {
-                            WGPUBindGroup grp = texture_group(d, sc.texture, sc.sampler);
-                            if (grp != mp_tex) {
-                                wgpuRenderPassEncoderSetBindGroup(max_pass, 1, grp, 0, nullptr);
-                                mp_tex = grp;
-                                stats.bind_group_sets++;
+                if ((d->shadow_receiver_layers & (1u << active_shadow_layer)) != 0u) {
+                    /* Replay the layer's dynamic casters into caster_max_depth (GREATER depth test) so
+                     * shadow_receiver.wgsl peels against the farthest caster surface at each texel. */
+                    WGPURenderPassDepthStencilAttachment max_depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                    max_depth.view = active_shadow_map->caster_max_layer_views[static_cast<size_t>(active_shadow_layer)];
+                    max_depth.depthLoadOp = WGPULoadOp_Clear;
+                    max_depth.depthStoreOp = WGPUStoreOp_Store;
+                    max_depth.depthClearValue = 0.0f;
+                    WGPURenderPassDescriptor max_rp = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+                    max_rp.colorAttachmentCount = 0;
+                    max_rp.colorAttachments = nullptr;
+                    max_rp.depthStencilAttachment = &max_depth;
+                    WGPUPassTimestampWrites max_times;
+                    max_rp.timestampWrites = time_pass(d, ZR_GPU_TIMED_SHADOW, max_times);
+                    WGPURenderPassEncoder max_pass = wgpuCommandEncoderBeginRenderPass(encoder, &max_rp);
+                    stats.passes++;
+                    if (d->shadow_group) {
+                        wgpuRenderPassEncoderSetBindGroup(max_pass, 0, d->shadow_group, 0, nullptr);
+                        WGPURenderPipeline mp_pipe = nullptr;
+                        WGPUBindGroup mp_tex = nullptr;
+                        WGPUBuffer mp_vb = nullptr, mp_ib = nullptr;
+                        for (size_t s = shadow_draw_begin; s < cmd_idx; s++) {
+                            const Cmd &sc = d->commands[s];
+                            if (sc.type != CmdType::ShadowDraw)
+                                continue;
+                            WGPURenderPipeline p = d->shadow_max_pipelines[sc.texture ? 1 : 0];
+                            if (p != mp_pipe) {
+                                wgpuRenderPassEncoderSetPipeline(max_pass, p);
+                                mp_pipe = p;
+                                stats.pipeline_sets++;
                             }
-                        } else if (!mp_tex) {
-                            mp_tex = texture_group(d, d->white, 0);
-                            wgpuRenderPassEncoderSetBindGroup(max_pass, 1, mp_tex, 0, nullptr);
+                            if (sc.texture) {
+                                WGPUBindGroup grp = texture_group(d, sc.texture, sc.sampler);
+                                if (grp != mp_tex) {
+                                    wgpuRenderPassEncoderSetBindGroup(max_pass, 1, grp, 0, nullptr);
+                                    mp_tex = grp;
+                                    stats.bind_group_sets++;
+                                }
+                            } else if (!mp_tex) {
+                                mp_tex = texture_group(d, d->white, 0);
+                                wgpuRenderPassEncoderSetBindGroup(max_pass, 1, mp_tex, 0, nullptr);
+                            }
+                            if (sc.vertex_buffer != mp_vb) {
+                                wgpuRenderPassEncoderSetVertexBuffer(max_pass, 0, sc.vertex_buffer, 0, WGPU_WHOLE_SIZE);
+                                mp_vb = sc.vertex_buffer;
+                            }
+                            if (sc.index_buffer != mp_ib) {
+                                wgpuRenderPassEncoderSetIndexBuffer(max_pass, sc.index_buffer, WGPUIndexFormat_Uint32, 0,
+                                                                    WGPU_WHOLE_SIZE);
+                                mp_ib = sc.index_buffer;
+                            }
+                            wgpuRenderPassEncoderDrawIndexed(max_pass, sc.count, 1, sc.first, sc.base_vertex, sc.uniform);
+                            stats.draws++;
                         }
-                        if (sc.vertex_buffer != mp_vb) {
-                            wgpuRenderPassEncoderSetVertexBuffer(max_pass, 0, sc.vertex_buffer, 0, WGPU_WHOLE_SIZE);
-                            mp_vb = sc.vertex_buffer;
-                        }
-                        if (sc.index_buffer != mp_ib) {
-                            wgpuRenderPassEncoderSetIndexBuffer(max_pass, sc.index_buffer, WGPUIndexFormat_Uint32, 0,
-                                                                WGPU_WHOLE_SIZE);
-                            mp_ib = sc.index_buffer;
-                        }
-                        wgpuRenderPassEncoderDrawIndexed(max_pass, sc.count, 1, sc.first, sc.base_vertex, sc.uniform);
-                        stats.draws++;
                     }
+                    wgpuRenderPassEncoderEnd(max_pass);
+                    wgpuRenderPassEncoderRelease(max_pass);
                 }
-                wgpuRenderPassEncoderEnd(max_pass);
-                wgpuRenderPassEncoderRelease(max_pass);
                 active_shadow_map = nullptr;
             }
             break;
@@ -3506,6 +3557,7 @@ void encode_commands(ZrGpuDevice *d, WGPUCommandEncoder encoder) {
     d->lighting.clear();
     d->occluded_recorded = false;
     d->soft_depth_recorded = false;
+    d->shadow_receiver_layers = 0;
     for (std::vector<uint8_t> &data : d->shadow_data)
         data.clear();
 }
@@ -4348,7 +4400,7 @@ void zr_gpu_destroy(ZrGpuDevice *d) {
                 wgpuBindGroupRelease(entry.group);
             entry = {};
         }
-        d->image_group_next = 0;
+        d->image_group_clock = 0;
         if (d->image_uniforms)
             wgpuBufferRelease(d->image_uniforms);
         if (d->present_shader)
@@ -4684,6 +4736,8 @@ void zr_gpu_texture_destroy(ZrGpuDevice *d, ZrGpuTexture *t) {
             }
         }
     }
+    if (d->styled)
+        zr_gpu_styled_forget_texture(d->styled, t->view);
     wgpuTextureViewRelease(t->view);
     if (t->depth_view)
         wgpuTextureViewRelease(t->depth_view);
@@ -4866,7 +4920,8 @@ int zr_gpu_texture_format(const ZrGpuTexture *t) {
     return t ? t->format : ZR_GPU_FORMAT_RGBA8;
 }
 
-void zr_gpu_texture_write(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, int width, int height, const void *pixels) {
+void zr_gpu_texture_write_alpha(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, int width, int height,
+                                const void *pixels, int alpha_high) {
     WGPUTexelCopyTextureInfo destination = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     destination.texture = t->texture;
     destination.origin = {static_cast<uint32_t>(x), static_cast<uint32_t>(y), 0};
@@ -4876,14 +4931,22 @@ void zr_gpu_texture_write(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, int wid
     WGPUExtent3D size = {static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1};
     const uint64_t bytes = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 4;
     d->stats.texture_write_bytes += bytes;
-    const uint8_t *texels = static_cast<const uint8_t *>(pixels);
-    for (uint64_t i = 3; i < bytes && t->alpha_high < 255; i += 4)
-        t->alpha_high = std::max<int>(t->alpha_high, texels[i]);
+    if (alpha_high >= 0) {
+        t->alpha_high = std::max(t->alpha_high, std::min(alpha_high, 255));
+    } else if (t->alpha_high < 255) {
+        const uint8_t *texels = static_cast<const uint8_t *>(pixels);
+        for (uint64_t i = 3; i < bytes && t->alpha_high < 255; i += 4)
+            t->alpha_high = std::max<int>(t->alpha_high, texels[i]);
+    }
     const uint64_t start = bytes >= ZR_GPU_TIMED_UPLOAD_BYTES ? timing_now_ns() : 0;
     wgpuQueueWriteTexture(d->queue, &destination, pixels, static_cast<size_t>(bytes), &layout, &size);
     d->pending_writes = true;
     if (start)
         count_timed_upload(bytes, start);
+}
+
+void zr_gpu_texture_write(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, int width, int height, const void *pixels) {
+    zr_gpu_texture_write_alpha(d, t, x, y, width, height, pixels, -1);
 }
 
 void zr_gpu_texture_write_packed(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, int width, int height,
@@ -4938,7 +5001,8 @@ void zr_gpu_texture_write_blocks(ZrGpuDevice *d, ZrGpuTexture *t, const void *bl
     zr_gpu_texture_write_blocks_level(d, t, 0, blocks);
 }
 
-void zr_gpu_texture_write_level(ZrGpuDevice *d, ZrGpuTexture *t, int level, const void *pixels) {
+void zr_gpu_texture_write_level_alpha(ZrGpuDevice *d, ZrGpuTexture *t, int level, const void *pixels,
+                                      int alpha_high) {
     if (!d || !t || !pixels || bc_block_bytes(t->format) != 0 || level < 0 || level >= t->levels)
         return;
     const int pixel_bytes = zr_gpu_format_bytes(t->format);
@@ -4956,13 +5020,21 @@ void zr_gpu_texture_write_level(ZrGpuDevice *d, ZrGpuTexture *t, int level, cons
     const uint64_t bytes = static_cast<uint64_t>(width) * height * static_cast<uint64_t>(pixel_bytes);
     d->stats.texture_write_bytes += bytes;
     /* The smaller levels hold no alpha above their level 0's (zr_texture_levels_generate). */
-    if (t->format == ZR_GPU_FORMAT_RGBA8 && level == 0 && t->alpha_high < 255) {
-        const uint8_t *texels = static_cast<const uint8_t *>(pixels);
-        for (uint64_t i = 3; i < bytes && t->alpha_high < 255; i += 4)
-            t->alpha_high = std::max<int>(t->alpha_high, texels[i]);
+    if (t->format == ZR_GPU_FORMAT_RGBA8 && level == 0) {
+        if (alpha_high >= 0) {
+            t->alpha_high = std::max(t->alpha_high, std::min(alpha_high, 255));
+        } else if (t->alpha_high < 255) {
+            const uint8_t *texels = static_cast<const uint8_t *>(pixels);
+            for (uint64_t i = 3; i < bytes && t->alpha_high < 255; i += 4)
+                t->alpha_high = std::max<int>(t->alpha_high, texels[i]);
+        }
     }
     wgpuQueueWriteTexture(d->queue, &destination, pixels, static_cast<size_t>(bytes), &layout, &size);
     d->pending_writes = true;
+}
+
+void zr_gpu_texture_write_level(ZrGpuDevice *d, ZrGpuTexture *t, int level, const void *pixels) {
+    zr_gpu_texture_write_level_alpha(d, t, level, pixels, -1);
 }
 
 void zr_gpu_set_texture_level_bias(ZrGpuDevice *d, float bias) {
@@ -5329,9 +5401,15 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
         bool extras_above = false;
     };
     std::vector<WarmEntry> entries;
-    entries.reserve(56);
+    entries.reserve(160);
     auto enqueue = [&entries](const ZrGpuPipelineDesc &state, bool extras_above = false) {
         entries.push_back({state, extras_above});
+    };
+    auto enqueue_zprepass = [&enqueue](const ZrGpuPipelineDesc &state) {
+        ZrGpuPipelineDesc zpre = state;
+        zpre.depth_test = ZR_DEPTH_EQUAL;
+        zpre.depth_write = 0;
+        enqueue(zpre);
     };
     ZrGpuPipelineDesc opaque = {};
     opaque.color_format = desc->color_format ? 1 : 0;
@@ -5354,27 +5432,52 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
             state.lighting = static_cast<uint8_t>(l);
             state.second = static_cast<uint8_t>(s);
             state.dither = desc->dither ? 1 : 0;
+            /* Proven-opaque second-layer draws keep blend_enable = 1 with One/Zero blend. */
+            ZrGpuPipelineDesc second_one_zero = state;
+            second_one_zero.blend_enable = 1;
+            second_one_zero.blend_a = ZR_SEL_CS;
+            second_one_zero.blend_b = ZR_SEL_ZERO;
+            second_one_zero.blend_c = ZR_SEL_ONE;
+            second_one_zero.blend_d = ZR_SEL_ZERO;
             for (int k = 0; k < set_count; k++) {
                 state.outputs = state.output_write = static_cast<uint8_t>(sets[k]);
                 state.output_source = ZR_GPU_OUTPUT_VERTEX;
                 enqueue(state);
+                enqueue_zprepass(state);
+                if (s == 1) {
+                    second_one_zero.outputs = second_one_zero.output_write = static_cast<uint8_t>(sets[k]);
+                    second_one_zero.output_source = ZR_GPU_OUTPUT_VERTEX;
+                    enqueue(second_one_zero);
+                }
                 /* The pass's other draws that write the depth, which write zero to the outputs:
                  * those of the scene dithered as it is, the 2D ones never. */
                 if (l == 0 && s == 0) {
                     state.output_source = ZR_GPU_OUTPUT_ZERO;
                     enqueue(state);
+                    enqueue_zprepass(state);
                     if (state.dither) {
                         state.dither = 0;
                         enqueue(state);
+                        enqueue_zprepass(state);
                         state.dither = 1;
                     }
                 }
             }
             state.outputs = state.output_write = state.output_source = 0;
             enqueue(state);
+            enqueue_zprepass(state);
+            if (s == 1) {
+                second_one_zero.outputs = second_one_zero.output_write = second_one_zero.output_source = 0;
+                enqueue(second_one_zero);
+            }
             if (state.dither) {
                 state.dither = 0;
                 enqueue(state);
+                enqueue_zprepass(state);
+                if (s == 1) {
+                    second_one_zero.dither = 0;
+                    enqueue(second_one_zero);
+                }
             }
         }
         /* The translucent draws that read the ambient occlusion, which write no depth and so have
@@ -5383,7 +5486,7 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
             ZrGpuPipelineDesc state = blended;
             state.lighting = static_cast<uint8_t>(l);
             state.occlude = 1;
-            enqueue(state);
+            enqueue(state, true);
         }
     }
     if (have_post_set) {
@@ -5392,17 +5495,31 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
         state.outputs = state.output_write = static_cast<uint8_t>(post_set);
         state.output_source = ZR_GPU_OUTPUT_VERTEX;
         enqueue(state);
+        enqueue_zprepass(state);
         state.output_source = ZR_GPU_OUTPUT_ZERO;
         enqueue(state);
+        enqueue_zprepass(state);
         if (state.dither) {
             state.dither = 0;
             enqueue(state);
+            enqueue_zprepass(state);
         }
     }
     if (desc->soft_particle) {
-        ZrGpuPipelineDesc state = blended;
-        state.soft_particle = 1;
-        enqueue(state);
+        const uint8_t soft_blends[][4] = {
+            {ZR_SEL_CS, ZR_SEL_CD, ZR_SEL_AS, ZR_SEL_CD},    /* normal alpha blend */
+            {ZR_SEL_CS, ZR_SEL_ZERO, ZR_SEL_ONE, ZR_SEL_CD}, /* additive (kBlend premultiplies) */
+            {ZR_SEL_ZERO, ZR_SEL_CS, ZR_SEL_ONE, ZR_SEL_CD}, /* subtractive (kBlend premultiplies + zero_clamp) */
+        };
+        for (size_t b = 0; b < sizeof(soft_blends) / sizeof(soft_blends[0]); b++) {
+            ZrGpuPipelineDesc state = blended;
+            state.blend_a = soft_blends[b][0];
+            state.blend_b = soft_blends[b][1];
+            state.blend_c = soft_blends[b][2];
+            state.blend_d = soft_blends[b][3];
+            state.soft_particle = 1;
+            enqueue(state, true);
+        }
     }
     /* The depth prepass. */
     ZrGpuPipelineDesc depth = {};
@@ -5411,29 +5528,107 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
     depth.depth_test = ZR_DEPTH_GEQUAL;
     depth.depth_write = 1;
     enqueue(depth);
-    /* Common battle/VFX blend states and RGBA8 aux/page targets, sharing the already-compiled draw
-     * programs so the first translucent/additive/subtractive attack or page render does not stall
-     * on pipeline creation. */
+    /* Real battle/VFX/UI blend states emitted by kBlend in zr_frame.cpp, sharing the already-compiled
+     * draw programs so translucent/additive/subtractive/special VFX, MRT blended draws, lines, mask
+     * tests, and RGBA8 aux pages do not stall on runtime pipeline creation. */
     {
-        /* Plain alpha blend (lit & unlit), additive (AS / FIX / ONE) and subtractive (AS / FIX). */
-        const uint8_t vfx_blends[][4] = {
-            {ZR_SEL_CS, ZR_SEL_CD, ZR_SEL_AS, ZR_SEL_CD},    /* normal alpha blend */
-            {ZR_SEL_CS, ZR_SEL_ZERO, ZR_SEL_AS, ZR_SEL_CD},  /* additive by source alpha */
-            {ZR_SEL_CS, ZR_SEL_ZERO, ZR_SEL_FIX, ZR_SEL_CD}, /* additive by fixed alpha */
-            {ZR_SEL_CS, ZR_SEL_ZERO, ZR_SEL_ONE, ZR_SEL_CD}, /* full additive */
-            {ZR_SEL_ZERO, ZR_SEL_CS, ZR_SEL_AS, ZR_SEL_CD},  /* subtractive by source alpha */
-            {ZR_SEL_ZERO, ZR_SEL_CS, ZR_SEL_FIX, ZR_SEL_CD}, /* subtractive by fixed alpha */
+        /* Primary blends: normal, add (premultiplied), subtract (premultiplied + RGBA16F zero_clamp), fixed. */
+        const uint8_t core_blends[][4] = {
+            {ZR_SEL_CS, ZR_SEL_CD, ZR_SEL_AS, ZR_SEL_CD},    /* ZR_BLEND_NORMAL */
+            {ZR_SEL_CS, ZR_SEL_ZERO, ZR_SEL_ONE, ZR_SEL_CD}, /* ZR_BLEND_ADD / FIXED_ADD */
+            {ZR_SEL_ZERO, ZR_SEL_CS, ZR_SEL_ONE, ZR_SEL_CD}, /* ZR_BLEND_SUBTRACT / FIXED_SUBTRACT */
+            {ZR_SEL_CS, ZR_SEL_CD, ZR_SEL_FIX, ZR_SEL_CD},   /* ZR_BLEND_FIXED */
         };
-        for (size_t b = 0; b < sizeof(vfx_blends) / sizeof(vfx_blends[0]); b++) {
+        /* Special X2/X3 VFX blends: dest alpha, difference, darken, darken fixed. */
+        const uint8_t special_blends[][4] = {
+            {ZR_SEL_CD, ZR_SEL_CS, ZR_SEL_AD, ZR_SEL_CS},    /* ZR_BLEND_DEST_ALPHA */
+            {ZR_SEL_CS, ZR_SEL_CD, ZR_SEL_AS, ZR_SEL_ZERO},  /* ZR_BLEND_DIFFERENCE */
+            {ZR_SEL_CD, ZR_SEL_ZERO, ZR_SEL_AS, ZR_SEL_ZERO},/* ZR_BLEND_DARKEN */
+            {ZR_SEL_CD, ZR_SEL_ZERO, ZR_SEL_FIX, ZR_SEL_ZERO},/* ZR_BLEND_DARKEN_FIXED */
+        };
+        for (size_t b = 0; b < sizeof(core_blends) / sizeof(core_blends[0]); b++) {
             ZrGpuPipelineDesc state = blended;
-            state.blend_a = vfx_blends[b][0];
-            state.blend_b = vfx_blends[b][1];
-            state.blend_c = vfx_blends[b][2];
-            state.blend_d = vfx_blends[b][3];
+            state.blend_a = core_blends[b][0];
+            state.blend_b = core_blends[b][1];
+            state.blend_c = core_blends[b][2];
+            state.blend_d = core_blends[b][3];
             enqueue(state, true);
+            /* VFX draws with depth_test GREATER and depth_write 0. */
+            ZrGpuPipelineDesc gt = state;
+            gt.depth_test = ZR_DEPTH_GREATER;
+            enqueue(gt, true);
+            /* 2D/UI & fullscreen effect draws with depth_test ALWAYS and depth_write 0. */
+            ZrGpuPipelineDesc always = state;
+            always.depth_test = ZR_DEPTH_ALWAYS;
+            enqueue(always, true);
+            /* RGB-only color mask (alpha write masked off). */
+            ZrGpuPipelineDesc rgb = state;
+            rgb.color_mask = ZR_COLOR_MASK_RGB;
+            enqueue(rgb, true);
+            /* Lit normal & additive blends. */
             if (lit && b < 2) {
-                state.lighting = 1;
-                enqueue(state);
+                ZrGpuPipelineDesc lstate = state;
+                lstate.lighting = 1;
+                enqueue(lstate, b == 0);
+            }
+            /* Blended in-pass draws inside MRT passes (outputs != 0, output_write = 0). */
+            for (int k = 0; k < set_count; k++) {
+                ZrGpuPipelineDesc mrt_b = state;
+                mrt_b.outputs = static_cast<uint8_t>(sets[k]);
+                mrt_b.output_write = 0;
+                mrt_b.output_source = 0;
+                enqueue(mrt_b, true);
+                if (lit && b == 0) {
+                    mrt_b.lighting = 1;
+                    enqueue(mrt_b);
+                }
+            }
+        }
+        for (size_t b = 0; b < sizeof(special_blends) / sizeof(special_blends[0]); b++) {
+            ZrGpuPipelineDesc state = blended;
+            state.blend_a = special_blends[b][0];
+            state.blend_b = special_blends[b][1];
+            state.blend_c = special_blends[b][2];
+            state.blend_d = special_blends[b][3];
+            enqueue(state, true);
+            state.depth_test = ZR_DEPTH_ALWAYS;
+            enqueue(state, true);
+        }
+        /* Line topology (opaque, normal blend, additive). */
+        {
+            ZrGpuPipelineDesc line_op = opaque;
+            line_op.topology = ZR_TOPOLOGY_LINES;
+            enqueue(line_op);
+            line_op.depth_write = 0;
+            line_op.depth_test = ZR_DEPTH_ALWAYS;
+            enqueue(line_op);
+            ZrGpuPipelineDesc line_bl = blended;
+            line_bl.topology = ZR_TOPOLOGY_LINES;
+            enqueue(line_bl);
+            line_bl.blend_b = ZR_SEL_ZERO;
+            line_bl.blend_c = ZR_SEL_ONE;
+            enqueue(line_bl);
+        }
+        /* Opaque RGB-only color mask and mask test states (WHERE_SET / WHERE_CLEAR). */
+        {
+            ZrGpuPipelineDesc rgb_op = opaque;
+            rgb_op.color_mask = ZR_COLOR_MASK_RGB;
+            enqueue(rgb_op);
+            rgb_op.depth_test = ZR_DEPTH_ALWAYS;
+            rgb_op.depth_write = 0;
+            enqueue(rgb_op);
+            for (uint8_t mt : {static_cast<uint8_t>(ZR_MASK_TEST_SET), static_cast<uint8_t>(ZR_MASK_TEST_CLEAR)}) {
+                ZrGpuPipelineDesc mop = opaque;
+                mop.mask_test = mt;
+                enqueue(mop);
+                mop.depth_test = ZR_DEPTH_ALWAYS;
+                mop.depth_write = 0;
+                enqueue(mop);
+                ZrGpuPipelineDesc mbl = blended;
+                mbl.mask_test = mt;
+                enqueue(mbl);
+                mbl.depth_test = ZR_DEPTH_ALWAYS;
+                enqueue(mbl);
             }
         }
         /* RGBA8 aux/page targets (glow capture pages, transitions, portraits) when game target is RGBA16F. */
@@ -5441,18 +5636,30 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
             ZrGpuPipelineDesc aux_opaque = opaque;
             aux_opaque.color_format = 0;
             enqueue(aux_opaque);
-            ZrGpuPipelineDesc aux_blend = blended;
-            aux_blend.color_format = 0;
-            enqueue(aux_blend);
-            aux_blend.blend_b = ZR_SEL_ZERO;
-            enqueue(aux_blend);
+            aux_opaque.depth_test = ZR_DEPTH_ALWAYS;
+            aux_opaque.depth_write = 0;
+            enqueue(aux_opaque);
+            for (size_t b = 0; b < sizeof(core_blends) / sizeof(core_blends[0]); b++) {
+                ZrGpuPipelineDesc aux_blend = blended;
+                aux_blend.color_format = 0;
+                aux_blend.blend_a = core_blends[b][0];
+                aux_blend.blend_b = core_blends[b][1];
+                aux_blend.blend_c = core_blends[b][2];
+                aux_blend.blend_d = core_blends[b][3];
+                enqueue(aux_blend, true);
+                aux_blend.depth_test = ZR_DEPTH_ALWAYS;
+                enqueue(aux_blend, true);
+            }
         }
         /* 2D/UI states for U.M.N. / Mail / Interface (tya_uml, xgl_font, umn_interface2, end_print):
-         * opaque with depth_test GREATER (and GEQUAL for HD font margin) + mask_write SET, and
-         * normal alpha blend with depth_test GEQUAL/GREATER + depth_write 1 + mask_write KEEP/SET.
-         * Both discards=true and kept_all (discards=false) are warmed per entry. */
+         * opaque with depth_test ALWAYS/GREATER/GEQUAL + mask_write SET, and normal alpha blend
+         * with depth_test GEQUAL/GREATER + depth_write 1 + mask_write KEEP/SET. */
         {
             ZrGpuPipelineDesc ui_opaque = opaque;
+            ui_opaque.depth_test = ZR_DEPTH_ALWAYS;
+            ui_opaque.depth_write = 0;
+            enqueue(ui_opaque);
+            ui_opaque = opaque;
             ui_opaque.mask_write = ZR_MASK_WRITE_SET;
             enqueue(ui_opaque);
             ui_opaque.depth_test = ZR_DEPTH_GREATER;
@@ -6172,11 +6379,10 @@ void record_draw(ZrGpuDevice *d, ZrGpuPipeline *p, ZrGpuTexture *texture, int sa
         const ZrGpuTexture *pc = d->pass_depth;
         const bool spaced = pc->space_width != pc->width || pc->space_height != pc->height;
         DrawUniform u = {};
-        u.target_size[0] = static_cast<float>(pc->width);
-        u.target_size[1] = static_cast<float>(pc->height);
-        u.target_size[2] = 0.5f;
-        u.space[0] = spaced ? static_cast<float>(static_cast<double>(pc->width) / pc->space_width) : 1.0f;
-        u.space[1] = spaced ? static_cast<float>(static_cast<double>(pc->height) / pc->space_height) : 1.0f;
+        u.target_space[0] = static_cast<float>(pc->width);
+        u.target_space[1] = static_cast<float>(pc->height);
+        u.target_space[2] = spaced ? static_cast<float>(static_cast<double>(pc->width) / pc->space_width) : 1.0f;
+        u.target_space[3] = spaced ? static_cast<float>(static_cast<double>(pc->height) / pc->space_height) : 1.0f;
         Cmd cmd;
         cmd.type = CmdType::Draw;
         cmd.pipeline = p;
@@ -6230,11 +6436,10 @@ void record_draw(ZrGpuDevice *d, ZrGpuPipeline *p, ZrGpuTexture *texture, int sa
     DrawUniform u = {};
     const ZrGpuTexture *pc = d->pass_color;
     const bool spaced = pc->space_width != pc->width || pc->space_height != pc->height;
-    u.target_size[0] = static_cast<float>(pc->width);
-    u.target_size[1] = static_cast<float>(pc->height);
-    u.target_size[2] = 0.5f;
-    u.space[0] = spaced ? static_cast<float>(static_cast<double>(pc->width) / pc->space_width) : 1.0f;
-    u.space[1] = spaced ? static_cast<float>(static_cast<double>(pc->height) / pc->space_height) : 1.0f;
+    u.target_space[0] = static_cast<float>(pc->width);
+    u.target_space[1] = static_cast<float>(pc->height);
+    u.target_space[2] = spaced ? static_cast<float>(static_cast<double>(pc->width) / pc->space_width) : 1.0f;
+    u.target_space[3] = spaced ? static_cast<float>(static_cast<double>(pc->height) / pc->space_height) : 1.0f;
     /* With point sampling a sample that lies exactly on a texel border takes the texel after it.
      * At one target pixel per unit the samples of a sprite drawn one texel per pixel all lie on
      * borders, and a thirty-second of a texel settles them. A target of another size gets a bias
@@ -6245,21 +6450,22 @@ void record_draw(ZrGpuDevice *d, ZrGpuPipeline *p, ZrGpuTexture *texture, int sa
      * factor (zr_gpu_texture_set_scale) takes it times the factor, since the program divides it by
      * the stored size. */
     const float scale = texture ? static_cast<float>(texture->scale) : 1.0f;
-    u.target_size[3] = point && !spaced ? 1.0f / 32.0f * scale : 0.0f;
-    u.space[2] = point && spaced ? zr_gpu_tie_bias(pc->width, pc->space_width) * scale : 0.0f;
-    u.space[3] = point && spaced ? zr_gpu_tie_bias(pc->height, pc->space_height) * scale : 0.0f;
-    u.fog_color[0] = params->fog_r / 255.0f;
-    u.fog_color[1] = params->fog_g / 255.0f;
-    u.fog_color[2] = params->fog_b / 255.0f;
-    u.modes[0] = params->tfx;
-    u.modes[1] = params->tcc;
-    u.modes[2] = params->alpha_test;
-    u.modes[3] = params->alpha_ref;
-    u.flags[0] = texture ? ((params->texture_is_target || texture->alpha_norm) ? 2 : 1) : 0;
-    u.flags[1] = params->fog_enable;
+    if (point) {
+        u.bias[0] = (spaced ? zr_gpu_tie_bias(pc->width, pc->space_width) : (1.0f / 32.0f)) * scale;
+        u.bias[1] = (spaced ? zr_gpu_tie_bias(pc->height, pc->space_height) : (1.0f / 32.0f)) * scale;
+    }
+    const uint32_t tex_flag = texture ? ((params->texture_is_target || texture->alpha_norm) ? 2u : 1u) : 0u;
     const uint32_t rmh_bits = texture && texture->pbr_rmh ? (static_cast<uint32_t>(texture->pbr_rmh->rmh_flags) & 7u) : 0u;
-    u.flags[2] = (params->alpha_test_invert ? 1u : 0u) | ((static_cast<uint32_t>(params->alpha_aa) & 3u) << 1) |
-                 (rmh_bits << 3) | ((static_cast<uint32_t>(params->sample_filter) & 3u) << 6);
+    u.packed0[0] = (static_cast<uint32_t>(params->tfx) & 3u) |
+                   ((params->tcc ? 1u : 0u) << 2) |
+                   ((static_cast<uint32_t>(params->alpha_test) & 7u) << 3) |
+                   (tex_flag << 6) |
+                   (static_cast<uint32_t>(params->alpha_ref) << 8) |
+                   ((params->fog_enable ? 1u : 0u) << 16) |
+                   ((params->alpha_test_invert ? 1u : 0u) << 17) |
+                   ((static_cast<uint32_t>(params->alpha_aa) & 3u) << 18) |
+                   (rmh_bits << 20) |
+                   ((static_cast<uint32_t>(params->sample_filter) & 3u) << 23);
     /* The premultiplication in bits 0..1, the integer arithmetic of the texture function in bit 2,
      * the HDR unclamped flag in bit 3, PBR mode in bit 4, companion normal/RMH presence in bits 5..6,
      * two-channel (RG/BC5) normal map flag in bit 7, and the RGB luminance weights in bits 8..31
@@ -6269,11 +6475,15 @@ void record_draw(ZrGpuDevice *d, ZrGpuPipeline *p, ZrGpuTexture *texture, int sa
                           texture->pbr_normal->format == ZR_GPU_FORMAT_RG8);
     const uint32_t pbr_bits = (params->pbr ? 16u : 0u) | (texture && texture->pbr_normal ? 32u : 0u) |
                               (texture && texture->pbr_rmh ? 64u : 0u) | (norm_rg ? 128u : 0u);
-    u.flags[3] = params->premultiply | (params->integer_color ? 4u : 0u) | (params->hdr ? 8u : 0u) | pbr_bits |
-                 (static_cast<uint32_t>(params->luma_weights[0]) << 8) |
-                 (static_cast<uint32_t>(params->luma_weights[1]) << 16) |
-                 (static_cast<uint32_t>(params->luma_weights[2]) << 24);
-    u.fog_color[3] = params->fix / 128.0f;
+    u.packed0[1] = (static_cast<uint32_t>(params->premultiply) & 3u) | (params->integer_color ? 4u : 0u) |
+                   (params->hdr ? 8u : 0u) | pbr_bits |
+                   (static_cast<uint32_t>(params->luma_weights[0]) << 8) |
+                   (static_cast<uint32_t>(params->luma_weights[1]) << 16) |
+                   (static_cast<uint32_t>(params->luma_weights[2]) << 24);
+    u.packed0[2] = static_cast<uint32_t>(params->fog_r) |
+                   (static_cast<uint32_t>(params->fog_g) << 8) |
+                   (static_cast<uint32_t>(params->fog_b) << 16) |
+                   (static_cast<uint32_t>(params->fix) << 24);
     if (texture && params->levels.mode == ZR_GPU_LEVELS_CARD) {
         /* The card's own level from the level where it starts (kCardLevelStart), with the bias of the
          * device (zr_gpu_set_texture_level_bias), and the anisotropy where every filter is linear. */
@@ -6308,22 +6518,26 @@ void record_draw(ZrGpuDevice *d, ZrGpuPipeline *p, ZrGpuTexture *texture, int sa
         const auto &s = params->second;
         /* The layer's texture, with the bias of point sampling as for the first layer's. */
         const bool point2 = s.texture && !(s.sampler & ZR_SAMPLER_LINEAR);
-        u.second_flags[0] = s.texture ? (s.texture->alpha_norm ? 2u : 1u) : 0u;
+        const uint32_t tex2_flag = s.texture ? (s.texture->alpha_norm ? 2u : 1u) : 0u;
         const float scale2 = s.texture ? static_cast<float>(s.texture->scale) : 1.0f;
-        u.second_fix[1] = point2 && !spaced ? 1.0f / 32.0f * scale2 : 0.0f;
-        u.second_fix[2] = point2 && spaced ? zr_gpu_tie_bias(pc->width, pc->space_width) * scale2 : 0.0f;
-        u.second_fix[3] = point2 && spaced ? zr_gpu_tie_bias(pc->height, pc->space_height) * scale2 : 0.0f;
-        u.second_modes[0] = s.tfx;
-        u.second_modes[1] = s.tcc;
-        u.second_modes[2] = s.alpha_test;
-        u.second_modes[3] = s.alpha_ref;
-        u.second_flags[1] = s.fog_enable;
-        u.second_flags[2] = s.premultiply | (s.integer_color ? 4u : 0u) | ((static_cast<uint32_t>(s.blend) & 3u) << 3);
-        u.second_flags[3] = s.write_alpha;
-        u.second_fix[0] = s.fix / 128.0f;
-        u.second_fog[0] = s.fog_r / 255.0f;
-        u.second_fog[1] = s.fog_g / 255.0f;
-        u.second_fog[2] = s.fog_b / 255.0f;
+        if (point2) {
+            u.bias[2] = (spaced ? zr_gpu_tie_bias(pc->width, pc->space_width) : (1.0f / 32.0f)) * scale2;
+            u.bias[3] = (spaced ? zr_gpu_tie_bias(pc->height, pc->space_height) : (1.0f / 32.0f)) * scale2;
+        }
+        u.packed0[3] = (static_cast<uint32_t>(s.tfx) & 3u) |
+                       ((s.tcc ? 1u : 0u) << 2) |
+                       ((static_cast<uint32_t>(s.alpha_test) & 7u) << 3) |
+                       (tex2_flag << 6) |
+                       (static_cast<uint32_t>(s.alpha_ref) << 8) |
+                       ((s.fog_enable ? 1u : 0u) << 16) |
+                       ((static_cast<uint32_t>(s.premultiply) & 3u) << 17) |
+                       ((s.integer_color ? 1u : 0u) << 19) |
+                       ((static_cast<uint32_t>(s.blend) & 3u) << 20) |
+                       ((s.write_alpha ? 1u : 0u) << 22);
+        u.packed1[0] = static_cast<uint32_t>(s.fog_r) |
+                       (static_cast<uint32_t>(s.fog_g) << 8) |
+                       (static_cast<uint32_t>(s.fog_b) << 16) |
+                       (static_cast<uint32_t>(s.fix) << 24);
         /* The second layer's light needs the lit program, and a record of this encode. */
         if (p->lit && s.lighting != 0 && s.lighting <= d->lighting.size())
             u.light[2] = s.lighting;
@@ -6660,9 +6874,58 @@ ZrGpuImageProgram *zr_gpu_image_program_create(ZrGpuDevice *d, const char *sourc
 ZrGpuImageProgram *zr_gpu_image_program_create_shadowed(ZrGpuDevice *d, const char *source, const char *entry,
                                                         int format, int blend, const int *inputs, int input_count,
                                                         int timed_kind) {
-    if (!d || !zr_gpu_shadows_supported(d) || !d->lighting_layout)
+    if (!d)
         return nullptr;
+    if (d->image_parallel_compile.load(std::memory_order_relaxed)) {
+        if (d->shadow_support <= 0 || !d->lighting_layout)
+            return nullptr;
+    } else if (!zr_gpu_shadows_supported(d) || !d->lighting_layout) {
+        return nullptr;
+    }
     return image_program_make(d, source, entry, format, blend, inputs, input_count, timed_kind, true);
+}
+
+void zr_gpu_image_parallel_begin(ZrGpuDevice *d) {
+    if (!d)
+        return;
+    if (!d->image_uniforms)
+        d->image_uniforms = make_buffer(d, static_cast<uint64_t>(kImageUniformSlots) * kUniformStride,
+                                        WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    wgpuDevicePushErrorScope(d->device, WGPUErrorFilter_Validation);
+    d->image_parallel_compile.store(true, std::memory_order_release);
+}
+
+int zr_gpu_image_parallel_end(ZrGpuDevice *d) {
+    if (!d || !d->image_parallel_compile.exchange(false, std::memory_order_acq_rel))
+        return 1;
+    struct PopState {
+        int done = 0;
+        int ok = 1;
+        ZrGpuDevice *device = nullptr;
+    } state;
+    state.device = d;
+    WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+    callback.mode = WGPUCallbackMode_AllowSpontaneous;
+    callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView msg, void *user,
+                           void *) {
+        PopState *s = static_cast<PopState *>(user);
+        if (status != WGPUPopErrorScopeStatus_Success || type != WGPUErrorType_NoError) {
+            s->ok = 0;
+            if (msg.data) {
+                const size_t len = msg.length == WGPU_STRLEN ? std::strlen(msg.data) : msg.length;
+                if (len)
+                    zlog_write(log_channel(), ZLOG_WARN,
+                               "parallel post-pass compile validation failed (%.*s); retrying sequentially",
+                               static_cast<int>(std::min<size_t>(len, static_cast<size_t>(INT_MAX))), msg.data);
+            }
+        }
+        s->done = 1;
+    };
+    callback.userdata1 = &state;
+    wgpuDevicePopErrorScope(d->device, callback);
+    for (int tries = 0; state.done == 0 && tries < 1000; tries++)
+        wgpuDevicePoll(d->device, true, nullptr);
+    return state.ok;
 }
 
 namespace {
@@ -6670,7 +6933,9 @@ ZrGpuImageProgram *image_program_make(ZrGpuDevice *d, const char *source, const 
                                       const int *inputs, int input_count, int timed_kind, bool shadowed) {
     if (!d || !source || !entry || input_count < 0 || input_count > ZR_GPU_IMAGE_INPUTS)
         return nullptr;
-    wgpuDevicePushErrorScope(d->device, WGPUErrorFilter_Validation);
+    const bool parallel = d->image_parallel_compile.load(std::memory_order_acquire);
+    if (!parallel)
+        wgpuDevicePushErrorScope(d->device, WGPUErrorFilter_Validation);
     WGPUShaderModule module = make_shader(d, source, entry);
     WGPUBindGroupLayoutEntry entries[2 + ZR_GPU_IMAGE_INPUTS];
     for (WGPUBindGroupLayoutEntry &e : entries)
@@ -6742,27 +7007,31 @@ ZrGpuImageProgram *image_program_make(ZrGpuDevice *d, const char *source, const 
     pd.multisample.mask = 0xFFFFFFFFu;
     pd.fragment = &fragment;
     WGPURenderPipeline pipeline = module ? wgpuDeviceCreateRenderPipeline(d->device, &pd) : nullptr;
-    /* The scope's message goes to the log, since a program of an image pass is the caller's. */
-    struct Scope {
-        int result = 0;
-        std::string message;
-    } scope;
-    WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-    callback.mode = WGPUCallbackMode_AllowSpontaneous;
-    callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void *user,
-                           void *) {
-        Scope *s = static_cast<Scope *>(user);
-        s->result = status == WGPUPopErrorScopeStatus_Success && type == WGPUErrorType_NoError ? 1 : -1;
-        if (message.data)
-            s->message.assign(message.data, message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length);
-    };
-    callback.userdata1 = &scope;
-    wgpuDevicePopErrorScope(d->device, callback);
-    for (int tries = 0; scope.result == 0 && tries < 1000; tries++)
-        wgpuDevicePoll(d->device, true, nullptr);
-    const bool passed = scope.result == 1;
-    if (!passed && !scope.message.empty())
-        zlog_write(log_channel(), ZLOG_WARN, "%s: %s", entry, scope.message.c_str());
+    bool passed = true;
+    if (!parallel) {
+        /* The scope's message goes to the log, since a program of an image pass is the caller's. */
+        struct Scope {
+            int result = 0;
+            std::string message;
+        } scope;
+        WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+        callback.mode = WGPUCallbackMode_AllowSpontaneous;
+        callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void *user,
+                               void *) {
+            Scope *s = static_cast<Scope *>(user);
+            s->result = status == WGPUPopErrorScopeStatus_Success && type == WGPUErrorType_NoError ? 1 : -1;
+            if (message.data)
+                s->message.assign(message.data,
+                                  message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length);
+        };
+        callback.userdata1 = &scope;
+        wgpuDevicePopErrorScope(d->device, callback);
+        for (int tries = 0; scope.result == 0 && tries < 1000; tries++)
+            wgpuDevicePoll(d->device, true, nullptr);
+        passed = scope.result == 1;
+        if (!passed && !scope.message.empty())
+            zlog_write(log_channel(), ZLOG_WARN, "%s: %s", entry, scope.message.c_str());
+    }
     if (module)
         wgpuShaderModuleRelease(module);
     if (pipeline_layout)
@@ -6819,6 +7088,76 @@ bool zr_gpu_image_pass(ZrGpuDevice *d, ZrGpuImageProgram *p, ZrGpuTexture *targe
     return zr_gpu_image_pass_rect(d, p, target, inputs, uniform, bytes, nullptr);
 }
 
+namespace {
+
+uint64_t image_group_hash(const void *program, ZrGpuTexture *const *inputs, int input_count) {
+    uint64_t h = reinterpret_cast<uintptr_t>(program) * 0x9E3779B97F4A7C15ull;
+    h ^= static_cast<uint64_t>(input_count);
+    for (int i = 0; i < input_count; i++)
+        h ^= reinterpret_cast<uintptr_t>(inputs[i]) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    h ^= h >> 33;
+    h *= 0xFF51AFD7ED558CCDull;
+    h ^= h >> 33;
+    return h;
+}
+
+WGPUBindGroup image_group_find(ZrGpuDevice *d, const void *program, ZrGpuTexture *const *inputs, int input_count,
+                               uint64_t h) {
+    const int base = static_cast<int>(h & static_cast<uint64_t>(ZrGpuDevice::kImageGroupCacheSize - 1));
+    for (int k = 0; k < ZrGpuDevice::kImageGroupProbe; k++) {
+        auto &entry = d->image_groups[(base + k) & (ZrGpuDevice::kImageGroupCacheSize - 1)];
+        if (!entry.group || entry.hash != h || entry.program != program || entry.input_count != input_count)
+            continue;
+        bool same = true;
+        for (int i = 0; i < input_count; i++) {
+            if (entry.inputs[i] != inputs[i]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            entry.used = ++d->image_group_clock;
+            return entry.group;
+        }
+    }
+    return nullptr;
+}
+
+void image_group_insert(ZrGpuDevice *d, const void *program, ZrGpuTexture *const *inputs, int input_count, uint64_t h,
+                        WGPUBindGroup group) {
+    const int base = static_cast<int>(h & static_cast<uint64_t>(ZrGpuDevice::kImageGroupCacheSize - 1));
+    int slot = -1;
+    uint64_t oldest_used = UINT64_MAX;
+    int oldest_slot = base;
+    for (int k = 0; k < ZrGpuDevice::kImageGroupProbe; k++) {
+        const int idx = (base + k) & (ZrGpuDevice::kImageGroupCacheSize - 1);
+        const auto &entry = d->image_groups[idx];
+        if (!entry.group) {
+            slot = idx;
+            break;
+        }
+        if (entry.used < oldest_used) {
+            oldest_used = entry.used;
+            oldest_slot = idx;
+        }
+    }
+    if (slot < 0) {
+        slot = oldest_slot;
+        wgpuBindGroupRelease(d->image_groups[slot].group);
+        d->image_groups[slot] = {};
+    }
+    auto &dst = d->image_groups[slot];
+    dst.group = group;
+    dst.program = program;
+    dst.hash = h;
+    dst.used = ++d->image_group_clock;
+    dst.input_count = input_count;
+    for (int i = 0; i < input_count; i++)
+        dst.inputs[i] = inputs[i];
+}
+
+} // namespace
+
 bool zr_gpu_image_pass_rect(ZrGpuDevice *d, ZrGpuImageProgram *p, ZrGpuTexture *target, ZrGpuTexture *const *inputs,
                             const void *uniform, int bytes, const int rect[4]) {
     if (!d || !p || !target || bytes < 0 || bytes > ZR_GPU_IMAGE_UNIFORM_BYTES)
@@ -6866,22 +7205,8 @@ bool zr_gpu_image_pass_rect(ZrGpuDevice *d, ZrGpuImageProgram *p, ZrGpuTexture *
     if (uniform && bytes > 0)
         std::memcpy(d->image_uniform_staging.data() + at, uniform, static_cast<size_t>(bytes));
     d->image_batch_count++;
-    WGPUBindGroup group = nullptr;
-    for (const auto &entry : d->image_groups) {
-        if (!entry.group || entry.program != p || entry.input_count != p->input_count)
-            continue;
-        bool same = true;
-        for (int i = 0; i < p->input_count; i++) {
-            if (entry.inputs[i] != inputs[i]) {
-                same = false;
-                break;
-            }
-        }
-        if (same) {
-            group = entry.group;
-            break;
-        }
-    }
+    const uint64_t group_hash = image_group_hash(p, inputs, p->input_count);
+    WGPUBindGroup group = image_group_find(d, p, inputs, p->input_count, group_hash);
     if (!group) {
         WGPUBindGroupEntry entries[2 + ZR_GPU_IMAGE_INPUTS];
         for (WGPUBindGroupEntry &e : entries)
@@ -6904,24 +7229,7 @@ bool zr_gpu_image_pass_rect(ZrGpuDevice *d, ZrGpuImageProgram *p, ZrGpuTexture *
         group = wgpuDeviceCreateBindGroup(d->device, &group_desc);
         if (!group)
             return false;
-        int slot = -1;
-        for (int i = 0; i < ZrGpuDevice::kImageGroupCacheSize; i++) {
-            if (!d->image_groups[i].group) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot < 0) {
-            slot = d->image_group_next;
-            d->image_group_next = (d->image_group_next + 1) % ZrGpuDevice::kImageGroupCacheSize;
-            wgpuBindGroupRelease(d->image_groups[slot].group);
-            d->image_groups[slot] = {};
-        }
-        d->image_groups[slot].group = group;
-        d->image_groups[slot].program = p;
-        d->image_groups[slot].input_count = p->input_count;
-        for (int i = 0; i < p->input_count; i++)
-            d->image_groups[slot].inputs[i] = inputs[i];
+        image_group_insert(d, p, inputs, p->input_count, group_hash, group);
     }
     wgpuBindGroupAddRef(group);
     Cmd cmd;
@@ -6947,7 +7255,9 @@ ZrGpuImageCompute *zr_gpu_image_compute_create(ZrGpuDevice *d, const char *sourc
                                                const int *textures, int texture_count, int timed_kind) {
     if (!d || !source || !entry || texture_count < 0 || texture_count > ZR_GPU_IMAGE_INPUTS)
         return nullptr;
-    wgpuDevicePushErrorScope(d->device, WGPUErrorFilter_Validation);
+    const bool parallel = d->image_parallel_compile.load(std::memory_order_acquire);
+    if (!parallel)
+        wgpuDevicePushErrorScope(d->device, WGPUErrorFilter_Validation);
     WGPUShaderModule module = make_shader(d, source, entry);
     WGPUBindGroupLayout layout = nullptr;
     WGPUPipelineLayout pipeline_layout = nullptr;
@@ -6998,24 +7308,30 @@ ZrGpuImageCompute *zr_gpu_image_compute_create(ZrGpuDevice *d, const char *sourc
             pipeline = wgpuDeviceCreateComputePipeline(d->device, &pd);
         }
     }
-    struct Scope {
-        int result = 0;
-        std::string message;
-    } scope;
-    WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-    callback.mode = WGPUCallbackMode_AllowSpontaneous;
-    callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void *user,
-                           void *) {
-        Scope *s = static_cast<Scope *>(user);
-        s->result = status == WGPUPopErrorScopeStatus_Success && type == WGPUErrorType_NoError ? 1 : -1;
-        if (message.data)
-            s->message.assign(message.data, message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length);
-    };
-    callback.userdata1 = &scope;
-    wgpuDevicePopErrorScope(d->device, callback);
-    for (int tries = 0; scope.result == 0 && tries < 1000; tries++)
-        wgpuDevicePoll(d->device, true, nullptr);
-    const bool passed = scope.result == 1;
+    bool passed = true;
+    std::string scope_message;
+    if (!parallel) {
+        struct Scope {
+            int result = 0;
+            std::string message;
+        } scope;
+        WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+        callback.mode = WGPUCallbackMode_AllowSpontaneous;
+        callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void *user,
+                               void *) {
+            Scope *s = static_cast<Scope *>(user);
+            s->result = status == WGPUPopErrorScopeStatus_Success && type == WGPUErrorType_NoError ? 1 : -1;
+            if (message.data)
+                s->message.assign(message.data,
+                                  message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length);
+        };
+        callback.userdata1 = &scope;
+        wgpuDevicePopErrorScope(d->device, callback);
+        for (int tries = 0; scope.result == 0 && tries < 1000; tries++)
+            wgpuDevicePoll(d->device, true, nullptr);
+        passed = scope.result == 1;
+        scope_message = std::move(scope.message);
+    }
     if (module)
         wgpuShaderModuleRelease(module);
     if (pipeline_layout)
@@ -7026,8 +7342,8 @@ ZrGpuImageCompute *zr_gpu_image_compute_create(ZrGpuDevice *d, const char *sourc
         if (layout)
             wgpuBindGroupLayoutRelease(layout);
         d->errors.fetch_add(1);
-        if (!scope.message.empty())
-            zlog_write(log_channel(), ZLOG_ERROR, "%s: %s", entry, scope.message.c_str());
+        if (!scope_message.empty())
+            zlog_write(log_channel(), ZLOG_ERROR, "%s: %s", entry, scope_message.c_str());
         zlog_write(log_channel(), ZLOG_ERROR, "the image compute pass %s cannot be made on this device", entry);
         return nullptr;
     }
@@ -7108,22 +7424,8 @@ bool zr_gpu_image_compute_dispatch(ZrGpuDevice *d, ZrGpuImageCompute *p, ZrGpuTe
     if (uniform && bytes > 0)
         std::memcpy(d->image_uniform_staging.data() + at, uniform, static_cast<size_t>(bytes));
     d->image_batch_count++;
-    WGPUBindGroup group = nullptr;
-    for (const auto &entry : d->image_groups) {
-        if (!entry.group || entry.program != p || entry.input_count != p->input_count)
-            continue;
-        bool same = true;
-        for (int i = 0; i < p->input_count; i++) {
-            if (entry.inputs[i] != textures[i]) {
-                same = false;
-                break;
-            }
-        }
-        if (same) {
-            group = entry.group;
-            break;
-        }
-    }
+    const uint64_t group_hash = image_group_hash(p, textures, p->input_count);
+    WGPUBindGroup group = image_group_find(d, p, textures, p->input_count, group_hash);
     if (!group) {
         WGPUBindGroupEntry entries[2 + ZR_GPU_IMAGE_INPUTS];
         for (WGPUBindGroupEntry &e : entries)
@@ -7146,24 +7448,7 @@ bool zr_gpu_image_compute_dispatch(ZrGpuDevice *d, ZrGpuImageCompute *p, ZrGpuTe
         group = wgpuDeviceCreateBindGroup(d->device, &group_desc);
         if (!group)
             return false;
-        int slot = -1;
-        for (int i = 0; i < ZrGpuDevice::kImageGroupCacheSize; i++) {
-            if (!d->image_groups[i].group) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot < 0) {
-            slot = d->image_group_next;
-            d->image_group_next = (d->image_group_next + 1) % ZrGpuDevice::kImageGroupCacheSize;
-            wgpuBindGroupRelease(d->image_groups[slot].group);
-            d->image_groups[slot] = {};
-        }
-        d->image_groups[slot].group = group;
-        d->image_groups[slot].program = p;
-        d->image_groups[slot].input_count = p->input_count;
-        for (int i = 0; i < p->input_count; i++)
-            d->image_groups[slot].inputs[i] = textures[i];
+        image_group_insert(d, p, textures, p->input_count, group_hash, group);
     }
     wgpuBindGroupAddRef(group);
     Cmd cmd;
@@ -7209,6 +7494,11 @@ void zr_gpu_set_phase_timing(bool on) {
 
 void zr_gpu_set_pass_timing(uint32_t every_n_frames) {
     g_pass_timing_every.store(every_n_frames, std::memory_order_relaxed);
+    g_pass_timing_state.store(every_n_frames != 0 ? 1 : 0, std::memory_order_relaxed);
+}
+
+int zr_gpu_pass_timing_state(void) {
+    return g_pass_timing_state.load(std::memory_order_relaxed);
 }
 
 void zr_gpu_phase_ns(uint64_t out[ZR_GPU_PHASES]) {
@@ -7615,9 +7905,30 @@ ZrGpuBuffer *zr_gpu_buffer_create(ZrGpuDevice *d, uint64_t size) {
     return b;
 }
 
-void zr_gpu_buffer_destroy(ZrGpuDevice *, ZrGpuBuffer *b) {
+void zr_gpu_buffer_destroy(ZrGpuDevice *d, ZrGpuBuffer *b) {
     if (!b)
         return;
+    if (d) {
+        std::lock_guard<std::mutex> lock(d->computes_mutex);
+        for (ZrGpuCompute *c : d->computes) {
+            for (size_t i = 0; i < c->groups.size();) {
+                const auto &g = c->groups[i];
+                bool uses = false;
+                for (WGPUBuffer buf : g.buffers) {
+                    if (buf == b->buffer) {
+                        uses = true;
+                        break;
+                    }
+                }
+                if (uses) {
+                    wgpuBindGroupRelease(g.group);
+                    c->groups.erase(c->groups.begin() + static_cast<ptrdiff_t>(i));
+                } else {
+                    i++;
+                }
+            }
+        }
+    }
     /* Released, not destroyed: work already submitted may still read it, and the library frees
      * it once that work is done. */
     wgpuBufferRelease(b->buffer);
@@ -7696,12 +8007,27 @@ ZrGpuCompute *zr_gpu_compute_create(ZrGpuDevice *d, const char *source, const ch
         zr_gpu_compute_destroy(d, c);
         return nullptr;
     }
+    {
+        std::lock_guard<std::mutex> lock(d->computes_mutex);
+        d->computes.push_back(c);
+    }
     return c;
 }
 
-void zr_gpu_compute_destroy(ZrGpuDevice *, ZrGpuCompute *c) {
+void zr_gpu_compute_destroy(ZrGpuDevice *d, ZrGpuCompute *c) {
     if (!c)
         return;
+    if (d) {
+        std::lock_guard<std::mutex> lock(d->computes_mutex);
+        auto it = std::find(d->computes.begin(), d->computes.end(), c);
+        if (it != d->computes.end())
+            d->computes.erase(it);
+    }
+    for (auto &g : c->groups) {
+        if (g.group)
+            wgpuBindGroupRelease(g.group);
+    }
+    c->groups.clear();
     if (c->layout)
         wgpuBindGroupLayoutRelease(c->layout);
     if (c->pipeline)
@@ -7859,23 +8185,73 @@ void zr_gpu_compute_record(ZrGpuDevice *d, ZrGpuCompute *c, ZrGpuBuffer *const *
         groups_x == 0 || groups_y == 0 || groups_z == 0)
         return;
     end_open_pass(d);
-    std::vector<WGPUBindGroupEntry> entries(static_cast<size_t>(buffer_count));
-    for (int i = 0; i < buffer_count; i++) {
-        WGPUBindGroupEntry &e = entries[static_cast<size_t>(i)];
-        e = WGPU_BIND_GROUP_ENTRY_INIT;
-        e.binding = static_cast<uint32_t>(i);
-        e.buffer = buffers[i]->buffer;
-        e.offset = 0;
-        e.size = buffers[i]->size;
+    WGPUBindGroup group = nullptr;
+    for (auto &entry : c->groups) {
+        if (static_cast<int>(entry.buffers.size()) != buffer_count)
+            continue;
+        bool same = true;
+        for (int i = 0; i < buffer_count; i++) {
+            if (entry.buffers[static_cast<size_t>(i)] != buffers[i]->buffer ||
+                entry.sizes[static_cast<size_t>(i)] != buffers[i]->size) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            entry.used = ++c->group_clock;
+            group = entry.group;
+            break;
+        }
     }
-    WGPUBindGroupDescriptor group_desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    group_desc.layout = c->layout;
-    group_desc.entryCount = entries.size();
-    group_desc.entries = entries.data();
+    if (!group) {
+        WGPUBindGroupEntry stack_entries[16];
+        std::vector<WGPUBindGroupEntry> heap_entries;
+        WGPUBindGroupEntry *entries = stack_entries;
+        if (buffer_count > 16) {
+            heap_entries.resize(static_cast<size_t>(buffer_count));
+            entries = heap_entries.data();
+        }
+        for (int i = 0; i < buffer_count; i++) {
+            WGPUBindGroupEntry &e = entries[i];
+            e = WGPU_BIND_GROUP_ENTRY_INIT;
+            e.binding = static_cast<uint32_t>(i);
+            e.buffer = buffers[i]->buffer;
+            e.offset = 0;
+            e.size = buffers[i]->size;
+        }
+        WGPUBindGroupDescriptor group_desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        group_desc.layout = c->layout;
+        group_desc.entryCount = static_cast<size_t>(buffer_count);
+        group_desc.entries = entries;
+        group = wgpuDeviceCreateBindGroup(d->device, &group_desc);
+        if (!group)
+            return;
+        constexpr size_t kMaxComputeGroups = 16;
+        if (c->groups.size() >= kMaxComputeGroups) {
+            size_t victim = 0;
+            for (size_t i = 1; i < c->groups.size(); i++) {
+                if (c->groups[i].used < c->groups[victim].used)
+                    victim = i;
+            }
+            wgpuBindGroupRelease(c->groups[victim].group);
+            c->groups.erase(c->groups.begin() + static_cast<ptrdiff_t>(victim));
+        }
+        ZrGpuCompute::GroupEntry entry;
+        entry.group = group;
+        entry.used = ++c->group_clock;
+        entry.buffers.resize(static_cast<size_t>(buffer_count));
+        entry.sizes.resize(static_cast<size_t>(buffer_count));
+        for (int i = 0; i < buffer_count; i++) {
+            entry.buffers[static_cast<size_t>(i)] = buffers[i]->buffer;
+            entry.sizes[static_cast<size_t>(i)] = buffers[i]->size;
+        }
+        c->groups.push_back(std::move(entry));
+    }
+    wgpuBindGroupAddRef(group);
     Cmd cmd;
     cmd.type = CmdType::Compute;
     cmd.compute = c->pipeline;
-    cmd.group = wgpuDeviceCreateBindGroup(d->device, &group_desc);
+    cmd.group = group;
     cmd.groups[0] = groups_x;
     cmd.groups[1] = groups_y;
     cmd.groups[2] = groups_z;
@@ -8561,6 +8937,7 @@ void zr_gpu_shadow_receiver_pass_begin(ZrGpuDevice *d, ZrGpuShadowMap *map, int 
     cmd.shadow_map = map;
     cmd.slot = layer;
     d->commands.push_back(cmd);
+    d->shadow_receiver_layers |= 1u << static_cast<uint32_t>(layer);
     d->in_pass = true;
     d->pass_color = nullptr;
     d->pass_depth = nullptr;

@@ -41,6 +41,8 @@ struct GlowInputs {
     /* Normalized window (x0, y0, x1, y1) of the picture that the glow reads and writes: outside it
      * (such as cutscene letterbox bars) the work page is ignored and no bloom or light is added. */
     float rect[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    /* Optional zero-copy target swap for RGBA16F safe-screen glow light compositing. */
+    ZrGpuTexture **target_swap = nullptr;
 };
 
 /* The copies of zr_fx_add_copies: the page drawn into, the picture copied, and the parameters of

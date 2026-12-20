@@ -232,7 +232,8 @@ void wide_cover_quad(const ZrFrame *f, const ZrState *state, int extend, Zr2dVer
 } // namespace
 
 void zr_effects_note_view(ZrFrame *f, const ZrViewParams *view) {
-    note(f, view);
+    if (zr_frame_wants_motion(f))
+        note(f, view);
 }
 
 int zr_effect_previous_view(ZrFrame *f, const ZrViewParams *view, ZrViewParams *previous_out) {
@@ -330,7 +331,9 @@ int zr_effect_quad(ZrFrame *f, const ZrViewParams *view, const float place[16], 
     /* The results are the game's own only in its float mode: round toward zero, denormals
      * flushed. */
     ZDBG_ASSERT(zrt_float_mode_active());
-    note(f, view);
+    const bool want_motion = zr_frame_wants_motion(f);
+    if (want_motion)
+        note(f, view);
     Zr2dVertex v[4];
     if (!zr_effect_project_quad(view, place, corners, flags, v))
         return 0;
@@ -339,52 +342,93 @@ int zr_effect_quad(ZrFrame *f, const ZrViewParams *view, const float place[16], 
         (flags & (ZR_EFFECT_FACING | ZR_EFFECT_WIDE_COVER)) == (ZR_EFFECT_FACING | ZR_EFFECT_WIDE_COVER)) {
         wide_cover_quad(f, state, extend, v);
     }
-    ZrViewParams before;
-    const bool found = zr_effect_previous_view(f, view, &before) != 0;
     ZrGpuMotion m[4];
-    zr_effect_previous_quad(found ? &before : nullptr, place, corners, flags, m);
-    draw(f, state, ZrEffectShape::Strip, v, m, 4);
+    if (want_motion) {
+        ZrViewParams before;
+        const bool found = zr_effect_previous_view(f, view, &before) != 0;
+        zr_effect_previous_quad(found ? &before : nullptr, place, corners, flags, m);
+    }
+    draw(f, state, ZrEffectShape::Strip, v, want_motion ? m : nullptr, 4);
     return 1;
 }
 
 int zr_effect_strip(ZrFrame *f, const ZrViewParams *view, const ZrEffectVertex *points, int count, uint32_t flags,
                     const ZrState *state) {
     ZDBG_ASSERT(zrt_float_mode_active());
-    note(f, view);
+    const bool want_motion = zr_frame_wants_motion(f);
+    if (want_motion)
+        note(f, view);
     if (count <= 0)
         return 0;
-    std::vector<Zr2dVertex> v(static_cast<size_t>(count));
-    std::vector<uint8_t> outside(static_cast<size_t>(count));
-    const int out_count = zr_effect_project_strip(view, points, count, v.data(), outside.data());
+    constexpr int kStackCount = 64;
+    Zr2dVertex stack_v[kStackCount];
+    uint8_t stack_outside[kStackCount];
+    std::vector<Zr2dVertex> heap_v;
+    std::vector<uint8_t> heap_outside;
+    Zr2dVertex *v = stack_v;
+    uint8_t *outside = stack_outside;
+    if (count > kStackCount) {
+        heap_v.resize(static_cast<size_t>(count));
+        heap_outside.resize(static_cast<size_t>(count));
+        v = heap_v.data();
+        outside = heap_outside.data();
+    }
+    const int out_count = zr_effect_project_strip(view, points, count, v, outside);
     if (out_count > 0 && (flags & ZR_EFFECT_DROP_ANY))
         return out_count;
-    ZrViewParams before;
-    const bool found = zr_effect_previous_view(f, view, &before) != 0;
-    std::vector<ZrGpuMotion> m(static_cast<size_t>(count));
-    zr_effect_previous_strip(found ? &before : nullptr, points, count, m.data());
+    ZrGpuMotion stack_m[kStackCount];
+    std::vector<ZrGpuMotion> heap_m;
+    ZrGpuMotion *m = nullptr;
+    if (want_motion) {
+        ZrViewParams before;
+        const bool found = zr_effect_previous_view(f, view, &before) != 0;
+        if (count <= kStackCount) {
+            m = stack_m;
+        } else {
+            heap_m.resize(static_cast<size_t>(count));
+            m = heap_m.data();
+        }
+        zr_effect_previous_strip(found ? &before : nullptr, points, count, m);
+    }
 
     const bool lines = (flags & ZR_EFFECT_LINES) != 0;
     if (!lines && out_count == 0) {
-        draw(f, state, ZrEffectShape::Strip, v.data(), m.data(), count);
+        draw(f, state, ZrEffectShape::Strip, v, m, count);
         return 0;
     }
     /* What remains: the segments, or the triangles of three consecutive points, whose points are
      * all inside. */
     const int size = lines ? 2 : 3;
-    std::vector<Zr2dVertex> kept;
-    std::vector<ZrGpuMotion> kept_motion;
+    const int max_kept = count >= size ? (count - size + 1) * size : 0;
+    constexpr int kStackKept = 192;
+    Zr2dVertex stack_kept[kStackKept];
+    ZrGpuMotion stack_kept_m[kStackKept];
+    std::vector<Zr2dVertex> heap_kept;
+    std::vector<ZrGpuMotion> heap_kept_m;
+    Zr2dVertex *kept = stack_kept;
+    ZrGpuMotion *kept_motion = want_motion ? stack_kept_m : nullptr;
+    if (max_kept > kStackKept) {
+        heap_kept.resize(static_cast<size_t>(max_kept));
+        kept = heap_kept.data();
+        if (want_motion) {
+            heap_kept_m.resize(static_cast<size_t>(max_kept));
+            kept_motion = heap_kept_m.data();
+        }
+    }
+    int kept_count = 0;
     for (int last = size - 1; last < count; last++) {
         bool inside = true;
         for (int k = last - size + 1; k <= last; k++)
-            inside = inside && !outside[static_cast<size_t>(k)];
+            inside = inside && !outside[k];
         if (!inside)
             continue;
         for (int k = last - size + 1; k <= last; k++) {
-            kept.push_back(v[static_cast<size_t>(k)]);
-            kept_motion.push_back(m[static_cast<size_t>(k)]);
+            kept[kept_count] = v[k];
+            if (kept_motion)
+                kept_motion[kept_count] = m[k];
+            kept_count++;
         }
     }
-    draw(f, state, lines ? ZrEffectShape::Lines : ZrEffectShape::Triangles, kept.data(), kept_motion.data(),
-         static_cast<int>(kept.size()));
+    draw(f, state, lines ? ZrEffectShape::Lines : ZrEffectShape::Triangles, kept, kept_motion, kept_count);
     return out_count;
 }

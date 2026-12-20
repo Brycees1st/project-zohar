@@ -913,21 +913,22 @@ fn shadow_receiver_keep(uv: vec2f, depth: f32, recv_depth: f32, halo: f32, k: u3
     var hit_r = array<f32, 12>(2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0);
     var hit_lo = array<f32, 12>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     var best_r = 2.0;
-    for (var i = 0u; i < 12u; i = i + 1u) {
-        let dir = SHADOW_RECV_DIRS[i];
-        var prev_r = 0.0;
-        for (var ri = 0u; ri < 5u; ri = ri + 1u) {
-            let r = SHADOW_RECV_RADII[ri];
-            if (shadow_recv_is_open(uv, dir * r, feather_uv, recv_depth, slope_uv, size, layer)) {
+    var best_ri = 5u;
+    var prev_r = 0.0;
+    for (var ri = 0u; ri < 5u; ri = ri + 1u) {
+        let r = SHADOW_RECV_RADII[ri];
+        for (var i = 0u; i < 12u; i = i + 1u) {
+            if (shadow_recv_is_open(uv, SHADOW_RECV_DIRS[i] * r, feather_uv, recv_depth, slope_uv, size, layer)) {
                 hit_r[i] = r;
                 hit_lo[i] = prev_r;
-                if (r < best_r) {
-                    best_r = r;
-                }
-                break;
+                best_r = r;
+                best_ri = ri;
             }
-            prev_r = r;
         }
+        if (best_r < 1.5) {
+            break;
+        }
+        prev_r = r;
     }
     if (best_r > 1.5) {
         return 0.0;
@@ -948,6 +949,18 @@ fn shadow_receiver_keep(uv: vec2f, depth: f32, recv_depth: f32, halo: f32, k: u3
     }
     let d0 = best_d;
     let im = (best_i + 11u) % 12u;
+    if (hit_r[im] > 1.5) {
+        var n_prev = best_r;
+        for (var ri = best_ri + 1u; ri < 5u; ri = ri + 1u) {
+            let r = SHADOW_RECV_RADII[ri];
+            if (shadow_recv_is_open(uv, SHADOW_RECV_DIRS[im] * r, feather_uv, recv_depth, slope_uv, size, layer)) {
+                hit_r[im] = r;
+                hit_lo[im] = n_prev;
+                break;
+            }
+            n_prev = r;
+        }
+    }
     if (hit_r[im] < 1.5) {
         var dn = ref_d[im];
         if (dn > 1.5) {
@@ -962,6 +975,18 @@ fn shadow_receiver_keep(uv: vec2f, depth: f32, recv_depth: f32, halo: f32, k: u3
         }
     }
     let ip = (best_i + 1u) % 12u;
+    if (hit_r[ip] > 1.5) {
+        var n_prev = best_r;
+        for (var ri = best_ri + 1u; ri < 5u; ri = ri + 1u) {
+            let r = SHADOW_RECV_RADII[ri];
+            if (shadow_recv_is_open(uv, SHADOW_RECV_DIRS[ip] * r, feather_uv, recv_depth, slope_uv, size, layer)) {
+                hit_r[ip] = r;
+                hit_lo[ip] = n_prev;
+                break;
+            }
+            n_prev = r;
+        }
+    }
     if (hit_r[ip] < 1.5) {
         var dn = ref_d[ip];
         if (dn > 1.5) {
@@ -1074,14 +1099,17 @@ fn shadow_cover(p: vec3f, n: vec3f, owner: u32) -> f32 {
             return 0.0;
         }
         let inv_size = 1.0 / size;
-        let inv_depth = texel.z / max(texel.x, 1e-6);
-        let recv_margin = max(0.08 * shadow.fade.z, 2.0 * texel.x * (1.0 + turned / max(facing, 0.2))) * inv_depth;
-        let recv_depth = depth - recv_margin;
-        let halo = 0.5 * texel.w * inv_size;
-        let recv_keep = shadow_receiver_keep(uv, depth, recv_depth, halo, k, size, inv_size, texel,
+        var recv_keep = 1.0;
+        if ((u32(shadow.direction.w) & (1u << k)) != 0u) {
+            let inv_depth = texel.z / max(texel.x, 1e-6);
+            let recv_margin = max(0.08 * shadow.fade.z, 2.0 * texel.x * (1.0 + turned / max(facing, 0.2))) * inv_depth;
+            let recv_depth = depth - recv_margin;
+            let halo = 0.5 * texel.w * inv_size;
+            recv_keep = shadow_receiver_keep(uv, depth, recv_depth, halo, k, size, inv_size, texel,
                                              inv_depth, n, facing);
-        if (recv_keep <= 0.0) {
-            return 0.0;
+            if (recv_keep <= 0.0) {
+                return 0.0;
+            }
         }
         let eff_weight = weight_scale * recv_keep;
         if (tiles.z) {

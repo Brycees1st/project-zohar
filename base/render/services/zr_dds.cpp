@@ -75,6 +75,10 @@ uint32_t read_u32(const uint8_t *p) {
            (static_cast<uint32_t>(p[3]) << 24);
 }
 
+uint64_t read_u64(const uint8_t *p) {
+    return static_cast<uint64_t>(read_u32(p)) | (static_cast<uint64_t>(read_u32(p + 4)) << 32);
+}
+
 uint16_t read_u16(const uint8_t *p) {
     return static_cast<uint16_t>(p[0]) | static_cast<uint16_t>(static_cast<uint16_t>(p[1]) << 8);
 }
@@ -113,7 +117,8 @@ uint8_t reconstruct_z_u8(uint8_t r, uint8_t g) {
     const float nx = static_cast<float>(r) * (2.0f / 255.0f) - 1.0f;
     const float ny = static_cast<float>(g) * (2.0f / 255.0f) - 1.0f;
     const float nz = std::sqrt(std::max(1.0f - nx * nx - ny * ny, 0.0f));
-    return static_cast<uint8_t>(std::clamp(std::lround((nz * 0.5f + 0.5f) * 255.0f), 0l, 255l));
+    const int z = static_cast<int>((nz * 0.5f + 0.5f) * 255.0f + 0.5f);
+    return static_cast<uint8_t>(std::clamp(z, 0, 255));
 }
 
 /* ---- BC1 / BC2 / BC3 / BC4 / BC5 block decoders ---- */
@@ -285,16 +290,26 @@ constexpr Bc7Mode kBc7Modes[8] = {
 };
 
 struct BitReader {
-    const uint8_t *data;
-    int pos = 0;
+    uint64_t lo;
+    uint64_t hi;
+    int pos;
+
+    BitReader(const uint8_t block[16], int start_pos)
+        : lo(read_u64(block)), hi(read_u64(block + 8)), pos(start_pos) {}
 
     uint32_t read(int bits) {
-        uint32_t v = 0;
-        for (int i = 0; i < bits; i++) {
-            const int bit_idx = pos++;
-            v |= static_cast<uint32_t>((data[bit_idx >> 3] >> (bit_idx & 7)) & 1u) << i;
+        const int p = pos;
+        pos = p + bits;
+        const uint32_t mask = (1u << bits) - 1u;
+        uint64_t v;
+        if (p < 64) {
+            v = lo >> p;
+            if (p + bits > 64)
+                v |= hi << (64 - p);
+        } else {
+            v = hi >> (p - 64);
         }
-        return v;
+        return static_cast<uint32_t>(v) & mask;
     }
 };
 
@@ -450,17 +465,12 @@ bool decode_bc_surface(Format fmt, int width, int height, const uint8_t *blocks,
             case Format::BC7: decode_bc7_block(blk, tmp); break;
             default: return false;
             }
-            for (int py = 0; py < 4; py++) {
-                const int y = ty * 4 + py;
-                if (y >= height)
-                    break;
-                for (int px = 0; px < 4; px++) {
-                    const int x = tx * 4 + px;
-                    if (x >= width)
-                        break;
-                    std::memcpy(rgba_out + (static_cast<size_t>(y) * width + x) * 4, tmp + (py * 4 + px) * 4, 4);
-                }
-            }
+            const int rows = std::min(4, height - ty * 4);
+            const size_t row_bytes = static_cast<size_t>(std::min(4, width - tx * 4)) * 4;
+            uint8_t *dst_row = rgba_out + (static_cast<size_t>(ty * 4) * width + tx * 4) * 4;
+            const size_t stride = static_cast<size_t>(width) * 4;
+            for (int py = 0; py < rows; py++)
+                std::memcpy(dst_row + static_cast<size_t>(py) * stride, tmp + py * 16, row_bytes);
         }
     }
     return true;

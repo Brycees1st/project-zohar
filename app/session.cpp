@@ -40,6 +40,7 @@
 #include "zohar/zstr.h"
 #include "zohar/zr.h"
 #include "zohar/zr_gpu.h"
+#include "zohar/zr_scene.h"
 #include "zohar/zr_views.h"
 #include "zohar/zreport.h"
 #include "zohar/zrt.h"
@@ -1969,8 +1970,10 @@ int app_run_session(const AppArgs &args) {
     run.report_path = args.report.empty() ? nullptr : args.report.c_str();
     /* The run report collects from here on and is written when the game's run returns, before
      * the renderer finishes, so that its draw counters are those of the last executed frame. */
-    if (run.report_path)
+    if (run.report_path) {
+        zr_scene_set_debug_stats(1);
         zreport_start(run.report_path, s.render);
+    }
     if (args.float_trap && float_trap_start())
         float_trap_report();
     HeapTrim *heap_trim = heap_trim_start(s.log);
@@ -1987,8 +1990,10 @@ int app_run_session(const AppArgs &args) {
     heap_trim_stop(heap_trim);
     zdbg_freecam_set_save(nullptr, nullptr);
     detectors_end();
-    if (run.report_path)
+    if (run.report_path) {
         zreport_write(reason);
+        zr_scene_set_debug_stats(-1);
+    }
     /* The game's threads are parked now. The render thread draws and shows the last frame
      * and then waits for the end of the process, holding nothing a frame still needs. */
     zr_context_finish(s.render);

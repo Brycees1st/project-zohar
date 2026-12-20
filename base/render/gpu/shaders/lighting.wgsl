@@ -182,21 +182,22 @@ fn shadow_receiver_keep(uv: vec2f, depth: f32, recv_depth: f32, halo: f32, k: u3
     var hit_r = array<f32, 12>(2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0);
     var hit_lo = array<f32, 12>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     var best_r = 2.0;
-    for (var i = 0u; i < 12u; i = i + 1u) {
-        let dir = SHADOW_RECV_DIRS[i];
-        var prev_r = 0.0;
-        for (var ri = 0u; ri < 5u; ri = ri + 1u) {
-            let r = SHADOW_RECV_RADII[ri];
-            if (shadow_recv_is_open(uv, dir * r, feather_uv, recv_depth, slope_uv, size, layer)) {
+    var best_ri = 5u;
+    var prev_r = 0.0;
+    for (var ri = 0u; ri < 5u; ri = ri + 1u) {
+        let r = SHADOW_RECV_RADII[ri];
+        for (var i = 0u; i < 12u; i = i + 1u) {
+            if (shadow_recv_is_open(uv, SHADOW_RECV_DIRS[i] * r, feather_uv, recv_depth, slope_uv, size, layer)) {
                 hit_r[i] = r;
                 hit_lo[i] = prev_r;
-                if (r < best_r) {
-                    best_r = r;
-                }
-                break;
+                best_r = r;
+                best_ri = ri;
             }
-            prev_r = r;
         }
+        if (best_r < 1.5) {
+            break;
+        }
+        prev_r = r;
     }
     if (best_r > 1.5) {
         return 0.0;
@@ -217,6 +218,18 @@ fn shadow_receiver_keep(uv: vec2f, depth: f32, recv_depth: f32, halo: f32, k: u3
     }
     let d0 = best_d;
     let im = (best_i + 11u) % 12u;
+    if (hit_r[im] > 1.5) {
+        var n_prev = best_r;
+        for (var ri = best_ri + 1u; ri < 5u; ri = ri + 1u) {
+            let r = SHADOW_RECV_RADII[ri];
+            if (shadow_recv_is_open(uv, SHADOW_RECV_DIRS[im] * r, feather_uv, recv_depth, slope_uv, size, layer)) {
+                hit_r[im] = r;
+                hit_lo[im] = n_prev;
+                break;
+            }
+            n_prev = r;
+        }
+    }
     if (hit_r[im] < 1.5) {
         var dn = ref_d[im];
         if (dn > 1.5) {
@@ -231,6 +244,18 @@ fn shadow_receiver_keep(uv: vec2f, depth: f32, recv_depth: f32, halo: f32, k: u3
         }
     }
     let ip = (best_i + 1u) % 12u;
+    if (hit_r[ip] > 1.5) {
+        var n_prev = best_r;
+        for (var ri = best_ri + 1u; ri < 5u; ri = ri + 1u) {
+            let r = SHADOW_RECV_RADII[ri];
+            if (shadow_recv_is_open(uv, SHADOW_RECV_DIRS[ip] * r, feather_uv, recv_depth, slope_uv, size, layer)) {
+                hit_r[ip] = r;
+                hit_lo[ip] = n_prev;
+                break;
+            }
+            n_prev = r;
+        }
+    }
     if (hit_r[ip] < 1.5) {
         var dn = ref_d[ip];
         if (dn > 1.5) {
@@ -381,14 +406,17 @@ fn shadow_cover(p: vec3f, n: vec3f, owner: u32) -> f32 {
         // onto another surface behind it along the light ray, feathering smoothly inward from any
         // adjacent unoccluded floor shadow so continuous limbs crossing furniture edges never show
         // a straight-line cutoff.
-        let inv_depth = texel.z / max(texel.x, 1e-6);
-        let recv_margin = max(0.08 * shadow.fade.z, 2.0 * texel.x * (1.0 + turned / max(facing, 0.2))) * inv_depth;
-        let recv_depth = depth - recv_margin;
-        let halo = 1.5 * max_spacing * inv_size;
-        let recv_keep = shadow_receiver_keep(uv, depth, recv_depth, halo, k, size, inv_size, texel,
+        var recv_keep = 1.0;
+        if ((u32(shadow.direction.w) & (1u << k)) != 0u) {
+            let inv_depth = texel.z / max(texel.x, 1e-6);
+            let recv_margin = max(0.08 * shadow.fade.z, 2.0 * texel.x * (1.0 + turned / max(facing, 0.2))) * inv_depth;
+            let recv_depth = depth - recv_margin;
+            let halo = 1.5 * max_spacing * inv_size;
+            recv_keep = shadow_receiver_keep(uv, depth, recv_depth, halo, k, size, inv_size, texel,
                                              inv_depth, n, facing);
-        if (recv_keep <= 0.0) {
-            return 0.0;
+            if (recv_keep <= 0.0) {
+                return 0.0;
+            }
         }
         let eff_weight = weight_scale * recv_keep;
         // Every texel of the samples below shadows the point: it lies in the shadow.
@@ -595,7 +623,7 @@ fn lit_rgb_occ(i: u32, n: vec3f, p: vec3f, c: vec3f, spec_occ: f32) -> vec3f {
     let shine = ((power.x * lighting[i].color[0].rgb + power.y * lighting[i].color[1].rgb) +
                  power.z * lighting[i].color[2].rgb) * spec_occ;
     let s = lighting[i].specular.rgb;
-    let hdr = (draw.flags.w & 8u) != 0u;
+    let hdr = (draw_flags_w() & 8u) != 0u;
     if ((flags & (LIGHT_SIX_SPLIT | LIGHT_FIELD)) != 0u && program == LIGHT_PROGRAM_HIGHLIGHT) {
         // The highlight routine of the six-light program: ((H (c S)) + P) + min(L c + U c, 255).
         let base_lit = select(min(diffuse * c, vec3f(255.0)), diffuse * c, hdr);
@@ -656,7 +684,7 @@ fn lit_vertex_occ(in: VertexOutputs, n: vec3f, spec_occ: f32) -> VertexOut {
     let lit_second = SECOND_LAYER && draw.light.z != 0u;
     var color2 = in.color2;
     if (lit_first || lit_second) {
-        let hdr = (draw.flags.w & 8u) != 0u;
+        let hdr = (draw_flags_w() & 8u) != 0u;
         let c = in.base.rgb * 255.0;
         if (lit_first) {
             let v1 = lit_rgb_occ(draw.light.x, n, in.world, c, spec_occ);
@@ -890,7 +918,7 @@ struct LitPbrResult {
 fn lit_pbr(i: u32, n: vec3f, p: vec3f, c: vec3f, albedo: vec3f, mat: PbrMaterial) -> LitPbrResult {
     let program = lighting[i].modes.x;
     let flags = lighting[i].modes.y;
-    let hdr = (draw.flags.w & 8u) != 0u;
+    let hdr = (draw_flags_w() & 8u) != 0u;
     let has_n = dot(n, n) > 1e-12;
     if (!has_n) {
         if (program == LIGHT_PROGRAM_HIGHLIGHT_STRIP) {
@@ -1058,9 +1086,11 @@ struct LitSurface {
 // material parameters once per fragment for fs_lit, fs_lit_occlude, and lit fs_outputs.
 fn lit_prepare_surface(in: VertexOutputs, dpdx_w: vec3f, dpdy_w: vec3f, duv_dx: vec2f, duv_dy: vec2f,
                        dz_dx: f32, dz_dy: f32, facing: vec3f) -> LitSurface {
-    let has_rmh = (draw.flags.w & DRAW_FLAG_HAS_PBR_RMH) != 0u && draw.flags.x != 0u;
-    let has_norm = (draw.flags.w & DRAW_FLAG_HAS_NORMAL_MAP) != 0u && draw.flags.x != 0u;
-    let pbr = (draw.flags.w & DRAW_FLAG_PBR) != 0u;
+    let fw = draw_flags_w();
+    let tex_flag = draw_textured();
+    let has_rmh = (fw & DRAW_FLAG_HAS_PBR_RMH) != 0u && tex_flag != 0u;
+    let has_norm = (fw & DRAW_FLAG_HAS_NORMAL_MAP) != 0u && tex_flag != 0u;
+    let pbr = (fw & DRAW_FLAG_PBR) != 0u;
     let geo_n = lit_normal(in);
     let has_geo = dot(geo_n, geo_n) > 1e-12;
     let frame_n = select(surface_world_normal(in, facing), geo_n, has_geo);
@@ -1083,7 +1113,7 @@ fn lit_prepare_surface(in: VertexOutputs, dpdx_w: vec3f, dpdy_w: vec3f, duv_dx: 
         }
         if (has_rmh) {
             rmh = textureSampleGrad(pbr_rmh_tex, samp, uv, duv_dx, duv_dy);
-            let u_rmh_flags = (draw.flags.z >> 3u) & 7u;
+            let u_rmh_flags = draw_rmh_flags();
             rmh_flags = select(u32(round(rmh.a * 255.0)), u_rmh_flags, u_rmh_flags != 0u);
             if ((rmh_flags & PBR_RMH_HAS_HEIGHT) != 0u && dot(frame_n, frame_n) > 1e-12) {
                 let cam = lighting[draw.light.x].camera;
@@ -1108,8 +1138,8 @@ fn lit_prepare_surface(in: VertexOutputs, dpdx_w: vec3f, dpdy_w: vec3f, duv_dx: 
     }
     let idx = draw.light.x;
     var albedo = clamp(in.base.rgb * (255.0 / 128.0), vec3f(0.0), vec3f(1.0));
-    if (draw.flags.x != 0u) {
-        if (draw.modes.x == 1u) {
+    if (tex_flag != 0u) {
+        if (draw_tfx() == 1u) {
             albedo = texel.rgb;
         } else {
             albedo = clamp(texel.rgb * (in.base.rgb * (255.0 / 128.0)), vec3f(0.0), vec3f(1.0));
@@ -1136,17 +1166,18 @@ fn lit_prepare_surface(in: VertexOutputs, dpdx_w: vec3f, dpdy_w: vec3f, duv_dx: 
 // Finished color of a lit fragment with pre-prepared surface data, optional post-occlusion AO, and
 // physically-based specular occlusion in crevices.
 fn lit_color_surf_occ(in: VertexOutputs, surf: LitSurface, plane: vec3f, occ: vec3f) -> vec4f {
-    if (DISCARDS && !SECOND_LAYER && ((draw.flags.z >> 1u) & 3u) == 0u) {
+    if (DISCARDS && !SECOND_LAYER && draw_alpha_aa() == 0u) {
         discard_check_early(in.color.a, surf.texel);
     }
-    let pbr = (draw.flags.w & DRAW_FLAG_PBR) != 0u;
-    let hdr = (draw.flags.w & 8u) != 0u;
-    let whole = (draw.flags.w & 4u) != 0u;
+    let fw = draw_flags_w();
+    let pbr = (fw & DRAW_FLAG_PBR) != 0u;
+    let hdr = (fw & 8u) != 0u;
+    let whole = (fw & 4u) != 0u;
     let idx = draw.light.x;
     let program = lighting[idx].modes.x;
     let lit_first = program != LIGHT_PROGRAM_SHADE;
     let lit_second = SECOND_LAYER && draw.light.z != 0u;
-    let has_norm_map = (draw.flags.w & DRAW_FLAG_HAS_NORMAL_MAP) != 0u && draw.flags.x != 0u;
+    let has_norm_map = (fw & DRAW_FLAG_HAS_NORMAL_MAP) != 0u && draw_textured() != 0u;
     // Keep zero normal for vertices that carried no normal unless an explicit normal map was supplied.
     let shade_n = select(vec3f(0.0), surf.n, dot(surf.geo_n, surf.geo_n) > 1e-12 || has_norm_map);
     let ao = clamp(dot(occ, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
@@ -1163,7 +1194,7 @@ fn lit_color_surf_occ(in: VertexOutputs, surf: LitSurface, plane: vec3f, occ: ve
             if (pbr) {
                 let res = lit_pbr(idx, shade_n, in.world, c, surf.albedo, mat);
                 rgb = select(clamp(res.diffuse, vec3f(0.0), vec3f(255.0)), max(res.diffuse, vec3f(0.0)), hdr);
-                if (program != LIGHT_PROGRAM_HIGHLIGHT_STRIP && draw.modes.x != 1u) {
+                if (program != LIGHT_PROGRAM_HIGHLIGHT_STRIP && draw_tfx() != 1u) {
                     pbr_spec = res.spec * spec_extra;
                 }
             } else {
@@ -1190,11 +1221,11 @@ fn lit_color_surf_occ(in: VertexOutputs, surf: LitSurface, plane: vec3f, occ: ve
     var stage = prepare_layered_texel(v, surf.texel);
     if (pbr && any(pbr_spec > vec3f(0.0))) {
         var spec = pbr_spec;
-        if (draw.flags.y != 0u) {
+        if (draw_fog_on()) {
             spec = spec * clamp(in.fog, 0.0, 1.0);
         }
         if ((draw.light.y & 8u) == 0u) {
-            spec = premultiplied(spec, stage.alpha, draw.flags.w & 3u, draw.fog_color.a, whole, hdr);
+            spec = premultiplied(spec, stage.alpha, fw & 3u, draw_fix(), whole, hdr);
         }
         let combined = stage.rgb + spec;
         stage.rgb = select(min(combined, vec3f(255.0)), max(combined, vec3f(0.0)), hdr && !whole);
@@ -1216,10 +1247,10 @@ fn lit_color(in: VertexOutputs) -> vec4f {
     var duv_dy = vec2f(0.0);
     var dz_dx = 0.0;
     var dz_dy = 0.0;
-    if ((draw.flags.w & (DRAW_FLAG_HAS_PBR_RMH | DRAW_FLAG_HAS_NORMAL_MAP)) != 0u && draw.flags.x != 0u) {
+    if ((draw_flags_w() & (DRAW_FLAG_HAS_PBR_RMH | DRAW_FLAG_HAS_NORMAL_MAP)) != 0u && draw_textured() != 0u) {
         duv_dx = dpdx(in.uv);
         duv_dy = dpdy(in.uv);
-        if ((draw.flags.w & DRAW_FLAG_HAS_PBR_RMH) != 0u) {
+        if ((draw_flags_w() & DRAW_FLAG_HAS_PBR_RMH) != 0u) {
             let z_inv = 1.0 / max(in.position.w, 1e-6);
             dz_dx = dpdx(z_inv);
             dz_dy = dpdy(z_inv);

@@ -1023,6 +1023,10 @@ typedef struct ZrSceneItemRecord {
 int zr_scene_last_items(ZrSceneItemRecord *out, int capacity);
 /* The counters of that frame. */
 void zr_scene_last_stats(ZrSceneStats *out);
+/* Controls per-item debug records and GPU triangle-count readback: 1 enabled, 0 disabled,
+ * -1 auto (follows zr_gpu_pass_timing_state(), enabled until pass timing is turned off). */
+void zr_scene_set_debug_stats(int enabled);
+int zr_scene_debug_stats(void);
 /* The light sets of that frame (zr_scene_add_light_set), set number n at index n - 1. Copies up
  * to capacity sets and returns how many the frame had. Safe from any thread. */
 int zr_scene_last_light_sets(ZrSceneLightSet *out, int capacity);

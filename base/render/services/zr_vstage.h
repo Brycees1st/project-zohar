@@ -78,8 +78,7 @@ enum {
     kHeadMaterials = 12,
     kHeadBoneLists = 13,
     kHeadNormalTable = 14,
-    /* Bit 0: the screen positions keep their fraction (a raised internal resolution) instead of
-     * being cut to sixteenths of a pixel. */
+    /* Bit 0: unsnapped screen positions; bit 1: count triangles in triangle_pass; bit 2: motion vectors. */
     kHeadFlags = 15,
     kHeadPrevious = 16, /* per item: its record of the frame before, or kNone */
     kHeadPreviousRecords = 17,
@@ -289,6 +288,8 @@ struct Frame {
     uint32_t vertices = 0, triangles = 0, seconds = 0;
     /* The positions are not cut to sixteenths of a pixel (zr_frame_unsnapped). */
     bool no_snap = false;
+    bool count_triangles = false; /* count kept/rejected/culled triangles per item for debug stats */
+    bool motion = false;          /* compute previous-frame vertex motion for ZR_GPU_OUTPUT_MOTION */
     /* The offset of the vertices in units of the drawing space (zr_frame_jitter). */
     float jitter[2] = {0.0f, 0.0f};
     /* The comparison: the processor's device vertices, its flags (bit 0 outside the clip
@@ -318,6 +319,8 @@ struct Frame {
         last_bones.clear();
         vertices = triangles = seconds = 0;
         no_snap = false;
+        count_triangles = false;
+        motion = false;
         jitter[0] = jitter[1] = 0.0f;
         expected.clear();
         expected_second.clear();

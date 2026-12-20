@@ -373,14 +373,6 @@ bool reflect(ZrGpuDevice *gpu, State *s, const Inputs &in) {
                                  ZR_GPU_USAGE_TARGET | ZR_GPU_USAGE_SAMPLED);
     ZrGpuTexture *filtered = sized(gpu, s->filtered, hw, hh, ZR_GPU_FORMAT_RGBA16F,
                                    ZR_GPU_USAGE_TARGET | ZR_GPU_USAGE_SAMPLED);
-    ZrGpuTexture *before = nullptr;
-    if (use_replace)
-        before = sized(gpu, s->before, in.width, in.height, target_fmt,
-                       ZR_GPU_USAGE_TARGET | ZR_GPU_USAGE_SAMPLED | ZR_GPU_USAGE_COPY_DEST | ZR_GPU_USAGE_COPY_SOURCE);
-    else if (s->before)
-        free_texture(gpu, s->before);
-    if (!traced || !filtered || (use_replace && !before))
-        return false;
     /* The region of the view in pixels of the target: its visible window within the target and its
      * scissor. */
     const float to_x = static_cast<float>(in.width) / static_cast<float>(in.space_width);
@@ -399,8 +391,42 @@ bool reflect(ZrGpuDevice *gpu, State *s, const Inputs &in) {
     region[3] = std::min(region[3], static_cast<float>(in.height));
     if (!(region[2] > region[0] && region[3] > region[1]))
         return false;
-    if (use_replace)
-        zr_gpu_copy(gpu, in.target, before);
+    const int rect[4] = {static_cast<int>(std::floor(region[0])), static_cast<int>(std::floor(region[1])),
+                         static_cast<int>(std::ceil(region[2] - region[0])) + 1,
+                         static_cast<int>(std::ceil(region[3] - region[1])) + 1};
+    const bool full_screen = rect[0] <= 0 && rect[1] <= 0 && rect[0] + rect[2] >= in.width &&
+                             rect[1] + rect[3] >= in.height;
+    bool scratch_matches = false;
+    if (in.swap_scratch && *in.swap_scratch && zr_gpu_texture_format(*in.swap_scratch) == target_fmt) {
+        int sw = 0, sh = 0;
+        zr_gpu_texture_size(*in.swap_scratch, &sw, &sh);
+        scratch_matches = (sw == in.width && sh == in.height);
+    }
+    const bool swap_replace = use_replace && full_screen && scratch_matches && in.target_swap &&
+                              *in.target_swap == in.target;
+    ZrGpuTexture *before = nullptr;
+    if (use_replace) {
+        if (swap_replace) {
+            if (s->before)
+                free_texture(gpu, s->before);
+            before = in.target;
+        } else if (scratch_matches) {
+            if (s->before)
+                free_texture(gpu, s->before);
+            before = *in.swap_scratch;
+            zr_gpu_copy(gpu, in.target, before);
+        } else {
+            before = sized(gpu, s->before, in.width, in.height, target_fmt,
+                           ZR_GPU_USAGE_TARGET | ZR_GPU_USAGE_SAMPLED | ZR_GPU_USAGE_COPY_DEST |
+                               ZR_GPU_USAGE_COPY_SOURCE);
+            if (before)
+                zr_gpu_copy(gpu, in.target, before);
+        }
+    } else if (s->before) {
+        free_texture(gpu, s->before);
+    }
+    if (!traced || !filtered || (use_replace && !before))
+        return false;
 
     float to_world[12] = {};
     const bool has_to_world = camera_to_world(view.camera, to_world);
@@ -495,27 +521,35 @@ bool reflect(ZrGpuDevice *gpu, State *s, const Inputs &in) {
     a[28] = in.hdr ? 1.0f : 0.0f;
     a[29] = occ_bilateral ? 1.0f : 0.0f;
     a[30] = in.occlusion_d > 1 ? static_cast<float>(in.occlusion_d) : 0.0f;
-    const int rect[4] = {static_cast<int>(std::floor(region[0])), static_cast<int>(std::floor(region[1])),
-                         static_cast<int>(std::ceil(region[2] - region[0])) + 1,
-                         static_cast<int>(std::ceil(region[3] - region[1])) + 1};
     ZrGpuTexture *occ_tex = in.occlusion ? in.occlusion : s->white;
     if (use_replace) {
+        ZrGpuTexture *dst = swap_replace ? *in.swap_scratch : in.target;
+        if (swap_replace) {
+            int spw = 0, sph = 0;
+            zr_gpu_texture_space(in.target, &spw, &sph);
+            zr_gpu_texture_set_space(dst, spw, sph);
+        }
+        bool ok = false;
         if (shadowed) {
             if (occ_bilateral) {
                 ZrGpuTexture *apply_inputs[7] = {filtered,  in.depth,     in.reflect,           before,
                                                  in.normal, in.occlusion, in.occlusion_distance};
-                return zr_gpu_image_pass_rect(gpu, shadowed_program, in.target, apply_inputs, a, sizeof(a), rect);
+                ok = zr_gpu_image_pass_rect(gpu, shadowed_program, dst, apply_inputs, a, sizeof(a), rect);
+            } else {
+                ZrGpuTexture *apply_inputs[6] = {filtered, in.depth, in.reflect, before, in.normal, occ_tex};
+                ok = zr_gpu_image_pass_rect(gpu, shadowed_program, dst, apply_inputs, a, sizeof(a), rect);
             }
-            ZrGpuTexture *apply_inputs[6] = {filtered, in.depth, in.reflect, before, in.normal, occ_tex};
-            return zr_gpu_image_pass_rect(gpu, shadowed_program, in.target, apply_inputs, a, sizeof(a), rect);
-        }
-        if (occ_bilateral) {
+        } else if (occ_bilateral) {
             ZrGpuTexture *apply_inputs[6] = {filtered, in.depth, in.reflect, before, in.occlusion,
                                              in.occlusion_distance};
-            return zr_gpu_image_pass_rect(gpu, base_apply, in.target, apply_inputs, a, sizeof(a), rect);
+            ok = zr_gpu_image_pass_rect(gpu, base_apply, dst, apply_inputs, a, sizeof(a), rect);
+        } else {
+            ZrGpuTexture *apply_inputs[5] = {filtered, in.depth, in.reflect, before, occ_tex};
+            ok = zr_gpu_image_pass_rect(gpu, base_apply, dst, apply_inputs, a, sizeof(a), rect);
         }
-        ZrGpuTexture *apply_inputs[5] = {filtered, in.depth, in.reflect, before, occ_tex};
-        return zr_gpu_image_pass_rect(gpu, base_apply, in.target, apply_inputs, a, sizeof(a), rect);
+        if (ok && swap_replace)
+            std::swap(*in.target_swap, *in.swap_scratch);
+        return ok;
     }
     if (shadowed) {
         if (occ_bilateral) {

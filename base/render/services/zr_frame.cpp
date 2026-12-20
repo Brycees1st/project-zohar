@@ -28,11 +28,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
+#endif
 
 namespace {
 
@@ -124,6 +129,7 @@ struct ImageOp {
     int scale = 1;
     int gpu_format = ZR_GPU_FORMAT_RGBA8;
     bool alpha_norm = false;
+    int alpha_high = -1; /* precomputed max alpha byte on RGBA8 level 0, or -1 if unknown */
     /* Optional linear PBR companion maps (normal map and packed RMH map) attached to this update. */
     std::shared_ptr<const zr_replace::Picture> pbr_normal;
     std::shared_ptr<const zr_replace::Picture> pbr_rmh;
@@ -135,6 +141,7 @@ struct FrameArrays {
     std::vector<ZrGpuSurface> surface;
     std::vector<uint32_t> indices; /* into vertices */
     std::vector<Cmd> commands;
+    std::vector<Zr2dVertex> placed_scratch;
 };
 const size_t kSpareArrays = 2;       /* a frame being drawn and one being built */
 const size_t kPresentHistory = 8192; /* present intervals kept until they are taken */
@@ -201,6 +208,7 @@ struct ZrImage {
 struct ZrFrame {
     ZrContext *context = nullptr;
     std::vector<ZrGpuVertex> vertices;
+    std::vector<Zr2dVertex> placed_scratch;
     /* The parameters of the frame's copies (zr_fx_add_copies), as glow_copies takes them. */
     std::vector<std::array<float, 4 * (3 + ZR_FX_COPIES_MAX)>> copies;
     /* The ZrGpuSurface of the vertices, from the first to the last scene or world effect vertex:
@@ -1656,7 +1664,7 @@ size_t write_image_levels(ZrGpuDevice *gpu, ImageOp &op) {
             zr_gpu_texture_write_blocks_level(gpu, image->texture, level, data + at);
             at += static_cast<size_t>((lw + 3u) / 4u) * static_cast<size_t>((lh + 3u) / 4u) * block;
         } else {
-            zr_gpu_texture_write_level(gpu, image->texture, level, data + at);
+            zr_gpu_texture_write_level_alpha(gpu, image->texture, level, data + at, level == 0 ? op.alpha_high : -1);
             at += static_cast<size_t>(lw) * static_cast<size_t>(lh) * 4;
         }
     }
@@ -2082,7 +2090,7 @@ void ZrContext::apply_image_ops(ZrFrame *frame, std::vector<ZrImage *> &to_destr
             size_t data_size = 0;
             op_pixel_bytes(op, &data, &data_size);
             if (data) {
-                zr_gpu_texture_write(gpu, op.image->texture, 0, 0, op.width, op.height, data);
+                zr_gpu_texture_write_alpha(gpu, op.image->texture, 0, 0, op.width, op.height, data, op.alpha_high);
                 uploaded_since_flush += static_cast<size_t>(op.width) * static_cast<size_t>(op.height) * 4u;
             }
             uploaded_since_flush += sync_image_pbr(gpu, op.image, op);
@@ -2127,6 +2135,7 @@ void ZrContext::finish_frame(ZrFrame *frame, std::vector<ZrImage *> &to_destroy)
             recycle(arrays.surface, frame->surface);
             recycle(arrays.indices, frame->indices);
             recycle(arrays.commands, frame->commands);
+            recycle(arrays.placed_scratch, frame->placed_scratch);
         }
         if (frame->vstage && vstage_spare.size() < kSpareArrays) {
             frame->vstage->clear();
@@ -2348,7 +2357,9 @@ void ZrContext::execute(ZrFrame *frame) {
     if (cinema_on && !cinema_state)
         cinema_state = zr_cinema::create();
     if (picture_state && !antialias_at_point)
-        zr_picture::release_antialias(gpu, picture_state, tonemap_on || cinema_on);
+        zr_picture::release_antialias(
+            gpu, picture_state,
+            tonemap_on || cinema_on || picture_options.bounce || picture_options.reflections || picture_options.glow);
     if ((occlusion_after != SIZE_MAX || antialias_after != SIZE_MAX || picture_options.glow || tonemap_on ||
          cinema_on) &&
         !picture_state)
@@ -3198,7 +3209,18 @@ void ZrContext::execute(ZrFrame *frame) {
                     in.dither = picture_options.dither != 0;
                     in.hdr = hdr_active;
                     in.picture_rate = picture_options.picture_rate;
+                    if (!kept) {
+                        if (!picture_state)
+                            picture_state = zr_picture::create();
+                        in.target_swap = &targets[target_index];
+                        in.swap_scratch = zr_picture::target_swap_scratch(gpu, picture_state, target_width,
+                                                                          target_height);
+                    }
                     zr_bounce::run(gpu, bounce_state, in);
+                    target = targets[target_index];
+                    if (target != in.target)
+                        zr_gpu_texture_set_space(target, space_width, ZR_GAME_HEIGHT);
+                    pass_color = target;
                 }
                 if (command == occlusion_after) {
                     zr_picture::OcclusionInputs in;
@@ -3263,7 +3285,18 @@ void ZrContext::execute(ZrFrame *frame) {
                                                          nullptr, &occ_d))
                             in.occlusion_d = std::max(static_cast<int>(std::lround(occ_d)), 1);
                     }
+                    if (!kept) {
+                        if (!picture_state)
+                            picture_state = zr_picture::create();
+                        in.target_swap = &targets[target_index];
+                        in.swap_scratch = zr_picture::target_swap_scratch(gpu, picture_state, target_width,
+                                                                          target_height);
+                    }
                     zr_reflect::reflect(gpu, reflect_state, in);
+                    target = targets[target_index];
+                    if (target != in.target)
+                        zr_gpu_texture_set_space(target, space_width, ZR_GAME_HEIGHT);
+                    pass_color = target;
                 }
                 if (command == antialias_after) {
                     zr_picture::AntialiasInputs in;
@@ -3310,7 +3343,13 @@ void ZrContext::execute(ZrFrame *frame) {
                 in.dither = picture_options.dither != 0;
                 in.hdr = hdr_active;
                 std::memcpy(in.rect, cmd.glow_rect, sizeof(in.rect));
+                if (!kept)
+                    in.target_swap = &targets[target_index];
                 zr_picture::glow(gpu, picture_state, in);
+                target = targets[target_index];
+                if (target != in.target)
+                    zr_gpu_texture_set_space(target, space_width, ZR_GAME_HEIGHT);
+                pass_color = target;
                 pass_begin(nullptr, command + 1);
                 if (kept) {
                     zr_views::Record &r = kept->records.emplace_back();
@@ -3569,10 +3608,16 @@ void ZrContext::shadow_passes(ZrFrame *frame) {
         if (draw.alpha_image && draw.alpha_image->texture && zr_gpu_texture_alpha_norm(draw.alpha_image->texture))
             s->records[draw.record].alpha_test |= 256u;
     }
+    uint32_t has_receiver_mask = 0;
     for (const zr_shadow::Draw &draw : s->receiver_draws) {
+        if (draw.alpha_image && !draw.alpha_image->texture)
+            continue;
+        if (draw.layer < static_cast<uint32_t>(s->cascades))
+            has_receiver_mask |= (1u << draw.layer);
         if (draw.alpha_image && draw.alpha_image->texture && zr_gpu_texture_alpha_norm(draw.alpha_image->texture))
             s->records[draw.record].alpha_test |= 256u;
     }
+    s->receive.direction[3] = static_cast<float>(has_receiver_mask);
     zr_gpu_shadow_casters(gpu, s->receive.matrix[0], static_cast<uint32_t>(s->cascades), s->items.data(),
                           static_cast<uint32_t>(s->items.size()), s->bones.data(),
                           static_cast<uint32_t>(s->bones.size() / 16), s->records.data(),
@@ -3592,6 +3637,8 @@ void ZrContext::shadow_passes(ZrFrame *frame) {
     }
     zr_gpu_shadow_tiles(gpu, shadow_map, s->cascades);
     for (int layer = 0; layer < s->cascades; layer++) {
+        if ((has_receiver_mask & (1u << layer)) == 0)
+            continue;
         zr_gpu_shadow_receiver_pass_begin(gpu, shadow_map, layer);
         for (const zr_shadow::Draw &draw : s->receiver_draws) {
             if (static_cast<int>(draw.layer) != layer)
@@ -4488,6 +4535,7 @@ ZrFrame *zr_frame_begin(ZrContext *c) {
             f->surface.swap(arrays.surface);
             f->indices.swap(arrays.indices);
             f->commands.swap(arrays.commands);
+            f->placed_scratch.swap(arrays.placed_scratch);
             c->spare.pop_back();
         }
     }
@@ -4919,8 +4967,8 @@ void zr_2d_sprite(ZrFrame *f, const Zr2dVertex corners[2]) {
             area_middles(a.y, d.y, th, sh, y, held_y);
             float xs[4], us[4], ys[4], vs[4];
             const int nx = held_runs(x, s, held_x, xs, us), ny = held_runs(y, t, held_y, ys, vs);
-            const uint32_t at = static_cast<uint32_t>(f->vertices.size());
             const ZrGpuVertex base = f->vertices[first];
+            f->vertices.resize(first);
             for (int j = 0; j + 1 < ny; j++)
                 for (int i = 0; i + 1 < nx; i++) {
                     const int ci[6] = {i, i + 1, i, i, i + 1, i + 1}, cj[6] = {j, j, j + 1, j + 1, j, j + 1};
@@ -4933,8 +4981,8 @@ void zr_2d_sprite(ZrFrame *f, const Zr2dVertex corners[2]) {
                         f->vertices.push_back(v);
                     }
                 }
-            const uint32_t count = static_cast<uint32_t>(f->vertices.size()) - at;
-            emit(f, ZR_TOPOLOGY_TRIANGLES, at, count, false, at, count);
+            const uint32_t count = static_cast<uint32_t>(f->vertices.size()) - first;
+            emit(f, ZR_TOPOLOGY_TRIANGLES, first, count, false, first, count);
             return;
         }
         ZrGpuVertex *v = f->vertices.data() + first;
@@ -4984,8 +5032,8 @@ void zr_2d_sprite(ZrFrame *f, const Zr2dVertex corners[2]) {
              * first and last pixel, and the parts outside them with the coordinate held. */
             float xs[4], us[4], ys[4], vs[4];
             const int nx = held_runs(x, s, held_x, xs, us), ny = held_runs(y, t, held_y, ys, vs);
-            const uint32_t at = static_cast<uint32_t>(f->vertices.size());
             const ZrGpuVertex base = f->vertices[first];
+            f->vertices.resize(first);
             for (int j = 0; j + 1 < ny; j++)
                 for (int i = 0; i + 1 < nx; i++) {
                     const int ci[6] = {i, i + 1, i, i, i + 1, i + 1}, cj[6] = {j, j, j + 1, j + 1, j, j + 1};
@@ -4998,8 +5046,8 @@ void zr_2d_sprite(ZrFrame *f, const Zr2dVertex corners[2]) {
                         f->vertices.push_back(v);
                     }
                 }
-            const uint32_t count = static_cast<uint32_t>(f->vertices.size()) - at;
-            emit(f, ZR_TOPOLOGY_TRIANGLES, at, count);
+            const uint32_t count = static_cast<uint32_t>(f->vertices.size()) - first;
+            emit(f, ZR_TOPOLOGY_TRIANGLES, first, count);
             return;
         }
         ZrGpuVertex *v = f->vertices.data() + first;
@@ -5040,15 +5088,13 @@ void zr_2d_triangles(ZrFrame *f, const Zr2dVertex *vertices, int count) {
     count -= count % 3;
     if (count <= 0)
         return;
-    std::vector<Zr2dVertex> scratch;
-    vertices = placed(f, vertices, count, scratch);
+    vertices = placed(f, vertices, count, f->placed_scratch);
     emit(f, ZR_TOPOLOGY_TRIANGLES, add_vertices(f, vertices, static_cast<size_t>(count)), static_cast<uint32_t>(count));
 }
 
 void zr_2d_indexed(ZrFrame *f, const Zr2dVertex *vertices, int vertex_count, const uint32_t *indices, int index_count) {
     note_state(f);
-    std::vector<Zr2dVertex> scratch;
-    vertices = placed(f, vertices, vertex_count, scratch);
+    vertices = placed(f, vertices, vertex_count, f->placed_scratch);
     indexed_draw(f, vertices, vertex_count, indices, index_count);
 }
 
@@ -5423,13 +5469,16 @@ void zr_2d_strip(ZrFrame *f, const Zr2dVertex *vertices, int count) {
     note_state(f);
     if (count < 3)
         return;
-    std::vector<Zr2dVertex> scratch;
-    vertices = placed(f, vertices, count, scratch);
+    vertices = placed(f, vertices, count, f->placed_scratch);
     uint32_t first = static_cast<uint32_t>(f->vertices.size());
     for (int i = 0; i + 2 < count; i++)
         for (int k = 0; k < 3; k++)
             f->vertices.push_back(convert(vertices[i + k]));
     emit(f, ZR_TOPOLOGY_TRIANGLES, first, static_cast<uint32_t>((count - 2) * 3));
+}
+
+bool zr_frame_wants_motion(const ZrFrame *f) {
+    return f && (f->outputs_wanted & (1 << ZR_GPU_OUTPUT_MOTION)) != 0;
 }
 
 void zr_frame_effect_draw(ZrFrame *f, ZrEffectShape shape, const Zr2dVertex *vertices, const ZrGpuMotion *previous,
@@ -5442,6 +5491,8 @@ void zr_frame_effect_draw(ZrFrame *f, ZrEffectShape shape, const Zr2dVertex *ver
     case ZrEffectShape::Lines: zr_2d_lines(f, vertices, count); break;
     }
     f->emit_world_effect = false;
+    if (!previous || !zr_frame_wants_motion(f))
+        return;
     const size_t added = f->vertices.size() - first;
     if (added == 0)
         return;
@@ -5471,8 +5522,7 @@ void zr_2d_fan(ZrFrame *f, const Zr2dVertex *vertices, int count) {
     note_state(f);
     if (count < 3)
         return;
-    std::vector<Zr2dVertex> scratch;
-    vertices = placed(f, vertices, count, scratch);
+    vertices = placed(f, vertices, count, f->placed_scratch);
     uint32_t first = static_cast<uint32_t>(f->vertices.size());
     for (int i = 1; i + 1 < count; i++) {
         f->vertices.push_back(convert(vertices[0]));
@@ -5487,8 +5537,7 @@ void zr_2d_lines(ZrFrame *f, const Zr2dVertex *vertices, int count) {
     count -= count % 2;
     if (count <= 0)
         return;
-    std::vector<Zr2dVertex> scratch;
-    vertices = placed(f, vertices, count, scratch);
+    vertices = placed(f, vertices, count, f->placed_scratch);
     uint32_t first = static_cast<uint32_t>(f->vertices.size());
     int tw, th, sw, sh;
     pass_sizes(f, &tw, &th, &sw, &sh);
@@ -6028,8 +6077,8 @@ int warm_context_programs(ZrContext *c, bool reflections, bool glow, bool (*betw
             if (zr_gpu_image_program_count(c->gpu) != before_step && step_cb)
                 step_cb(&call);
         };
-        /* Picture passes: occlusion, glow, anti-aliasing, tone mapping, area filter and helpers
-         * (copy_format, glow_copies, downsample_rgba8). */
+        /* Pre-create lazy post-FX states and cache shadow capability on the main thread before
+         * compiling shaders concurrently across worker threads. */
         if (!c->picture_state)
             c->picture_state = zr_picture::create();
         zr_picture::WarmOptions popt;
@@ -6040,42 +6089,122 @@ int warm_context_programs(ZrContext *c, bool reflections, bool glow, bool (*betw
         popt.tone_mapping = picture.tone_mapping;
         popt.area = area_active;
         popt.helpers = true;
-        zr_picture::prepare(c->gpu, c->picture_state, popt, step_cb, &call);
+        if (cinema_active && !c->cinema_state)
+            c->cinema_state = zr_cinema::create();
+        if (bounce_active && !c->bounce_state)
+            c->bounce_state = zr_bounce::create();
+        if (contact_active && !c->contact_state)
+            c->contact_state = zr_contact::create();
+        if (reflect_active && !c->reflect_state)
+            c->reflect_state = zr_reflect::create();
+        if (shadows_dynamic || contact_active || reflect_active)
+            (void)zr_gpu_shadows_supported(c->gpu);
 
-        /* Cinematic HDR compute passes: depth-of-field bokeh and anamorphic lens flare. */
-        if (!call.stopped && cinema_active) {
-            if (!c->cinema_state)
-                c->cinema_state = zr_cinema::create();
-            zr_cinema::prepare(c->gpu, c->cinema_state, picture.dof != ZR_DOF_OFF, picture.lens_flare != 0, step_cb,
-                               &call);
+        unsigned warm_threads = 0;
+        if (const char *env = std::getenv("ZOHAR_GPU_WARM_THREADS")) {
+            char *end = nullptr;
+            const long val = std::strtol(env, &end, 10);
+            if (end != env && *end == '\0' && val >= 0)
+                warm_threads = static_cast<unsigned>(std::clamp<long>(val, 1, 16));
+        }
+        if (warm_threads == 0) {
+            const unsigned hw = std::thread::hardware_concurrency();
+            warm_threads = hw <= 1 ? 1u : std::clamp(hw, 1u, 6u);
         }
 
-        /* Bounce light passes. */
-        if (!call.stopped && bounce_active) {
-            const int before_step = zr_gpu_image_program_count(c->gpu);
-            if (!c->bounce_state)
-                c->bounce_state = zr_bounce::create();
-            zr_bounce::prepare(c->gpu, c->bounce_state, target_fmt);
-            pump_if_built(before_step);
-        }
+        const bool contact_packed = (supported & (1 << ZR_GPU_OUTPUT_CONTACT)) != 0;
+        std::vector<std::function<void()>> post_tasks;
+        post_tasks.reserve(5);
+        post_tasks.push_back([&, popt]() { zr_picture::prepare(c->gpu, c->picture_state, popt, nullptr, nullptr); });
+        if (cinema_active)
+            post_tasks.push_back([&]() {
+                zr_cinema::prepare(c->gpu, c->cinema_state, picture.dof != ZR_DOF_OFF, picture.lens_flare != 0,
+                                   nullptr, nullptr);
+            });
+        if (bounce_active)
+            post_tasks.push_back([&]() { zr_bounce::prepare(c->gpu, c->bounce_state, target_fmt); });
+        if (contact_active)
+            post_tasks.push_back([&]() { zr_contact::prepare(c->gpu, c->contact_state, target_fmt, contact_packed); });
+        if (reflect_active)
+            post_tasks.push_back(
+                [&]() { zr_reflect::prepare(c->gpu, c->reflect_state, target_fmt, occ_active, shadows_dynamic); });
 
-        /* Contact shadow passes for dynamic shadows. */
-        if (!call.stopped && contact_active) {
-            const int before_step = zr_gpu_image_program_count(c->gpu);
-            if (!c->contact_state)
-                c->contact_state = zr_contact::create();
-            const bool packed = (supported & (1 << ZR_GPU_OUTPUT_CONTACT)) != 0;
-            zr_contact::prepare(c->gpu, c->contact_state, target_fmt, packed);
-            pump_if_built(before_step);
+        bool run_sequential = true;
+        if (warm_threads > 1 && post_tasks.size() >= 2) {
+            std::fenv_t worker_fenv;
+            std::fegetenv(&worker_fenv);
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+            const unsigned int worker_mxcsr = _mm_getcsr();
+#endif
+            zr_gpu_image_parallel_begin(c->gpu);
+            const unsigned n_threads = std::min<unsigned>(warm_threads, static_cast<unsigned>(post_tasks.size()));
+            std::atomic<size_t> next_task{0};
+            std::vector<std::thread> workers;
+            workers.reserve(n_threads);
+            for (unsigned t = 0; t < n_threads; t++) {
+                workers.emplace_back([&]() {
+                    std::fesetenv(&worker_fenv);
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+                    _mm_setcsr(worker_mxcsr);
+#endif
+                    for (;;) {
+                        const size_t idx = next_task.fetch_add(1, std::memory_order_relaxed);
+                        if (idx >= post_tasks.size())
+                            break;
+                        post_tasks[idx]();
+                    }
+                });
+            }
+            for (std::thread &w : workers)
+                w.join();
+            if (zr_gpu_image_parallel_end(c->gpu)) {
+                run_sequential = false;
+                pump_if_built(image_before);
+            } else {
+                /* A validation error occurred during parallel compilation (e.g. an optional compute
+                 * shader unsupported on this device). Reset states and re-compile sequentially with
+                 * per-pipeline validation scopes so unsupported compute shaders fall back cleanly. */
+                zr_picture::destroy(c->gpu, c->picture_state);
+                c->picture_state = zr_picture::create();
+                if (cinema_active) {
+                    zr_cinema::destroy(c->gpu, c->cinema_state);
+                    c->cinema_state = zr_cinema::create();
+                }
+                if (bounce_active) {
+                    zr_bounce::destroy(c->gpu, c->bounce_state);
+                    c->bounce_state = zr_bounce::create();
+                }
+                if (contact_active) {
+                    zr_contact::destroy(c->gpu, c->contact_state);
+                    c->contact_state = zr_contact::create();
+                }
+                if (reflect_active) {
+                    zr_reflect::destroy(c->gpu, c->reflect_state);
+                    c->reflect_state = zr_reflect::create();
+                }
+            }
         }
-
-        /* Screen-space reflection passes (with/without AO bilateral and shadow-map variants). */
-        if (!call.stopped && reflect_active) {
-            const int before_step = zr_gpu_image_program_count(c->gpu);
-            if (!c->reflect_state)
-                c->reflect_state = zr_reflect::create();
-            zr_reflect::prepare(c->gpu, c->reflect_state, target_fmt, occ_active, shadows_dynamic);
-            pump_if_built(before_step);
+        if (run_sequential) {
+            /* Sequential path with per-step UI/progress callbacks. */
+            zr_picture::prepare(c->gpu, c->picture_state, popt, step_cb, &call);
+            if (!call.stopped && cinema_active)
+                zr_cinema::prepare(c->gpu, c->cinema_state, picture.dof != ZR_DOF_OFF, picture.lens_flare != 0,
+                                   step_cb, &call);
+            if (!call.stopped && bounce_active) {
+                const int before_step = zr_gpu_image_program_count(c->gpu);
+                zr_bounce::prepare(c->gpu, c->bounce_state, target_fmt);
+                pump_if_built(before_step);
+            }
+            if (!call.stopped && contact_active) {
+                const int before_step = zr_gpu_image_program_count(c->gpu);
+                zr_contact::prepare(c->gpu, c->contact_state, target_fmt, contact_packed);
+                pump_if_built(before_step);
+            }
+            if (!call.stopped && reflect_active) {
+                const int before_step = zr_gpu_image_program_count(c->gpu);
+                zr_reflect::prepare(c->gpu, c->reflect_state, target_fmt, occ_active, shadows_dynamic);
+                pump_if_built(before_step);
+            }
         }
 
         const int image_built = zr_gpu_image_program_count(c->gpu) - image_before;
@@ -6360,13 +6489,14 @@ void widen_alpha_range_bounds(ZrImage *image, uint32_t alpha_low, uint32_t alpha
     } while (!image->alpha_range.compare_exchange_weak(range, widened, std::memory_order_relaxed));
 }
 
-void widen_alpha_range(ZrImage *image, const uint8_t *rgba, size_t count) {
+int widen_alpha_range(ZrImage *image, const uint8_t *rgba, size_t count) {
     uint32_t alpha_low = 255, alpha_high = 0;
     for (size_t i = 3; i < count * 4; i += 4) {
         alpha_low = std::min<uint32_t>(alpha_low, rgba[i]);
         alpha_high = std::max<uint32_t>(alpha_high, rgba[i]);
     }
     widen_alpha_range_bounds(image, alpha_low, alpha_high);
+    return static_cast<int>(alpha_high);
 }
 
 /* An update of an image with its replacement, with levels made from it when levels is set (an image
@@ -6423,7 +6553,7 @@ void update_replaced(ZrImage *image, bool levels, int alpha_reference) {
             } else {
                 op.pixels = std::move(rgba0);
             }
-            widen_alpha_range(image, op.pixels.data(), pixel_count);
+            op.alpha_high = widen_alpha_range(image, op.pixels.data(), pixel_count);
         }
     } else {
         if (picture.mip_levels > 1) {
@@ -6437,7 +6567,8 @@ void update_replaced(ZrImage *image, bool levels, int alpha_reference) {
         } else {
             op.source = image->replacement;
         }
-        widen_alpha_range(image, picture.rgba.data(), static_cast<size_t>(picture.width) * picture.height);
+        op.alpha_high =
+            widen_alpha_range(image, picture.rgba.data(), static_cast<size_t>(picture.width) * picture.height);
     }
     std::lock_guard<std::mutex> lock(image->context->ops_mutex);
     image->context->pending_ops.push_back(std::move(op));
@@ -6456,7 +6587,8 @@ void zr_image_update(ZrImage *image, const void *rgba_pixels) {
     op.height = image->height;
     const uint8_t *bytes = static_cast<const uint8_t *>(rgba_pixels);
     op.pixels.assign(bytes, bytes + image_bytes(image));
-    widen_alpha_range(image, bytes, static_cast<size_t>(image->width) * static_cast<size_t>(image->height));
+    op.alpha_high =
+        widen_alpha_range(image, bytes, static_cast<size_t>(image->width) * static_cast<size_t>(image->height));
     std::lock_guard<std::mutex> lock(image->context->ops_mutex);
     image->context->pending_ops.push_back(std::move(op));
 }

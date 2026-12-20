@@ -722,8 +722,13 @@ void zr_gpu_texture_set_pbr(ZrGpuDevice *d, ZrGpuTexture *t, ZrGpuTexture *norma
 float zr_gpu_tie_bias(int target, int space);
 /* Writes a rectangle of RGBA pixels, row by row without padding. */
 void zr_gpu_texture_write(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, int width, int height, const void *pixels);
+/* Writes a rectangle of RGBA pixels with a known maximum alpha byte (0..255, or <0 to scan). */
+void zr_gpu_texture_write_alpha(ZrGpuDevice *d, ZrGpuTexture *t, int x, int y, int width, int height,
+                                const void *pixels, int alpha_high);
 /* Writes the whole of level level of a texture with levels, its size as zr_gpu_texture_create_levels says. */
 void zr_gpu_texture_write_level(ZrGpuDevice *d, ZrGpuTexture *t, int level, const void *pixels);
+/* Writes level level with a known maximum alpha byte for level 0 (0..255, or <0 to scan). */
+void zr_gpu_texture_write_level_alpha(ZrGpuDevice *d, ZrGpuTexture *t, int level, const void *pixels, int alpha_high);
 /* The device takes BC block-compressed textures (ZR_GPU_FORMAT_BC1..BC7). */
 bool zr_gpu_has_bc7(ZrGpuDevice *d);
 /* Writes the whole of level 0 of a block-compressed texture (ZR_GPU_FORMAT_BC1..BC7): its 4x4
@@ -935,6 +940,11 @@ bool zr_gpu_image_compute_dispatch(ZrGpuDevice *d, ZrGpuImageCompute *p, ZrGpuTe
  * created, those destroyed since included and those it could not build left out. A difference of
  * zero says that no such program was made in between; it says nothing of the draws' pipelines. */
 int zr_gpu_image_program_count(ZrGpuDevice *d);
+/* Opens/closes a parallel compilation window for zr_gpu_image_program_create /
+ * zr_gpu_image_compute_create across worker threads (pre-creates shared uniform buffer and
+ * replaces per-call validation error scopes with one outer scope). */
+void zr_gpu_image_parallel_begin(ZrGpuDevice *d);
+int zr_gpu_image_parallel_end(ZrGpuDevice *d);
 
 /* Runs the recorded work. This and zr_gpu_present end a frame: they wait until the device
  * has finished the frame two frames back, so that queued work stays bounded. */
@@ -1031,6 +1041,8 @@ void zr_gpu_phase_ns(uint64_t out[ZR_GPU_PHASES]);
 /* Controls GPU pass timestamp queries: 0 disables pass timestamps (zero overhead during normal
  * play); N > 0 samples 1 out of every N frames. Safe from any thread. */
 void zr_gpu_set_pass_timing(uint32_t every_n_frames);
+/* Returns -1 if zr_gpu_set_pass_timing has never been called, 0 if disabled, 1 if enabled. */
+int zr_gpu_pass_timing_state(void);
 /* The time spent in the larger uploads (vertex, index and parameter streams, buffers and
  * textures, each write of at least ZR_GPU_TIMED_UPLOAD_BYTES), summed over every device since
  * the start. Running totals, read by differences. Safe from any thread. The time of a write is
@@ -1196,7 +1208,7 @@ typedef struct ZrGpuShadowDraw {
 typedef struct ZrGpuShadowReceive {
     float matrix[ZR_GPU_SHADOW_CASCADES][16];
     float texel[ZR_GPU_SHADOW_CASCADES][4];
-    float direction[4];
+    float direction[4]; /* toward the light in 0..2; bit k of lane 3 is 1 when cascade k has static receivers */
     float view[4];
     float fade[4]; /* and in lanes 2 and 3 how far below its caster's ground a receiver keeps the whole
                     * shadow and the length over which it fades out below that */

@@ -17,6 +17,7 @@
 #include "zohar/zr_scene.h"
 #include "zohar/zr_views.h"
 
+#include "zr_effects_internal.h"
 #include "zr_scene_history.h"
 #include "zr_step_scan.h"
 #include "zr_contact.h"
@@ -959,7 +960,13 @@ struct Scene {
     std::vector<uint32_t> card_item_records;
     uint64_t sequence = 0;
     uint64_t logic = 0; /* the logic frames counted when the frame began (zrt_clock_frame_count) */
+    bool debug_stats = false;
+    bool collect_records = false;
+    bool want_motion = false;
 };
+
+/* -1 auto (follows zr_gpu_pass_timing_state(): on until pass timing is turned off), 0 off, 1 on. */
+std::atomic<int> g_scene_debug_stats{-1};
 
 /* The items of the newest complete frame, for the inspector, and the scenes of freed frames,
  * kept with their work arrays for the next frames. */
@@ -1027,8 +1034,17 @@ void destroy_scene(void *data) {
         zr_vstage::defer(scene->card_context, std::move(d));
         publish_ready(scene->card_context, false);
     } else {
+        if (scene->card_context)
+            publish_ready(scene->card_context, false);
         d.state = 0;
         publish(d);
+        /* Recycle last_frame's old vector capacities back into scene before returning it to spare. */
+        scene->records.swap(d.records);
+        scene->light_sets.swap(d.light_sets);
+        scene->view_depths.swap(d.views);
+        scene->records.clear();
+        scene->light_sets.clear();
+        scene->view_depths.clear();
     }
     {
         std::lock_guard<std::mutex> lock(last_frame.mutex);
@@ -1078,6 +1094,10 @@ Scene *scene_of(ZrFrame *f) {
         scene->shadow.out = nullptr;
         scene->card_view = -1;
         scene->card_serial = 0;
+        scene->debug_stats = zr_scene_debug_stats() != 0;
+        zr_views::State *views = zr_frame_views(zr_frame_context(f));
+        scene->collect_records = scene->debug_stats || (views && zr_views::level(views) == zr_views::kFrame);
+        scene->want_motion = zr_frame_wants_motion(f);
         scene->card_context = card;
         scene->sequence = frame_sequence.fetch_add(1) + 1;
         scene->logic = zrt_clock_frame_count();
@@ -2923,12 +2943,13 @@ uint32_t card_add_light(zr_vstage::Frame &cf, const ZrLightParams *lights) {
 }
 
 uint32_t card_add_item(zr_vstage::Frame &cf, const StageInput &in, uint32_t view, uint32_t sides,
-                       const CardItem &ci) {
+                       const CardItem &ci, bool want_motion = true) {
     using namespace zr_vstage;
     const uint32_t index = static_cast<uint32_t>(cf.items.size() / kItemWords);
     const size_t at = cf.items.size();
     cf.items.resize(at + kItemWords, 0);
-    cf.previous.push_back(kNone);
+    if (want_motion)
+        cf.previous.push_back(kNone);
     const bool front_programs = in.family == ZR_FAMILY_ADD && in.sides == ZR_SIDES_FRONT;
     const bool camera_valid = in.view && (in.view->camera.flags & ZR_VIEW_CAMERA_VALID) != 0;
     const float cam_y = camera_valid ? in.view->camera.position[1] : 0.0f;
@@ -5283,23 +5304,24 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
     const uint32_t family = item.family;
     if (family < ZR_FAMILY_COUNT)
         stats.items_by_family[family]++;
-    ZrSceneItemRecord local_record;
-    ZrSceneItemRecord *record = &local_record;
-    if (scene.records.size() < ZR_SCENE_RECORD_LIMIT) {
+    ZrSceneItemRecord *record = nullptr;
+    if (scene.collect_records && scene.records.size() < ZR_SCENE_RECORD_LIMIT) {
         scene.records.emplace_back();
         record = &scene.records.back();
+        fill_record(*record, item);
     }
-    fill_record(*record, item);
-    zr_frame_scene_item(f, record == &local_record ? -1 : static_cast<int32_t>(record - scene.records.data()),
+    zr_frame_scene_item(f, record ? static_cast<int32_t>(record - scene.records.data()) : -1,
                         static_cast<int>(family));
     if (!model || item.block >= model->blocks.size()) {
         stats.items_skipped++;
         return;
     }
     const Block &block = model->blocks[item.block];
-    std::memcpy(record->model_name, model->info.name, sizeof(record->model_name));
-    std::memcpy(record->block_name, block.info.name, sizeof(record->block_name));
-    record->joint_mode = static_cast<uint8_t>(block.info.joint_mode);
+    if (record) {
+        std::memcpy(record->model_name, model->info.name, sizeof(record->model_name));
+        std::memcpy(record->block_name, block.info.name, sizeof(record->block_name));
+        record->joint_mode = static_cast<uint8_t>(block.info.joint_mode);
+    }
     float clip_matrix[16];
     if (item.part_matrix)
         matrix_multiply(clip_matrix, item.part_matrix, scene.view.clip_matrix);
@@ -5583,7 +5605,7 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
      * auxiliary target, which has no motion output. */
     zr_history::Previous previous;
     zr_history::Inputs now;
-    if (!silhouette) {
+    if (!silhouette && (scene.want_motion || zr_step_scan::on())) {
         now.clip = in.clip_matrix;
         now.part = item.part_matrix;
         now.screen = zr_history::screen_of(scene.view);
@@ -5591,7 +5613,8 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
         now.bone_count = skinned ? static_cast<uint32_t>(item.bone_count) : 0;
         now.shape_weight = blend_shape ? shape_weight : 0.0f;
         now.mirror = mirror;
-        previous = zr_history::note_item(scene.view, scene.view_continues, item.key, item.pass, now);
+        if (scene.want_motion)
+            previous = zr_history::note_item(scene.view, scene.view_continues, item.key, item.pass, now);
         if (zr_step_scan::on())
             zr_step_scan::item(item.key, item.pass, scene.view.camera.id, model->info.name, block.info.name, item.part_matrix,
                                now.bones, now.bone_count, now.shape_weight, item.uv_scroll, item.transparency,
@@ -5609,7 +5632,7 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
      * screen are those of the frame before. */
     const bool pose = previous.kind == zr_history::kMoved && same_pose(previous, now);
 
-    if (p.record_textured) {
+    if (record && p.record_textured) {
         record->image = p.record_image;
         record->textured = 1;
     }
@@ -5639,12 +5662,15 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
             continue;
         stats.runs++;
         stats.vertices_in += n;
-        record->strips++;
-        record->vertices += n;
+        if (record) {
+            record->strips++;
+            record->vertices += n;
+        }
         if (n < 3)
             continue;
         stats.triangles_in += n - 2;
-        record->triangles_in += n - 2;
+        if (record)
+            record->triangles_in += n - 2;
         stats.untextured_runs += pr.untextured;
         const PreparedRun *before = continued;
         const bool before_second = continued_second, before_layered = continued_layered;
@@ -5717,17 +5743,22 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
                     if (scene.card_view < 0)
                         scene.card_view = static_cast<int32_t>(card_add_view(cf, scene.view));
                     card_item = static_cast<int32_t>(
-                        card_add_item(cf, in, static_cast<uint32_t>(scene.card_view), sides, card_input));
-                    if (previous.kind == zr_history::kMoved)
+                        card_add_item(cf, in, static_cast<uint32_t>(scene.card_view), sides, card_input,
+                                      scene.want_motion));
+                    if (scene.want_motion && previous.kind == zr_history::kMoved) {
                         card_add_previous(cf, static_cast<uint32_t>(card_item), previous, pose, card_input);
+                        cf.motion = true;
+                    }
                     stats.items_card++;
-                    /* The card's counts of the item's triangles complete its record later. */
-                    scene.card_item_records.push_back(record == &local_record
-                                                          ? zr_vstage::kNone
-                                                          : static_cast<uint32_t>(record - scene.records.data()));
-                    if (!card_compare && cf.serial == 0) {
-                        cf.serial = zr_vstage::next_serial(zr_frame_vstage_context(zr_frame_context(f)));
-                        scene.card_serial = cf.serial;
+                    if (scene.collect_records) {
+                        /* The card's counts of the item's triangles complete its record later. */
+                        scene.card_item_records.push_back(
+                            record ? static_cast<uint32_t>(record - scene.records.data()) : zr_vstage::kNone);
+                        if (!card_compare && cf.serial == 0) {
+                            cf.count_triangles = true;
+                            cf.serial = zr_vstage::next_serial(zr_frame_vstage_context(zr_frame_context(f)));
+                            scene.card_serial = cf.serial;
+                        }
                     }
                 }
                 /* A third strip has the image of the second register set: a record of its own. */
@@ -5950,10 +5981,12 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
         stats.triangles_rejected += rejected;
         stats.triangles_culled += culled;
         stats.triangles_out += n - 2 - rejected - culled;
-        record->triangles_out += n - 2 - rejected - culled;
+        if (record)
+            record->triangles_out += n - 2 - rejected - culled;
         if (scene.triangles.empty())
             continue;
-        record->drawn = 1;
+        if (record)
+            record->drawn = 1;
         /* What the extra outputs know of the vertices. The silhouette draws into an auxiliary
          * target, which has none. */
         const ZrGpuSurface *surface = nullptr;
@@ -6039,7 +6072,8 @@ void draw_item(ZrFrame *f, Scene &scene, const ZrDrawItem &item) {
                 stats.highlight_strips++;
         }
     }
-    record->stage = static_cast<uint8_t>(stage);
+    if (record)
+        record->stage = static_cast<uint8_t>(stage);
     stats.items_by_stage[stage]++;
     if (bad_joints && first_report(kReportBadJoint, family))
         zlog_write(log_channel(), ZLOG_WARN,
@@ -6423,7 +6457,8 @@ void zr_scene_begin_view(ZrFrame *f, const ZrViewParams *view) {
     scene->card_view = -1;
     scene->stats.views++;
     scene->view_continues = false;
-    zr_history::begin_view(zr_frame_context(f), zr_context_submitted(zr_frame_context(f)), *view);
+    if (scene->want_motion)
+        zr_history::begin_view(zr_frame_context(f), zr_context_submitted(zr_frame_context(f)), *view);
     if (zr_step_scan::on()) {
         zr_step_scan::frame(zr_context_submitted(zr_frame_context(f)));
         if (view->camera.id != 0)
@@ -6636,6 +6671,17 @@ int zr_scene_last_light_sets(ZrSceneLightSet *out, int capacity) {
 void zr_scene_last_stats(ZrSceneStats *out) {
     std::lock_guard<std::mutex> lock(last_frame.mutex);
     *out = last_frame.stats;
+}
+
+void zr_scene_set_debug_stats(int enabled) {
+    g_scene_debug_stats.store(enabled < 0 ? -1 : (enabled ? 1 : 0), std::memory_order_relaxed);
+}
+
+int zr_scene_debug_stats(void) {
+    const int mode = g_scene_debug_stats.load(std::memory_order_relaxed);
+    if (mode >= 0)
+        return mode;
+    return zr_gpu_pass_timing_state() != 0 ? 1 : 0;
 }
 
 void zr_scene_settle(ZrContext *c) {

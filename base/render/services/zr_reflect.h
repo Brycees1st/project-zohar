@@ -35,6 +35,9 @@ struct Inputs {
     float strength = 0.3f;
     bool dither = false;
     bool hdr = false;
+    /* Optional zero-copy target swap for full-screen RGBA16F compositing. */
+    ZrGpuTexture **target_swap = nullptr;
+    ZrGpuTexture **swap_scratch = nullptr;
 };
 
 /* Dimensions of the dynamic equirectangular ambient fallback probe (cs_reflect_env). */

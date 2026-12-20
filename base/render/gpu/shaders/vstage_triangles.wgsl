@@ -31,6 +31,8 @@ const H_ITEMS: u32 = 1u;
 const H_RUNS: u32 = 2u;
 const H_VERTICES: u32 = 5u;
 const H_LIGHTS: u32 = 9u;
+const H_FLAGS: u32 = 15u;
+const FLAG_COUNT_TRIANGLES: u32 = 2u;
 const VIEW_WORDS: u32 = 12u;
 const V_CAMERA: u32 = 8u;
 const ITEM_WORDS: u32 = 56u;
@@ -200,5 +202,7 @@ fn triangle_pass(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wor
     I[t * 3u] = select(v - 2u, v, dropped);
     I[t * 3u + 1u] = select(v - 1u, v, dropped);
     I[t * 3u + 2u] = v;
-    atomicAdd(&C[item_index * 3u + decision], 1u);
+    if ((P[H_FLAGS] & FLAG_COUNT_TRIANGLES) != 0u) {
+        atomicAdd(&C[item_index * 3u + decision], 1u);
+    }
 }
