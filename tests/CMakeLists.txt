@@ -879,6 +879,13 @@ if(TARGET zohar_x1_main AND ZOHAR_GAME_LINK_TESTS)
     target_include_directories(test_x1_quick_heal PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_options(test_x1_quick_heal PRIVATE -Wl,--allow-multiple-definition)
     add_test(NAME test_x1_quick_heal COMMAND test_x1_quick_heal)
+    # Episode I runtime cheats (combat, loot, field stealth, multipliers, values).
+    add_executable(test_x1_cheats test_x1_cheats.c)
+    target_link_libraries(test_x1_cheats PRIVATE zohar_x1_ov01 zohar_x1_main zohar_x1_ov02 zohar_x1_ssd zohar_x1_port
+                          zohar_x1_flags zohar_base)
+    target_include_directories(test_x1_cheats PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_options(test_x1_cheats PRIVATE -Wl,--allow-multiple-definition)
+    add_test(NAME test_x1_cheats COMMAND test_x1_cheats)
     # The think machine on every enemy program of the pack.
     add_executable(test_x1_battle_ai test_x1_battle_ai.c)
     target_link_libraries(test_x1_battle_ai PRIVATE zohar_x1_ov01 zohar_x1_main zohar_x1_ov02 zohar_x1_ssd zohar_x1_port zohar_x1_flags
@@ -1597,7 +1604,7 @@ if(TARGET zohar_x2_port)
     # The script debugger and the detectors, on the game's own script machine. The whole game goes in, as it
     # goes into the program.
     if(ZOHAR_GAME_LINK_TESTS)
-        foreach(_test test_x2_script_debug test_x2_detectors test_x2_probes test_x2_step test_x2_debug_actions test_x2_render test_x2_episode1_saves test_x2_quick_heal)
+        foreach(_test test_x2_script_debug test_x2_detectors test_x2_probes test_x2_step test_x2_debug_actions test_x2_render test_x2_episode1_saves test_x2_quick_heal test_x2_cheats)
             zohar_test(${_test} ${_test}.c)
             foreach(_unit port main ov01 ov02)
                 target_link_libraries(${_test} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,zohar_x2_${_unit}>")
@@ -1656,7 +1663,7 @@ if(TARGET zohar_x3_port)
         add_test(NAME test_x3_symbols COMMAND test_x3_symbols ${_zohar_folder}/x3.project.zpk)
         # The script debugger, detectors, debug actions, probes, step, render, and Episode II clear-data check
         # on the game's own code.
-        foreach(_test test_x3_script_debug test_x3_detectors test_x3_debug_actions test_x3_probes test_x3_step test_x3_render test_x3_episode2_saves test_x3_quick_heal test_x3_puzzle_text test_x3_focus_target)
+        foreach(_test test_x3_script_debug test_x3_detectors test_x3_debug_actions test_x3_probes test_x3_step test_x3_render test_x3_episode2_saves test_x3_quick_heal test_x3_cheats test_x3_puzzle_text test_x3_focus_target)
             zohar_test(${_test} ${_test}.c)
             foreach(_unit port main ov01 ov02 ov04)
                 target_link_libraries(${_test} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,zohar_x3_${_unit}>")

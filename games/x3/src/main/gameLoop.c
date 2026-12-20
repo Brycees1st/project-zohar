@@ -24,6 +24,7 @@
 #include "main/seft.h"
 #include "x3_overlay.h"
 #include "x3_memory.h"
+#include "x3_cheats.h"
 #include "main/poolBlock.h"
 #include "zohar/zlog.h"
 #include "main/xgl_render.h"
@@ -653,6 +654,9 @@ s32 x3_playerEnemyContact(void) {
     RgDispModel *playerUnit;
     RgDispModel *contactUnit;
 
+    if (x3_cheat_no_encounters()) {
+        return 0;
+    }
     playerUnit = x3_RgDispModelFindByKey(0);
     if (playerUnit == 0) {
         return 0;

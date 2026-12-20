@@ -1,6 +1,7 @@
 /* Optional field quick-heal for Episode I (x1_quick_heal.h). */
 #include "x1_quick_heal.h"
 
+#include "x1_cheats.h"
 #include "x1_debug_actions.h"
 #include "x1_module.h"
 #include "x1_port.h"
@@ -151,6 +152,7 @@ static int x1_qh_list_items(void *ctx, ZgsQuickHealItem *out, int capacity) {
         out[written].count = count;
         out[written].all_party = all_party;
         out[written].tier = (item->attributes & X1_ITEM_ATTR_HEAL_EP) != 0 ? 1 : 0;
+        out[written].no_consume = x1_cheat_no_item_consume();
         written++;
     }
     return written;
@@ -185,7 +187,8 @@ static int x1_qh_use_item(void *ctx, int item_id, int target_id) {
     (void)ctx;
     if (x1_dataItmBoxChk(item_id) <= 0)
         return 0;
-    x1_dataItmBoxDec(item_id);
+    if (!x1_cheat_no_item_consume())
+        x1_dataItmBoxDec(item_id);
     return X1_OVERLAY_CALL(1, x1_calcUseItemMenu)(target_id, item_id) != 0;
 }
 
@@ -232,8 +235,11 @@ static int x1_qh_list_skills(void *ctx, const ZgsQuickHealMember *members, int m
             if (!tec || (tec->jobType != 1 && tec->jobType != 2) || (tec->flags & 0x40u) != 0)
                 continue;
             cost = X1_OVERLAY_CALL(1, x1_calcTakeEpGetMenu)(caster_id, ether_id);
-            if (cost < 0 || members[i].ep < cost)
+            if (x1_cheat_infinite_ep()) {
+                cost = 0;
+            } else if (cost < 0 || members[i].ep < cost) {
                 continue;
+            }
             out[written].caster_index = i;
             out[written].caster_id = caster_id;
             out[written].skill_id = ether_id;

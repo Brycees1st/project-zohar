@@ -28,6 +28,7 @@
 #include "ov02/robo_battle.h"
 #include "ov02/robo_battle_table.h"
 #include "ov02/unit_cmd.h"
+#include "x3_cheats.h"
 #include "main/xc_decode.h"
 #include "main/sefEffectRuntime.h"
 #include "x3_memory.h"
@@ -1067,9 +1068,14 @@ s32 x3_battleActorCountdownCheck(BattleActor *actor) {
             unitSide = actor->battleUnit;
             battleEntry = ROBO_ACTOR_STATS(actor);
             scaledAmount = (battleEntry->maxHp * COUNTDOWN_HP_PERCENT) / 100;
+            if (x3_cheat_no_damage() && actor->battleKey > 0 && actor->battleKey < BATTLE_UNIT_COUNT) {
+                scaledAmount = 0;
+            }
             x3_calcHp(unitSide, -scaledAmount);
             x3_publishEntryRecords();
-            x3_battleUnitSubmitQueuedValue(actor, scaledAmount, 1);
+            if (scaledAmount > 0) {
+                x3_battleUnitSubmitQueuedValue(actor, scaledAmount, 1);
+            }
             x3_battleActorPostStartEvent(actor);
         } else {
             x3_battleActorStateSet(actor, 1, 0, 0);

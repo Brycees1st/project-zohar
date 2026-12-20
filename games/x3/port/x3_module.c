@@ -6,6 +6,7 @@
 #include "x3_achievements.h"
 #include "x3_autosave.h"
 #include "x3_boot.h"
+#include "x3_cheats.h"
 #include "x3_files.h"
 #include "x3_frame.h"
 #include "x3_options.h"
@@ -81,6 +82,7 @@ static void main_turn(void *user) {
         zrt_coop_request_exit(Z_EXIT_QUIT);
     /* The game waits for this turn to end: the debug actions that touch no game record run here. */
     zdbg_actions_run_pending(ZDBG_AT_ANY_FRAME);
+    x3_cheats_turn();
     /* The program's settings the player changed in that page. */
     zsettings_page_main_turn();
     /* The options of the game's options page: what the game changed goes to the settings, and a setting the
@@ -98,6 +100,7 @@ static int run(const ZGameRunArgs *args) {
     ZrtCoop *threads;
 
     session = args;
+    x3_cheats_reset();
     /* The bytes of the game's text that start a code: $ a markup ($zoom13;), & an icon (&07), a
      * backslash a line break. The settings in the game's options page leave them out of their texts. */
     zsettings_page_set_reserved("$&\\");

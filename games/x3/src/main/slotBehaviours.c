@@ -10,6 +10,7 @@
 #include "main/xenoActor.h"
 #include "main/xzSegmentBox.h"
 #include "main/walkMesh.h"
+#include "x3_cheats.h"
 
 typedef struct SectionRecordHead {
     unsigned char unk_00[0xE];
@@ -763,6 +764,9 @@ s32 x3_npcNoticeState(BehaviourWork *work) {
     SectionRecordHead *senseRecord;
 
     if ((work->bindingFlags->bindingBits & 0x02000000) != 0) {
+        if (x3_cheat_enemies_ignore()) {
+            return 1;
+        }
         if (x3_warningOffFramesGet() == 0) {
             senseRecord = (SectionRecordHead *)work->runtime->savedValues[4].record;
             work->cachedMotionRecord = senseRecord;
@@ -824,6 +828,10 @@ s32 x3_isOutsideRadius3D(void *, void *, f32);
 s32 x3_npcChaseShouldEnd(BehaviourWork *work) {
     s32 needsUpdate;
 
+    if (x3_cheat_enemies_ignore() && work != 0 && work->bindingFlags != 0 &&
+        (work->bindingFlags->bindingBits & 0x02000000) != 0) {
+        return 1;
+    }
     if ((x3_isOutsideRadius3D(&work->targetActor->position, &work->actorState->position,
                               work->behaviour->giveUpDistance) != 0) ||
         (needsUpdate = x3_warningOffFramesGet(), (needsUpdate != 0))) {

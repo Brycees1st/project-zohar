@@ -28,6 +28,7 @@
 #include "main/sef.h"
 #include "x1_text.h"
 #include "x1_run_report.h"
+#include "x1_cheats.h"
 #include "x1_battle_pilot.h"
 
 /* Defined here so the compiler emits its storage outside the inline asm
@@ -1631,7 +1632,9 @@ int x1_convKey2unit(BattleUnit *unit, int *command, ManWork *input, BattleUnit *
                     command[1] = 0;
                     command[3] = itemId;
                 }
-                x1_dataItmBoxDec(input->selection);
+                if (!x1_cheat_no_item_consume()) {
+                    x1_dataItmBoxDec(input->selection);
+                }
                 x1_run_report_battle_note(X1_BATTLE_NOTE_ITEM, x1_calcUPGet(unit)->charaId, input->selection,
                                           x1_dataItmBoxChk(input->selection), 1);
                 break;
@@ -1652,8 +1655,10 @@ int x1_convKey2unit(BattleUnit *unit, int *command, ManWork *input, BattleUnit *
                     command[1] = 2;
                     command[3] = itemId;
                 }
-                x1_dataItmBoxDec(input->selection);
-                x1_dataItmBoxDec(input->selection);
+                if (!x1_cheat_no_item_consume()) {
+                    x1_dataItmBoxDec(input->selection);
+                    x1_dataItmBoxDec(input->selection);
+                }
                 x1_run_report_battle_note(X1_BATTLE_NOTE_ITEM, x1_calcUPGet(unit)->charaId, input->selection,
                                           x1_dataItmBoxChk(input->selection), 2);
                 break;
@@ -2063,6 +2068,14 @@ int x1_stat1Proc(StatUnit *stat) {
             if (x1_calcStatGet(unit, 6, 0x100) != 0) {
                 x1_calcStatReset(unit, 4, 0x7FFF, 0);
                 x1_calcStatReset(unit, 5, 0x7FFF, 0);
+            }
+        }
+        if (unit->work != 0 && !(unit->work->flags & ACTOR_FLAG_ENEMY)) {
+            if (x1_cheat_no_damage() && hp > 0) {
+                hp = 0;
+            }
+            if (x1_cheat_infinite_ep() && ep > 0) {
+                ep = 0;
             }
         }
         /* A nonzero HP change is queued as one damage or recovery command. */
@@ -4184,7 +4197,7 @@ int x1_specNusumuProc(ScenarioBatExec *arg0, BattleUnit **arg1) {
 
     temp = (unsigned char *)x1_dataGainGet(x1_calcUPGet(*arg1)->charaId);
     check = 1;
-    if (arg0->tecId != 0x5A) {
+    if (arg0->tecId != 0x5A && !x1_cheat_guaranteed_rare_steal()) {
         check = x1_rnd(0x64) >= 0x33;
     }
     if (check != 0 && temp[0x11] != 0 && x1_calcStatGet(*arg1, 7, 8) == 0) {
@@ -5001,24 +5014,43 @@ void x1_monsGainSet(BattleUnit *unit) {
             monsGain.ep += rec[7];
             monsGain.sp += rec[8];
         }
-        var_16 = rec[0xB], sk_val = x1_calcSkill(p150, 0x1000, 0x8000);
-        var_3 = var_16 < 0x65;
-        if (sk_val > 0) {
-            var_16 += (var_16 * sk_val) / 100;
-            ;
-        }
-        if ((var_16 < 0x65) == 0) {
-            var_16 = 0x64;
-        }
-        if ((x1_rnd(0x64) < var_16) && (x1_calcStatGet((BattleUnit *)arg0, 7, 8) == 0)) {
-            grp = rec[0xE];
-            id = rec[0x11];
-        } else if ((x1_rnd(0x64) < rec[0xA]) && (x1_calcStatGet((BattleUnit *)arg0, 7, 0x10) == 0)) {
-            grp = rec[0xD];
-            id = rec[0x10];
-        }
-        if ((id != 0) && (x1_itemGrpChk(grp, id) != 0)) {
-            monsGainDropAdd(grp, id);
+        if (x1_cheat_guaranteed_drops()) {
+            int rareGrp = rec[0xE];
+            int rareId = rec[0x11];
+            int normGrp = rec[0xD];
+            int normId = rec[0x10];
+
+            if (rareId != 0 && x1_calcStatGet((BattleUnit *)arg0, 7, 8) == 0 &&
+                x1_itemGrpChk(rareGrp, rareId) != 0 && monsGain.num < 8) {
+                monsGainDropAdd(rareGrp, rareId);
+                id = rareId;
+            }
+            if (normId != 0 && x1_calcStatGet((BattleUnit *)arg0, 7, 0x10) == 0 &&
+                x1_itemGrpChk(normGrp, normId) != 0 && monsGain.num < 8) {
+                monsGainDropAdd(normGrp, normId);
+                if (id == 0) {
+                    id = normId;
+                }
+            }
+        } else {
+            var_16 = rec[0xB], sk_val = x1_calcSkill(p150, 0x1000, 0x8000);
+            var_3 = var_16 < 0x65;
+            if (sk_val > 0) {
+                var_16 += (var_16 * sk_val) / 100;
+            }
+            if ((var_16 < 0x65) == 0) {
+                var_16 = 0x64;
+            }
+            if ((x1_rnd(0x64) < var_16) && (x1_calcStatGet((BattleUnit *)arg0, 7, 8) == 0)) {
+                grp = rec[0xE];
+                id = rec[0x11];
+            } else if ((x1_rnd(0x64) < rec[0xA]) && (x1_calcStatGet((BattleUnit *)arg0, 7, 0x10) == 0)) {
+                grp = rec[0xD];
+                id = rec[0x10];
+            }
+            if ((id != 0) && (x1_itemGrpChk(grp, id) != 0)) {
+                monsGainDropAdd(grp, id);
+            }
         }
         x1_run_report_battle_note(X1_BATTLE_NOTE_GAIN, up->charaId, *((int *)rec), *((unsigned short *)(rec + 4)), id);
     }

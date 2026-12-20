@@ -26,8 +26,9 @@ typedef struct ZgsQuickHealMember {
 typedef struct ZgsQuickHealItem {
     int id;
     int count;
-    int all_party; /* nonzero when the item heals every party member at once */
-    int tier;      /* 0 for pure-HP medicinal items, 1 for combo HP+EP / full-restore items */
+    int all_party;  /* nonzero when the item heals every party member at once */
+    int tier;       /* 0 for pure-HP medicinal items, 1 for combo HP+EP / full-restore items */
+    int no_consume; /* nonzero when using the item does not decrement inventory stock */
 } ZgsQuickHealItem;
 
 typedef struct ZgsQuickHealSkill {

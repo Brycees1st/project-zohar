@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include "common.h"
+#include "x2_cheats.h"
 #include "x2_frame.h"
 #include "main/pad.h"
 #include "main/menu_draw.h"
@@ -2388,7 +2389,7 @@ void x2_menuDrawMemberItemList(int x, int y, ListCursor *cursor, unsigned char *
         rowStyle = (firstRow + i) == cursor->cursor;
         x2_textDrawDecimalShadow(x + 0xB9, y + i * 0x14 + 0x32, count, 2,
                               rowStyle ? MENU_LIST_COLOR_SELECTED : MENU_LIST_COLOR_IDLE);
-        if (x2_calcTotalParaMenu(x2_ptGetMenuMember()->id)->ep < count) {
+        if (!x2_cheat_infinite_ep() && x2_calcTotalParaMenu(x2_ptGetMenuMember()->id)->ep < count) {
             rowStyle |= 2;
         }
         x2_textDrawSegment(x + 0x18, y + i * 0x14 + 0x30, x2_battleLookupTextGet(items[i], 0), rowStyle);

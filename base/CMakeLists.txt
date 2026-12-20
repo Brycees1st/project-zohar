@@ -72,6 +72,7 @@ add_library(zohar_base STATIC
     infra/ui/zui.cpp
     infra/dbg/zdbg_ui.cpp
     infra/dbg/zdbg_registry.cpp
+    infra/dbg/zdbg_cheats.cpp
     infra/dbg/zdbg_console.cpp
     infra/dbg/zdbg_script_panels.cpp
     infra/dbg/zdbg_problems.cpp

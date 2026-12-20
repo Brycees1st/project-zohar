@@ -16,6 +16,7 @@
 #include "main/menu_pages_draw.h"
 #include "x1_frame.h"
 #include "x1_text.h"
+#include "x1_cheats.h"
 
 #define MENU_ITEM_SPECIAL_ID 36
 #define MENU_ITEM_USE_ALLOWED 0x8000
@@ -2636,7 +2637,9 @@ int x1_MenuItem(void) {
                         x1_xglSoundEffectNormalID(SE_BUZZER, 0);
                         break;
                     }
-                    x1_MenuBoxDec(itemKey);
+                    if (!x1_cheat_no_item_consume()) {
+                        x1_MenuBoxDec(itemKey);
+                    }
                     if (x1_MenuBoxChk(itemKey) == 0) {
                         x1_WindowSPKeepSelect(&x1_MenuItemList->window,
                                            &x1_MenuKeepSelect[menu->listTab * MENU_ITEM_KEEP_SELECT_SIZE]);
@@ -2739,7 +2742,9 @@ int x1_MenuItem(void) {
                             }
                         }
                     }
-                    x1_MenuBoxDec(itemKey);
+                    if (!x1_cheat_no_item_consume()) {
+                        x1_MenuBoxDec(itemKey);
+                    }
                     if (x1_MenuBoxChk(itemKey) == 0) {
                         x1_WindowSPKeepSelect(&x1_MenuItemList->window,
                                            &x1_MenuKeepSelect[x1_MenuWork.listTab * MENU_ITEM_KEEP_SELECT_SIZE]);

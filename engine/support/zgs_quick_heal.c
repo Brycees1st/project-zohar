@@ -337,11 +337,14 @@ static int run_item_phase(const ZgsQuickHealOps *ops, void *ctx, ZgsQuickHealMem
     if (!ops->list_items || !ops->predict_item_heal || !ops->use_item)
         return 0;
     for (step = 0; step < ZGS_QUICK_HEAL_MAX_STEPS && *total_missing > 0; step++) {
-        int item_count = ops->list_items(ctx, items, ZGS_QUICK_HEAL_MAX_ITEMS);
+        int item_count;
         ItemChoice choice;
         int found = 0;
         int tier;
         int old_missing = *total_missing;
+
+        memset(items, 0, sizeof(items));
+        item_count = ops->list_items(ctx, items, ZGS_QUICK_HEAL_MAX_ITEMS);
 
         if (item_count > ZGS_QUICK_HEAL_MAX_ITEMS)
             item_count = ZGS_QUICK_HEAL_MAX_ITEMS;
@@ -464,14 +467,18 @@ int zgs_quick_heal_run(const ZgsQuickHealOps *ops, void *ctx, int priority, ZgsQ
     return result.outcome;
 }
 
-static void plan_record_item(ZgsQuickHealPlan *plan, int item_id, int stock_before) {
+static void plan_record_item(ZgsQuickHealPlan *plan, int item_id, int stock_before, int no_consume) {
     int i;
     for (i = 0; i < plan->item_count; i++) {
         if (plan->items[i].item_id == item_id) {
             plan->items[i].used++;
-            plan->items[i].stock_after = plan->items[i].stock_before - plan->items[i].used;
-            if (plan->items[i].stock_after < 0)
-                plan->items[i].stock_after = 0;
+            if (no_consume) {
+                plan->items[i].stock_after = plan->items[i].stock_before;
+            } else {
+                plan->items[i].stock_after = plan->items[i].stock_before - plan->items[i].used;
+                if (plan->items[i].stock_after < 0)
+                    plan->items[i].stock_after = 0;
+            }
             return;
         }
     }
@@ -480,7 +487,7 @@ static void plan_record_item(ZgsQuickHealPlan *plan, int item_id, int stock_befo
         entry->item_id = item_id;
         entry->used = 1;
         entry->stock_before = stock_before;
-        entry->stock_after = stock_before > 0 ? stock_before - 1 : 0;
+        entry->stock_after = no_consume ? stock_before : (stock_before > 0 ? stock_before - 1 : 0);
     }
 }
 
@@ -565,10 +572,11 @@ static void plan_item_phase(const ZgsQuickHealOps *ops, void *ctx, ZgsQuickHealM
         *total_missing = party_missing(members, member_count, missing, injured_count, most_injured);
         if (*total_missing >= old_missing)
             break;
-        items[item_idx].count--;
+        if (!items[item_idx].no_consume)
+            items[item_idx].count--;
         plan->items_used++;
         plan->hp_restored += old_missing - *total_missing;
-        plan_record_item(plan, choice.item_id, initial_stock[item_idx]);
+        plan_record_item(plan, choice.item_id, initial_stock[item_idx], items[item_idx].no_consume);
     }
 }
 
@@ -675,6 +683,7 @@ int zgs_quick_heal_plan(const ZgsQuickHealOps *ops, void *ctx, int priority, Zgs
     }
 
     if (ops->list_items) {
+        memset(sim_items, 0, sizeof(sim_items));
         item_count = ops->list_items(ctx, sim_items, ZGS_QUICK_HEAL_MAX_ITEMS);
         if (item_count > ZGS_QUICK_HEAL_MAX_ITEMS)
             item_count = ZGS_QUICK_HEAL_MAX_ITEMS;

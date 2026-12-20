@@ -1,6 +1,7 @@
 /* Optional field quick-heal for Episode III (x3_quick_heal.h). */
 #include "x3_quick_heal.h"
 
+#include "x3_cheats.h"
 #include "x3_debug_data.h"
 #include "x3_module.h"
 #include "main/equipSkill.h"
@@ -127,6 +128,7 @@ static int x3_qh_list_items(void *ctx, ZgsQuickHealItem *out, int capacity) {
         out[written].count = count;
         out[written].all_party = all_party;
         out[written].tier = (cmd->classFlags & ITEM_RESTORES_EP) != 0 ? 1 : 0;
+        out[written].no_consume = x3_cheat_no_item_consume();
         written++;
     }
     return written;
@@ -174,7 +176,7 @@ static int x3_qh_list_skills(void *ctx, const ZgsQuickHealMember *members, int m
                 continue;
             if ((cmd->actionKind != 2 && cmd->actionKind != 3) || (cmd->moveFlags & 0xAu) != 0 || cmd->power == 0)
                 continue;
-            cost = x3_unitEtherCostGet(members[i].id, ether_id);
+            cost = x3_cheat_infinite_ep() ? 0 : x3_unitEtherCostGet(members[i].id, ether_id);
             if (cost < 0 || members[i].ep < cost)
                 continue;
             out[written].caster_index = i;

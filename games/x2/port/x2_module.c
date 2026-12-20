@@ -8,6 +8,7 @@
 #include "x2_battle_report.h"
 #include "x2_battle_tools.h"
 #include "x2_boot.h"
+#include "x2_cheats.h"
 #include "x2_debug_content.h"
 #include "x2_debug_tools.h"
 #include "x2_files.h"
@@ -64,6 +65,8 @@ static void main_turn(void *user) {
         zrt_coop_request_exit(Z_EXIT_QUIT);
     /* The game waits for this turn to end: the debug actions that touch no game record run here. */
     zdbg_actions_run_pending(ZDBG_AT_ANY_FRAME);
+    /* Runtime cheats: drain queued value edits and mid-battle toggle refreshes safely. */
+    x2_cheats_turn();
     /* The options the player chose in the game's options page become settings. */
     x2_system_options_main_turn();
     /* The program's settings the player changed in that page. */
@@ -87,6 +90,7 @@ static int run(const ZGameRunArgs *args) {
         zlog_write(zlog_channel("x2"), ZLOG_INFO, "the debug option is on (game.x2.debug.menus)");
     x2_boot_read_arguments(args->argc, args->argv);
     /* The script debugger starts from its start state; --debug-break gives it a breakpoint. */
+    x2_cheats_reset();
     x2_script_debug_reset();
     if (args->debug_break && x2_script_debug_set_break(args->debug_break) < 0)
         zlog_write(zlog_channel("x2"), ZLOG_WARN, "the breakpoint '%s' is not understood", args->debug_break);

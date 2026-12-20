@@ -14,6 +14,7 @@
 #include "main/xgl_2.h"
 #include "main/xgl_matrix_stack.h"
 #include "main/xzSegmentBox.h"
+#include "x3_cheats.h"
 
 /* The part of the buffer that the path agent tables took on the console, which x3_pathAgentSystemInitBuffer is given.
  */
@@ -910,6 +911,9 @@ s32 x3_fieldAiWarningOn(void) {
 
 /* Sets bit 2 of the frame requests of the field AI. */
 void x3_npcRaiseWarning(void) {
+    if (x3_cheat_enemies_ignore()) {
+        return;
+    }
     x3_gFieldAiWork[0].frameRequests = x3_gFieldAiWork[0].frameRequests | 2;
 }
 
@@ -1634,6 +1638,15 @@ void x3_npcSenseCheck(void) {
 
     work = x3_fieldAiWorkBlockGet();
     keyModel = x3_RgDispModelFindByKey(0);
+    if (x3_cheat_enemies_ignore() && work != 0 && work->actorRef != 0 &&
+        (work->actorRef->bindingBits & 0x02000000) != 0) {
+        work->request = x3_fieldAiCurrentRecordGet();
+        sense = (SenseRequest *)work->request;
+        if (sense != 0) {
+            sense->issuedBits = 0;
+        }
+        return;
+    }
     if (x3_warningOffFramesGet() != 0) {
         return;
     }

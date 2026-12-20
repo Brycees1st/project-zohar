@@ -3608,6 +3608,11 @@ void x1_dmgNumPut(GrPacket *packet, int x, int y, int num, int type) {
     int digitWidth;
 
     digitWidth = 0xF;
+    if (num > 9999) {
+        num = 9999;
+    } else if (num < 0) {
+        num = 0;
+    }
     place = 1;
     divisor = 1000;
     x1_digits = 0;

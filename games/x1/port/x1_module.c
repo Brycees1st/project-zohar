@@ -5,6 +5,7 @@
 #include "x1_module.h"
 #include "x1_achievements.h"
 #include "x1_autosave.h"
+#include "x1_cheats.h"
 #include "x1_save_card.h"
 #include "x1_boot.h"
 #include "x1_debug_actions.h"
@@ -59,12 +60,15 @@ void x1_session_main_turn(void *user) {
     zsettings_page_main_turn();
     /* Whether the pick tool wants the owners of the next frames' draws. */
     x1_debug_pick_turn();
+    /* Pending cheat value mutations queued from the overlay. */
+    x1_cheats_turn();
 }
 
 static int run(const ZGameRunArgs *args) {
     int reason;
 
     session = args;
+    x1_cheats_reset();
     /* The bytes of the game's font that are codes: # selects a glyph by number, a backslash starts an
      * escape. The settings in the game's options screen leave them out of their texts. */
     zsettings_page_set_reserved("#\\");

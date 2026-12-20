@@ -1,4 +1,5 @@
 #include "common.h"
+#include "x2_cheats.h"
 #include "main/yg2path.h"
 #include "main/xgl_render.h"
 #include "shared.h"
@@ -3539,7 +3540,8 @@ int x2_menuEtherPlaceStep(ControlSlot *slot) {
                 int index = slot->link->cursor;
                 limit = (int)x2_ptGetMenuMemberState()->ep;
                 ctxS4 = x2_ptGetMenuMember();
-                if (x2_calcTakeEpGetMenu(ctxS4->id, learnedEtherList[slot->link->cursor]) > limit) {
+                if (!x2_cheat_infinite_ep() &&
+                    x2_calcTakeEpGetMenu(ctxS4->id, learnedEtherList[slot->link->cursor]) > limit) {
                     x2_seVoiceStartDefault(MENU_SE_REFUSE);
                 } else {
                     x2_seVoiceStartDefault(MENU_SE_CONFIRM);
@@ -3588,7 +3590,8 @@ int x2_menuEtherPlaceStep(ControlSlot *slot) {
                 x2_calcUseEtherMenu(ctx->id, id20, learnedEtherList[slot->link->cursor]);
                 t16 = (short)x2_ptGetMenuMemberState()->ep;
                 ctx = x2_ptGetMenuMember();
-                if (!(t16 >= x2_calcTakeEpGetMenu(ctx->id, learnedEtherList[slot->link->cursor]))) {
+                if (!x2_cheat_infinite_ep() &&
+                    !(t16 >= x2_calcTakeEpGetMenu(ctx->id, learnedEtherList[slot->link->cursor]))) {
                     x2_menuSceneFlags = x2_menuSceneFlags | 1;
                     menu->flags = menu->flags & ~1;
                     slot->state = 4;

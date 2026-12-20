@@ -1,6 +1,7 @@
 /* Optional field quick-heal for Episode II (x2_quick_heal.h). */
 #include "x2_quick_heal.h"
 
+#include "x2_cheats.h"
 #include "x2_debug_data.h"
 #include "x2_module.h"
 #include "x2_release.h"
@@ -178,6 +179,7 @@ static int x2_qh_list_items(void *ctx, ZgsQuickHealItem *out, int capacity) {
         out[written].count = count;
         out[written].all_party = all_party;
         out[written].tier = tier;
+        out[written].no_consume = x2_cheat_no_item_consume();
         written++;
     }
     return written;
@@ -250,7 +252,7 @@ static int x2_qh_list_skills(void *ctx, const ZgsQuickHealMember *members, int m
                 continue;
             if (tec->kindBits.kind == 2 && (tec->hitFlags & 0x20u) != 0)
                 continue;
-            cost = x2_calcTakeEpGetMenu(caster_id, ether_id);
+            cost = x2_cheat_infinite_ep() ? 0 : x2_calcTakeEpGetMenu(caster_id, ether_id);
             if (cost < 0 || members[i].ep < cost)
                 continue;
             out[written].caster_index = i;

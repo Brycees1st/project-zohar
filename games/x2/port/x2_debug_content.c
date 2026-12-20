@@ -4,6 +4,7 @@
 
 #include "x2_battle_tools.h"
 #include "x2_boot.h"
+#include "x2_cheats.h"
 #include "x2_debug_actions.h"
 #include "x2_debug_data.h"
 #include "x2_debug_panels.h"
@@ -39,6 +40,7 @@ void x2_debug_register(void) {
     x2_debug_world_register();
     x2_freecam_register();
     x2_pick_register();
+    x2_cheats_register();
     zdbg_add_layout("tester", 0, "x2.where,x2.travel,x2.tester,x2.party,x2.battle,x2.members,x2.items,x2.time_save");
     zdbg_add_layout("scripts", "overlay.layout.scripts",
                     "x2.script_threads,x2.script_debugger,x2.script_calls,x2.script_memory");

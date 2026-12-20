@@ -96,6 +96,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
     target_sources(zohar_x1_port PRIVATE x1/port/x1_freecam.c x1/port/x1_freecam_game.c x1/port/x1_freecam_state.c)
     target_sources(zohar_x1_port PRIVATE x1/port/x1_debug_world.c x1/port/x1_debug_light.c x1/port/x1_debug_pick.c x1/port/x1_pick.c)
     target_sources(zohar_x1_port PRIVATE x1/port/x1_item_key.c x1/port/x1_item_key_owner.c)
+    target_sources(zohar_x1_port PRIVATE x1/port/x1_cheats_state.c x1/port/x1_cheats.c)
     # The port's glue calls into the game's main unit and the other way round.
     target_link_libraries(zohar_x1_port PUBLIC zohar_x1_main)
     target_include_directories(zohar_x1_port PUBLIC x1/include)
@@ -173,7 +174,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
     x2/port/x2_script_debug.c x2/port/x2_script_flags.c x2/port/x2_detectors.c x2/port/x2_detector_hooks.c
     x2/port/x2_battle_report.c x2/port/x2_battle_tools.c x2/port/x2_battle_pilot.c x2/port/x2_effect_probe.c x2/port/x2_sound_probe.c x2/port/x2_debug_tester.c
     x2/port/x2_step_audit.c x2/port/x2_achievements.c)
-    target_sources(zohar_x2_port PRIVATE x2/port/x2_minimap.c)
+    target_sources(zohar_x2_port PRIVATE x2/port/x2_minimap.c x2/port/x2_cheats_state.c x2/port/x2_cheats.c)
     target_include_directories(zohar_x2_port PUBLIC x2/include)
     target_link_libraries(zohar_x2_port PRIVATE zohar_x2_flags zohar_warnings)
     # The module's descriptor names the game's converter.
@@ -241,7 +242,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
         x3/port/x3_debug_tools.c x3/port/x3_debug_data.c x3/port/x3_debug_places.c x3/port/x3_debug_actions.c
         x3/port/x3_debug_panels.c x3/port/x3_debug_tester.c x3/port/x3_debug_world.c x3/port/x3_freecam.c x3/port/x3_pick.c
         x3/port/x3_battle_report.c x3/port/x3_battle_pilot.c x3/port/x3_battle_tools.c x3/port/x3_effect_probe.c)
-    target_sources(zohar_x3_port PRIVATE x3/port/x3_minimap.c)
+    target_sources(zohar_x3_port PRIVATE x3/port/x3_minimap.c x3/port/x3_cheats_state.c x3/port/x3_cheats.c)
     target_include_directories(zohar_x3_port PUBLIC x3/include)
     target_link_libraries(zohar_x3_port PRIVATE zohar_x3_flags zohar_warnings)
     # The module's descriptor names the game's converter.

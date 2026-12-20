@@ -19,6 +19,7 @@
 #include "main/characterResourceTable.h"
 #include "main/sefEffectRuntime.h"
 #include "x3_original_defect.h"
+#include "x3_cheats.h"
 
 /* The player (kind 1), a person (kind 2) and a breakable object (kind 0x40) are map units of the table
  * (rg_dispmodel.h). Their blocks are members of RgDispModel.block (mapUnitKinds.h) and the unit's actor is
@@ -614,7 +615,9 @@ s32 x3_trapSetStart(float x, float y, float z) {
     spawnRequest.groundId = ownerModel->id;
     x3_trapCreate(&spawnRequest);
     itemCount = x3_itemCountGet(0, 0x38);
-    x3_itemCountSet(0, 0x38, itemCount - 1);
+    if (!x3_cheat_no_item_consume()) {
+        x3_itemCountSet(0, 0x38, itemCount - 1);
+    }
     return 1;
 }
 
