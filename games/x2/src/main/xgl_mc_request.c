@@ -39,8 +39,11 @@ static unsigned char xglMcQueueTop;
 static unsigned char xglMcQueueEnd;
 static McQueueEntry xglMcQueue[16];
 
+static int xglMcMainStep(void);
+
 /* Queues a memory-card request (the parameters are copied for the commands that use them),
- * clears *result and runs one step of xglMcMain. */
+ * clears *result and runs one step of xglMcMain (never draining the whole queue here, because
+ * callers such as save_screen.c set their waiting UI state right after x2_xglMcRequest returns). */
 int x2_xglMcRequest(int port, int command, McRequestParam *param, int *result) {
     int index;
     McQueueEntry *entry;
@@ -68,7 +71,7 @@ int x2_xglMcRequest(int port, int command, McRequestParam *param, int *result) {
         break;
     }
     xglMcQueueEnd = (index + 1) & MC_QUEUE_MASK;
-    x2_xglMcMain();
+    xglMcMainStep();
     return 0;
 }
 
