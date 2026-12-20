@@ -373,9 +373,7 @@ bool embedded_set_span(const uint8_t *model, size_t size, size_t &offset, size_t
 
 bool TextureSetSource::load_embedded(const uint8_t *set, size_t size, std::string &error) {
     const size_t kSetHeader = 0x30, kImageHeader = 0x40, kPacketHeader = 32;
-    memory_.clear();
-    written_.assign(memory_.word_count() / TextureMemory::kWordsPerBlock, 0);
-    uploads_.clear();
+    reset();
     if (size < kSetHeader) {
         error = "the embedded texture set is shorter than its header";
         return false;
@@ -407,23 +405,25 @@ bool TextureSetSource::load_embedded(const uint8_t *set, size_t size, std::strin
             return false;
         }
         const uint8_t *pixels = h + kImageHeader + kPacketHeader;
-        const uint64_t base = static_cast<uint64_t>(u.block) * TextureMemory::kWordsPerBlock;
-        uint32_t *words = memory_.words();
-        for (uint32_t y = 0; y < u.height; y++) {
-            for (uint32_t x = 0; x < u.width; x++) {
-                size_t n = static_cast<size_t>(y) * u.width + x;
-                TexelPlace place = indexed ? place_t8(u.buffer_width, x, y) : place_ct32(u.buffer_width, x, y);
-                uint64_t word = base + place.word;
-                if (word >= memory_.word_count()) {
-                    error = name + " reaches outside the texture memory";
-                    return false;
-                }
-                if (indexed)
-                    words[word] = (words[word] & ~(0xFFu << place.shift)) | static_cast<uint32_t>(pixels[n])
-                                                                                << place.shift;
-                else
-                    words[word] = get_u32(pixels + n * 4);
-                mark(static_cast<uint32_t>(word));
+        if (indexed) {
+            if (!memory_.write_rect_t8(u.block, u.buffer_width, u.width, u.height, pixels, written_.data(),
+                                       &dirty_blocks_)) {
+                error = name + " reaches outside the texture memory";
+                return false;
+            }
+        } else {
+            if (static_cast<uint64_t>(u.block) * TextureMemory::kWordsPerBlock >= memory_.word_count()) {
+                error = name + " reaches outside the texture memory";
+                return false;
+            }
+            const size_t count = static_cast<size_t>(u.width) * u.height;
+            std::vector<uint32_t> ct32(count);
+            for (size_t n = 0; n < count; n++)
+                ct32[n] = get_u32(pixels + n * 4);
+            if (!memory_.write_rect_ct32(u.block * TextureMemory::kWordsPerBlock, u.buffer_width, u.width, u.height,
+                                         ct32.data(), written_.data(), &dirty_blocks_)) {
+                error = name + " reaches outside the texture memory";
+                return false;
             }
         }
         uploads_.push_back(u);
@@ -689,9 +689,7 @@ void effect_own_pairs(const uint8_t *data, size_t size, std::vector<EffectPair> 
 }
 
 bool TextureSetSource::load_effect(const uint8_t *data, size_t size, std::string &error) {
-    memory_ = TextureMemory(kEffectMemoryWords);
-    written_.assign(memory_.word_count() / TextureMemory::kWordsPerBlock, 0);
-    uploads_.clear();
+    reset(kEffectMemoryWords);
     effect_entries_.clear();
     std::vector<EffectChunk> chunks;
     size_t extent = 0;
@@ -751,14 +749,13 @@ bool TextureSetSource::load_effect(const uint8_t *data, size_t size, std::string
             if (room < static_cast<size_t>(width) * height * 4) {
                 e.problem = "the chunk is shorter than its colors";
             } else {
-                std::vector<uint32_t> colors(static_cast<size_t>(width) * height);
-                for (size_t i = 0; i < colors.size(); i++)
+                uint32_t colors[256];
+                const size_t color_count = static_cast<size_t>(width) * height;
+                for (size_t i = 0; i < color_count; i++)
                     colors[i] = get_u32(pixels + i * 4);
-                if (!memory_.write_rect_ct32(static_cast<uint32_t>(base), 1, width, height, colors.data()))
+                if (!memory_.write_rect_ct32(static_cast<uint32_t>(base), 1, width, height, colors, written_.data(),
+                                             &dirty_blocks_))
                     e.problem = "the upload reaches outside the texture memory";
-                for (uint32_t y = 0; y < height; y++)
-                    for (uint32_t x = 0; x < width; x++)
-                        mark(static_cast<uint32_t>(base) + place_ct32(1, x, y).word);
                 uploads_.push_back({e.block, 1, width, height, kPixelFormatCt32});
             }
         } else if ((e.bits != 4 && e.bits != 8) || e.width == 0 || e.height == 0 || e.width > 1024 || e.height > 1024) {
@@ -767,23 +764,13 @@ bool TextureSetSource::load_effect(const uint8_t *data, size_t size, std::string
             e.problem = "the chunk is shorter than its pixels";
         } else {
             const bool four_bit = e.bits == 4;
-            uint32_t *words = memory_.words();
-            for (uint32_t y = 0; y < e.height && e.problem.empty(); y++) {
-                for (uint32_t x = 0; x < e.width; x++) {
-                    size_t n = static_cast<size_t>(y) * e.width + x;
-                    /* In a byte of 4-bit pixels the low half is the left pixel. */
-                    uint32_t index = four_bit ? (pixels[n / 2] >> ((n & 1) * 4)) & 15u : pixels[n];
-                    TexelPlace place = four_bit ? place_t4(e.buffer_width, x, y) : place_t8(e.buffer_width, x, y);
-                    uint64_t at = base + place.word;
-                    if (at >= memory_.word_count()) {
-                        e.problem = "the upload reaches outside the texture memory";
-                        break;
-                    }
-                    uint32_t mask = (four_bit ? 15u : 255u) << place.shift;
-                    words[at] = (words[at] & ~mask) | index << place.shift;
-                    mark(static_cast<uint32_t>(at));
-                }
-            }
+            const bool ok = four_bit
+                                ? memory_.write_rect_t4(e.block, e.buffer_width, e.width, e.height, pixels,
+                                                        written_.data(), &dirty_blocks_)
+                                : memory_.write_rect_t8(e.block, e.buffer_width, e.width, e.height, pixels,
+                                                        written_.data(), &dirty_blocks_);
+            if (!ok)
+                e.problem = "the upload reaches outside the texture memory";
             uploads_.push_back(
                 {e.block, e.buffer_width, e.width, e.height, four_bit ? kPixelFormatT4 : kPixelFormatT8});
         }
@@ -898,7 +885,7 @@ void effect_windows(const TextureSetSource &source, const std::vector<EffectPair
 bool build_effect_twin(const uint8_t *data, size_t size, const std::vector<EffectPair> &pairs,
                        std::vector<uint8_t> &twin, EffectTwinReport &report, std::string &error) {
     twin.clear();
-    TextureSetSource source;
+    thread_local TextureSetSource source;
     if (!source.load_effect(data, size, error))
         return false;
     std::vector<EffectPair> all = pairs;

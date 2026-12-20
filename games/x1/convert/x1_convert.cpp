@@ -2,6 +2,7 @@
 
 #include "x1_archive.h"
 #include "engine/zgc_arx.h"
+#include "engine/zgc_parallel.h"
 #include "engine/zgc_twin_source.h"
 #include "x1_font_twin.h"
 #include "x1_lex.h"
@@ -506,36 +507,7 @@ int add_entry(ZpkWriter *writer, const std::string &name, const uint8_t *data, s
     return result;
 }
 
-/* Runs work(i) for every i below count on several threads, and emit(i) on the calling
- * thread in the order of i. The work is done in batches, so that only the results of one
- * batch are in memory at a time. emit returns a ZError and stops the run when it is not
- * Z_OK. */
-template <typename Work, typename Emit>
-int run_ordered(size_t count, unsigned threads, const std::function<bool()> &stop_requested, Work work, Emit emit) {
-    const size_t batch = std::max<size_t>(1, static_cast<size_t>(threads) * 4);
-    for (size_t start = 0; start < count; start += batch) {
-        if (stop_requested && stop_requested())
-            return Z_ERROR_BUSY;
-        const size_t end = std::min(count, start + batch);
-        std::atomic<size_t> next{start};
-        auto loop = [&]() {
-            for (size_t i = next.fetch_add(1); i < end; i = next.fetch_add(1))
-                work(i);
-        };
-        std::vector<std::thread> pool;
-        for (size_t t = 1; t < threads && t < end - start; t++)
-            pool.emplace_back(loop);
-        loop();
-        for (std::thread &t : pool)
-            t.join();
-        for (size_t i = start; i < end; i++) {
-            int result = emit(i);
-            if (result != Z_OK)
-                return result;
-        }
-    }
-    return Z_OK;
-}
+using zgc::run_ordered;
 
 std::string key_text(const uint8_t key[16]) {
     return std::string(reinterpret_cast<const char *>(key), 16);
@@ -623,8 +595,7 @@ int add_texture_and_model_twins(const Source &source, const Scope &scope, ZpkWri
                                 const ConvertOptions &options, RenderPackReport &report,
                                 std::map<std::string, bool> &written,
                                 std::map<std::string, std::vector<TextureWindow>> &built_images) {
-    unsigned threads = options.threads ? options.threads : std::thread::hardware_concurrency();
-    threads = std::max(1u, std::min(threads, 64u));
+    unsigned threads = zgc::worker_threads(options.threads);
 
     /* The files, in the order of their paths. */
     std::vector<ModelFile> models;
@@ -1170,7 +1141,7 @@ int add_texture_and_model_twins(const Source &source, const Scope &scope, ZpkWri
             if (!read_part(source, u.index, u.member, u.embedded ? kModelSizeLimit : kTextureSetSizeLimit, data,
                            u.error))
                 return;
-            TextureSetSource source;
+            thread_local TextureSetSource source;
             if (u.embedded) {
                 size_t offset = 0, length = 0;
                 if (!embedded_set_span(data.data(), data.size(), offset, length)) {
@@ -1493,8 +1464,7 @@ size_t scene_member_file_size(const std::vector<uint8_t> &member) {
 int add_archive_member_paths(const Source &source, const Scope &scope, ZpkWriter *writer, const ConvertOptions &options,
                              RenderPackReport &report, std::map<std::string, bool> &written,
                              std::map<std::string, std::vector<TextureWindow>> &built_images) {
-    unsigned threads = options.threads ? options.threads : std::thread::hardware_concurrency();
-    threads = std::max(1u, std::min(threads, 64u));
+    unsigned threads = zgc::worker_threads(options.threads);
     /* Snapshot of twin keys already present before the parallel archive scan, read-only in workers. */
     std::set<std::string> known_before;
     for (const auto &entry : written)
@@ -1653,7 +1623,7 @@ int add_archive_member_paths(const Source &source, const Scope &scope, ZpkWriter
                 std::vector<uint32_t> flags;
                 if (old_key.empty() || !set_images(old_key, windows, &flags))
                     return false;
-                TextureSetSource set;
+                thread_local TextureSetSource set;
                 std::vector<uint8_t> twin;
                 std::string error;
                 if ((embedded ? !set.load_embedded(bytes, size, error) : !set.load_xtx(bytes, size, error)) ||
@@ -1714,7 +1684,7 @@ int add_archive_member_paths(const Source &source, const Scope &scope, ZpkWriter
                 std::map<std::string, std::vector<std::pair<TextureWindow, TextureWindow>>> archive_sheet_width;
                 auto build_fallback_set = [&](const std::string &from, const uint8_t *bytes, size_t size, bool embedded,
                                               const std::string &key, const std::vector<TextureWindow> &candidates) {
-                    TextureSetSource set;
+                    thread_local TextureSetSource set;
                     std::string error;
                     if (embedded ? !set.load_embedded(bytes, size, error) : !set.load_xtx(bytes, size, error)) {
                         report.notes.push_back(from + ": " + error);
@@ -1983,8 +1953,7 @@ int add_archive_member_paths(const Source &source, const Scope &scope, ZpkWriter
  * the image pairs they name in the two shared packs, the second builds the twins. */
 int add_effect_twins(const Source &source, const Scope &scope, ZpkWriter *writer, const ConvertOptions &options,
                      RenderPackReport &report, std::map<std::string, bool> &written) {
-    unsigned threads = options.threads ? options.threads : std::thread::hardware_concurrency();
-    threads = std::max(1u, std::min(threads, 64u));
+    unsigned threads = zgc::worker_threads(options.threads);
     struct EffectFile {
         std::string path;
         uint64_t index = 0, size = 0;
