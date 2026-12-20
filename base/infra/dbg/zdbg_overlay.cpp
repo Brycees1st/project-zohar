@@ -129,6 +129,14 @@ struct ZdbgOverlay {
     std::string cached_status;
     ZdbgState cached_status_state = ZDBG_STATE_PLAIN;
     std::vector<std::string> cached_notices;
+    bool cached_popups_wanted = false;
+    std::vector<Popup> cached_popups;
+    int cached_popup_place = 0;
+    std::vector<std::string> cached_challenge_icons;
+    int cached_indicator_place = 5, cached_progress_place = 5;
+    Popup cached_progress;
+    std::string cached_progress_icon;
+    bool cached_progress_shown = false;
     int cached_win_w = 0, cached_win_h = 0;
     int cached_px_w = 0, cached_px_h = 0;
 };
@@ -768,13 +776,17 @@ bool icon_ready_to_try(const ZdbgOverlay *o, const std::string &path) {
     return retry == o->icon_retry.end() || SDL_GetTicks() >= retry->second;
 }
 
-/* Whether what achievements show still changes: a popup or a fading progress card moves, and an
- * icon not yet loaded is retried once its cooldown ends. Loaded indicators alone stand still. */
+/* Whether what achievements show still changes: a fading popup or progress card moves, and an
+ * icon not yet loaded is retried once its cooldown ends. Static popups at full alpha and loaded
+ * indicators stand still and use the passive cache. */
 bool popups_moving(const ZdbgOverlay *o) {
     if (!popups_wanted(o))
         return false;
-    if (!o->popups.empty())
+    if (o->popup_fonts_pending)
         return true;
+    for (const ZdbgOverlay::Popup &p : o->popups)
+        if (p.alpha < 1.0f || icon_ready_to_try(o, p.icon))
+            return true;
     if (o->progress_shown && (o->progress.alpha < 1.0f || icon_ready_to_try(o, o->progress_icon)))
         return true;
     for (const std::string &path : o->challenge_icons)
@@ -784,8 +796,8 @@ bool popups_moving(const ZdbgOverlay *o) {
 }
 
 bool overlay_is_passive(const ZdbgOverlay *o) {
-    return !o->visible && !o->page_open && !o->single && !o->font_pending && !o->loading_shown && !marks_wanted(o) &&
-           !popups_moving(o) && !zdbg_world_any_on();
+    return !o->visible && !o->page_open && !o->single && !o->font_pending && !o->popup_fonts_pending &&
+           !o->loading_shown && !marks_wanted(o) && !popups_moving(o) && !zdbg_world_any_on();
 }
 
 bool overlay_has_pending_textures(const ZdbgOverlay *o) {
@@ -798,7 +810,7 @@ bool overlay_has_pending_textures(const ZdbgOverlay *o) {
 }
 
 bool passive_cache_matches(const ZdbgOverlay *o, int win_w, int win_h, int px_w, int px_h) {
-    if (!o->passive_cached || o->font_pending || overlay_has_pending_textures(o))
+    if (!o->passive_cached || o->font_pending || o->popup_fonts_pending || overlay_has_pending_textures(o))
         return false;
     if (o->cached_status != o->status || o->cached_status_state != o->status_state)
         return false;
@@ -809,6 +821,24 @@ bool passive_cache_matches(const ZdbgOverlay *o, int win_w, int win_h, int px_w,
             return false;
     } else if (!o->cached_notices.empty()) {
         return false;
+    }
+    const bool want_popups = popups_wanted(o);
+    if (want_popups != o->cached_popups_wanted)
+        return false;
+    if (want_popups) {
+        if (o->cached_popup_place != o->popup_place || o->cached_popups.size() != o->popups.size())
+            return false;
+        for (size_t i = 0; i < o->popups.size(); i++)
+            if (!same_popup(o->cached_popups[i], o->popups[i]))
+                return false;
+        if (o->cached_indicator_place != o->indicator_place || o->cached_challenge_icons != o->challenge_icons)
+            return false;
+        if (o->cached_progress_shown != o->progress_shown)
+            return false;
+        if (o->progress_shown &&
+            (o->cached_progress_place != o->progress_place || !same_popup(o->cached_progress, o->progress) ||
+             o->cached_progress_icon != o->progress_icon))
+            return false;
     }
     return true;
 }
@@ -1601,6 +1631,28 @@ const ZrGpuUiList *zdbg_overlay_build(ZdbgOverlay *o) {
         o->cached_status = o->status;
         o->cached_status_state = o->status_state;
         o->cached_notices = notices_wanted(o) ? o->notices : std::vector<std::string>{};
+        o->cached_popups_wanted = popups_wanted(o);
+        if (o->cached_popups_wanted) {
+            o->cached_popups = o->popups;
+            o->cached_popup_place = o->popup_place;
+            o->cached_challenge_icons = o->challenge_icons;
+            o->cached_indicator_place = o->indicator_place;
+            o->cached_progress_place = o->progress_place;
+            o->cached_progress_shown = o->progress_shown;
+            if (o->progress_shown) {
+                o->cached_progress = o->progress;
+                o->cached_progress_icon = o->progress_icon;
+            } else {
+                o->cached_progress = {};
+                o->cached_progress_icon.clear();
+            }
+        } else {
+            o->cached_popups.clear();
+            o->cached_challenge_icons.clear();
+            o->cached_progress_shown = false;
+            o->cached_progress = {};
+            o->cached_progress_icon.clear();
+        }
         o->cached_win_w = win_w;
         o->cached_win_h = win_h;
         o->cached_px_w = px_w;

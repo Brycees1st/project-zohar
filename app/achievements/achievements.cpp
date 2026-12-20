@@ -9,22 +9,36 @@
 
 #include <SDL3/SDL.h>
 
-#include <cctype>
-#include <cstring>
 #include <algorithm>
+#include <cctype>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
-#include <sstream>
+#include <mutex>
 #include <rc_error.h>
-
+#include <sstream>
 #include <string>
+#include <thread>
+#include <unordered_set>
 
 struct AchievementsRun {
     const AchievementsModule *m = nullptr;
     const AchievementOptions *options = nullptr;
     const ZGameAchievements *game = nullptr;
     rc_client_t *client = nullptr;
-    std::string hash, data_folder, dump_path, list_path;
+    std::string hash, data_folder, dump_path, list_path, badges_folder;
+    bool badges_dir_ready = false;
+    uintptr_t generation = 0;
+    std::unordered_set<std::string> known_badges; /* badge file names already on disk */
+    std::mutex save_mutex;
+    std::condition_variable save_cv;
+    std::string pending_list_data;
+    bool pending_list_dirty = false;
+    bool save_stop = false;
+    std::thread save_thread;
     int log = 0;
     uint64_t frames = 0;
     bool loaded = false;
@@ -44,6 +58,7 @@ struct AchievementsRun {
 namespace {
 
 AchievementsRun *g_run = nullptr;
+uintptr_t g_next_generation = 1;
 
 /* The server's note about a program it does not know, sent as an achievement that unlocks at once.
  * It says that hardcore unlocks cannot be earned, and this program offers casual mode only. */
@@ -84,15 +99,57 @@ bool safe_badge_name(const std::string &name) {
     return true;
 }
 
+void ensure_badges_indexed(AchievementsRun *a) {
+    if (a->badges_dir_ready || a->list_path.empty())
+        return;
+    a->badges_folder = a->list_path.substr(0, a->list_path.find_last_of("/\\") + 1) + "badges/";
+    SDL_CreateDirectory(a->badges_folder.c_str());
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(a->badges_folder, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entry_ec;
+        if (it->is_regular_file(entry_ec))
+            a->known_badges.insert(it->path().filename().string());
+    }
+    a->badges_dir_ready = true;
+}
+
+void badge_downloaded(int result, const char *path, void *user) {
+    if (result != 0 || !path || !*path || !g_run || reinterpret_cast<uintptr_t>(user) != g_run->generation)
+        return;
+    const char *slash = std::strrchr(path, '/');
+    const char *bslash = std::strrchr(path, '\\');
+    const char *sep = slash && bslash ? std::max(slash, bslash) : (slash ? slash : bslash);
+    const char *name = sep ? sep + 1 : path;
+    if (*name)
+        g_run->known_badges.insert(name);
+}
+
 std::string badge_file(const std::string &name, bool unlocked, const char *url) {
     if (!g_run || g_run->list_path.empty() || name.empty() || !safe_badge_name(name))
         return "";
-    const std::string folder = g_run->list_path.substr(0, g_run->list_path.find_last_of("/\\") + 1) + "badges/";
-    SDL_CreateDirectory(folder.c_str());
-    const std::string file = folder + name + (unlocked ? ".png" : "_lock.png");
-    if (url && *url && !SDL_GetPathInfo(file.c_str(), nullptr))
-        g_run->m->zach_download(g_run->client, url, file.c_str(), nullptr, nullptr);
+    ensure_badges_indexed(g_run);
+    const std::string filename = name + (unlocked ? ".png" : "_lock.png");
+    const std::string file = g_run->badges_folder + filename;
+    if (url && *url && g_run->known_badges.find(filename) == g_run->known_badges.end()) {
+        g_run->m->zach_download(g_run->client, url, file.c_str(), &badge_downloaded,
+                                reinterpret_cast<void *>(g_run->generation));
+    }
     return file;
+}
+
+void save_list_worker(AchievementsRun *a) {
+    for (;;) {
+        std::string data;
+        {
+            std::unique_lock<std::mutex> lock(a->save_mutex);
+            a->save_cv.wait(lock, [a] { return a->save_stop || a->pending_list_dirty; });
+            if (!a->pending_list_dirty)
+                return;
+            data.swap(a->pending_list_data);
+            a->pending_list_dirty = false;
+        }
+        SDL_SaveFile(a->list_path.c_str(), data.data(), data.size());
+    }
 }
 
 /* The list of the launcher's and the menu's Achievements screen, which shows without the network, in
@@ -125,7 +182,14 @@ void write_list(void) {
                 badge_file(field(a->badge_name), unlocked, unlocked ? a->badge_url : a->badge_locked_url);
             }
     g_run->m->rc_client_destroy_achievement_list(list);
-    SDL_SaveFile(g_run->list_path.c_str(), out.data(), out.size());
+    {
+        std::lock_guard<std::mutex> lock(g_run->save_mutex);
+        g_run->pending_list_data = std::move(out);
+        g_run->pending_list_dirty = true;
+        if (!g_run->save_thread.joinable())
+            g_run->save_thread = std::thread(save_list_worker, g_run);
+    }
+    g_run->save_cv.notify_one();
 }
 
 void RC_CCONV event(const rc_client_event_t *e, rc_client_t *) {
@@ -248,6 +312,9 @@ AchievementsRun *achievements_start(const AchievementsStart &start) {
     if (!start.options || !on(start.options->enabled) || !start.game || !start.game->achievements || g_run)
         return nullptr;
     AchievementsRun *a = new AchievementsRun;
+    a->generation = g_next_generation++;
+    if (a->generation == 0)
+        a->generation = g_next_generation++;
     a->options = start.options;
     a->game = start.game->achievements;
     a->log = start.log;
@@ -299,10 +366,19 @@ AchievementsRun *achievements_start(const AchievementsStart &start) {
 void achievements_stop(AchievementsRun *a) {
     if (!a)
         return;
+    a->generation = 0;
     if (a->client) {
         if (a->loaded)
             a->m->rc_client_unload_game(a->client);
         a->m->zach_client_destroy(a->client);
+    }
+    if (a->save_thread.joinable()) {
+        {
+            std::lock_guard<std::mutex> lock(a->save_mutex);
+            a->save_stop = true;
+        }
+        a->save_cv.notify_one();
+        a->save_thread.join();
     }
     if (g_run == a)
         g_run = nullptr;

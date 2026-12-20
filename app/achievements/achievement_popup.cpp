@@ -34,6 +34,7 @@ std::deque<Shown> g_popups;
 SDL_AudioStream *g_sound = nullptr;
 uint64_t g_sound_ns = 0;
 CachedWav g_unlock_wav;
+ZdbgOverlay *g_popup_fonts_overlay = nullptr;
 
 void stop_sound(void) {
     if (g_sound)
@@ -135,8 +136,9 @@ void achievement_popup_turn(ZdbgOverlay *overlay, uint64_t now_ns, int place,
         const float alpha = std::max(0.0f, std::min({1.0f, age / kFadeInNs, left / kFadeOutNs}));
         shown.push_back({s.popup.title.c_str(), s.popup.text.c_str(), alpha, s.popup.icon.c_str()});
     }
-    if (overlay && (!shown.empty() || indicators.progress)) {
-        /* The launcher's fonts, loaded when the first popup shows. */
+    if (overlay && overlay != g_popup_fonts_overlay && (!shown.empty() || indicators.progress)) {
+        g_popup_fonts_overlay = overlay;
+        /* The launcher's fonts, loaded once when the first popup shows. */
         if (const char *base = SDL_GetBasePath())
             zdbg_overlay_set_popup_fonts(overlay, (std::string(base) + "ui/fonts/Orbitron-Bold.ttf").c_str(),
                                          (std::string(base) + "ui/fonts/SairaSemiCondensed-SemiBold.ttf").c_str());
@@ -158,5 +160,6 @@ void achievement_popup_clear(void) {
     g_popups.clear();
     stop_sound();
     g_sound_ns = 0;
+    g_popup_fonts_overlay = nullptr;
     free_wav();
 }

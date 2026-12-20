@@ -23,6 +23,11 @@ inline uint8_t clamp8(int v) {
     return static_cast<uint8_t>(v < 0 ? 0 : v > 255 ? 255 : v);
 }
 
+inline uint8_t round_clamp8(float v) {
+    const float clamped = v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v);
+    return static_cast<uint8_t>(static_cast<int>(clamped + 0.5f));
+}
+
 inline int clamp_idx(int v, int hi) {
     return v < 0 ? 0 : v > hi ? hi : v;
 }
@@ -44,11 +49,74 @@ const Matrix &select_matrix(bool hd, bool full_range) {
 }
 
 /* Exact original bit-for-bit nearest-chroma conversion path. */
-template <typename T>
-void convert_nearest(int width, int height, const uint8_t *y_bytes, int y_stride, const uint8_t *u_bytes, int u_stride,
-                     const uint8_t *v_bytes, int v_stride, int shift_x, int shift_y, int shift, const Matrix &k,
-                     std::vector<uint8_t> &out) {
+template <typename T, bool FullRange>
+void convert_nearest_impl(int width, int height, const uint8_t *y_bytes, int y_stride, const uint8_t *u_bytes,
+                          int u_stride, const uint8_t *v_bytes, int v_stride, int shift_x, int shift_y, int shift,
+                          const Matrix &k, std::vector<uint8_t> &out) {
     out.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+    [[maybe_unused]] const int k_luma = k.luma;
+    const int k_r_cr = k.r_cr, k_g_cb = k.g_cb, k_g_cr = k.g_cr, k_b_cb = k.b_cb;
+    if (shift_x == 1) {
+        const int pairs = width >> 1;
+        const bool has_tail = (width & 1) != 0;
+        for (int y = 0; y < height; y++) {
+            const T *row_y = reinterpret_cast<const T *>(y_bytes + static_cast<ptrdiff_t>(y) * y_stride);
+            const T *row_u = reinterpret_cast<const T *>(u_bytes + static_cast<ptrdiff_t>(y >> shift_y) * u_stride);
+            const T *row_v = reinterpret_cast<const T *>(v_bytes + static_cast<ptrdiff_t>(y >> shift_y) * v_stride);
+            uint8_t *dst = &out[static_cast<size_t>(y) * static_cast<size_t>(width) * 4];
+            for (int cx = 0; cx < pairs; cx++) {
+                const int luma0 = row_y[cx * 2] >> shift;
+                const int luma1 = row_y[cx * 2 + 1] >> shift;
+                const int cb = (row_u[cx] >> shift) - 128;
+                const int cr = (row_v[cx] >> shift) - 128;
+                if constexpr (FullRange) {
+                    const int r_off = (k_r_cr * cr + 32768) >> 16;
+                    const int g_off = (k_g_cb * cb + k_g_cr * cr + 32768) >> 16;
+                    const int b_off = (k_b_cb * cb + 32768) >> 16;
+                    dst[0] = clamp8(luma0 + r_off);
+                    dst[1] = clamp8(luma0 - g_off);
+                    dst[2] = clamp8(luma0 + b_off);
+                    dst[3] = 128;
+                    dst[4] = clamp8(luma1 + r_off);
+                    dst[5] = clamp8(luma1 - g_off);
+                    dst[6] = clamp8(luma1 + b_off);
+                    dst[7] = 128;
+                } else {
+                    const int r_off = k_r_cr * cr + 32768;
+                    const int g_off = -k_g_cb * cb - k_g_cr * cr + 32768;
+                    const int b_off = k_b_cb * cb + 32768;
+                    const int c0 = k_luma * (luma0 - 16);
+                    const int c1 = k_luma * (luma1 - 16);
+                    dst[0] = clamp8((c0 + r_off) >> 16);
+                    dst[1] = clamp8((c0 + g_off) >> 16);
+                    dst[2] = clamp8((c0 + b_off) >> 16);
+                    dst[3] = 128;
+                    dst[4] = clamp8((c1 + r_off) >> 16);
+                    dst[5] = clamp8((c1 + g_off) >> 16);
+                    dst[6] = clamp8((c1 + b_off) >> 16);
+                    dst[7] = 128;
+                }
+                dst += 8;
+            }
+            if (has_tail) {
+                const int luma = row_y[width - 1] >> shift;
+                const int cb = (row_u[pairs] >> shift) - 128;
+                const int cr = (row_v[pairs] >> shift) - 128;
+                if constexpr (FullRange) {
+                    dst[0] = clamp8(luma + ((k_r_cr * cr + 32768) >> 16));
+                    dst[1] = clamp8(luma - ((k_g_cb * cb + k_g_cr * cr + 32768) >> 16));
+                    dst[2] = clamp8(luma + ((k_b_cb * cb + 32768) >> 16));
+                } else {
+                    const int c = k_luma * (luma - 16);
+                    dst[0] = clamp8((c + k_r_cr * cr + 32768) >> 16);
+                    dst[1] = clamp8((c - k_g_cb * cb - k_g_cr * cr + 32768) >> 16);
+                    dst[2] = clamp8((c + k_b_cb * cb + 32768) >> 16);
+                }
+                dst[3] = 128;
+            }
+        }
+        return;
+    }
     for (int y = 0; y < height; y++) {
         const T *row_y = reinterpret_cast<const T *>(y_bytes + static_cast<ptrdiff_t>(y) * y_stride);
         const T *row_u = reinterpret_cast<const T *>(u_bytes + static_cast<ptrdiff_t>(y >> shift_y) * u_stride);
@@ -58,24 +126,32 @@ void convert_nearest(int width, int height, const uint8_t *y_bytes, int y_stride
             const int luma = row_y[x] >> shift;
             const int cb = (row_u[x >> shift_x] >> shift) - 128;
             const int cr = (row_v[x >> shift_x] >> shift) - 128;
-            int r, g, b;
-            if (k.full_range) {
-                r = luma + ((k.r_cr * cr + 32768) >> 16);
-                g = luma - ((k.g_cb * cb + k.g_cr * cr + 32768) >> 16);
-                b = luma + ((k.b_cb * cb + 32768) >> 16);
+            if constexpr (FullRange) {
+                dst[0] = clamp8(luma + ((k_r_cr * cr + 32768) >> 16));
+                dst[1] = clamp8(luma - ((k_g_cb * cb + k_g_cr * cr + 32768) >> 16));
+                dst[2] = clamp8(luma + ((k_b_cb * cb + 32768) >> 16));
             } else {
-                const int c = k.luma * (luma - 16);
-                r = (c + k.r_cr * cr + 32768) >> 16;
-                g = (c - k.g_cb * cb - k.g_cr * cr + 32768) >> 16;
-                b = (c + k.b_cb * cb + 32768) >> 16;
+                const int c = k_luma * (luma - 16);
+                dst[0] = clamp8((c + k_r_cr * cr + 32768) >> 16);
+                dst[1] = clamp8((c - k_g_cb * cb - k_g_cr * cr + 32768) >> 16);
+                dst[2] = clamp8((c + k_b_cb * cb + 32768) >> 16);
             }
-            dst[0] = clamp8(r);
-            dst[1] = clamp8(g);
-            dst[2] = clamp8(b);
             dst[3] = 128;
             dst += 4;
         }
     }
+}
+
+template <typename T>
+void convert_nearest(int width, int height, const uint8_t *y_bytes, int y_stride, const uint8_t *u_bytes, int u_stride,
+                     const uint8_t *v_bytes, int v_stride, int shift_x, int shift_y, int shift, const Matrix &k,
+                     std::vector<uint8_t> &out) {
+    if (k.full_range)
+        convert_nearest_impl<T, true>(width, height, y_bytes, y_stride, u_bytes, u_stride, v_bytes, v_stride, shift_x,
+                                      shift_y, shift, k, out);
+    else
+        convert_nearest_impl<T, false>(width, height, y_bytes, y_stride, u_bytes, u_stride, v_bytes, v_stride, shift_x,
+                                       shift_y, shift, k, out);
 }
 
 /* 1D slope-aware block-boundary deblocking across vertical seams x = block, 2*block, ...
@@ -250,11 +326,12 @@ void deblock_plane(float *plane, int w, int h, int block_x, int block_y, float a
     deblock_horizontal_seams(plane, w, h, block_y, alpha, beta, strength, mb_boost);
 }
 
-/* Deterministic interleaved gradient noise (Jimenez 2014) in [0, 1). */
-inline float gradient_noise(int x, int y) {
-    const float v = static_cast<float>(x) * 0.06711056f + static_cast<float>(y) * 0.00583715f;
-    const float f = 52.9829189f * (v - std::floor(v));
-    return f - std::floor(f);
+/* Deterministic interleaved gradient noise (Jimenez 2014) in [0, 1) for non-negative x, y.
+ * Uses integer truncation instead of std::floor (exact for all v >= 0 in normal video sizes). */
+inline float gradient_noise_pre(float x_term, float y_term) {
+    const float v = x_term + y_term;
+    const float f = 52.9829189f * (v - static_cast<float>(static_cast<int>(v)));
+    return f - static_cast<float>(static_cast<int>(f));
 }
 
 /* Precomputed 64-entry quarter-circle sin/cos LUT for fast deband_luma tap offsets. */
@@ -293,14 +370,17 @@ void deband_luma(std::vector<float> &y_plane, std::vector<float> &tmp, int w, in
 
     for (int y = 0; y < h; y++) {
         const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
+        const float y_term1 = static_cast<float>(y) * 0.00583715f;
+        const float y_term2 = static_cast<float>(y + 31) * 0.00583715f;
+        const float y_term3 = static_cast<float>(y + 13) * 0.00583715f;
         for (int x = 0; x < w; x++) {
             const float c = src[row + static_cast<size_t>(x)];
             if (c <= black_guard) {
                 dst[row + static_cast<size_t>(x)] = c;
                 continue;
             }
-            const float n1 = gradient_noise(x, y);
-            const float n2 = gradient_noise(x + 17, y + 31);
+            const float n1 = gradient_noise_pre(static_cast<float>(x) * 0.06711056f, y_term1);
+            const float n2 = gradient_noise_pre(static_cast<float>(x + 17) * 0.06711056f, y_term2);
             const float r = static_cast<float>(4 + static_cast<int>(n1 * 9.0f)); /* 4..12 pixels */
             const int ti = std::min(static_cast<int>(n2 * 64.0f), 63);
             const int dx = static_cast<int>(trig.cos_v[ti] * r + 0.5f);
@@ -320,7 +400,7 @@ void deband_luma(std::vector<float> &y_plane, std::vector<float> &tmp, int w, in
             if (dmax < max_tap_diff) {
                 const float avg = (s0 + s1 + s2 + s3) * 0.25f;
                 if (std::fabs(avg - c) < max_avg_diff) {
-                    const float dither = gradient_noise(x + 47, y + 13) - 0.5f;
+                    const float dither = gradient_noise_pre(static_cast<float>(x + 47) * 0.06711056f, y_term3) - 0.5f;
                     dst[row + static_cast<size_t>(x)] = std::clamp(avg + dither * 0.7f, 0.0f, 255.0f);
                     continue;
                 }
@@ -427,100 +507,174 @@ void convert_filtered(int width, int height, const uint8_t *y_bytes, int y_strid
     const float k_g_cb = static_cast<float>(k.g_cb) / 65536.0f;
     const float k_g_cr = static_cast<float>(k.g_cr) / 65536.0f;
     const float k_b_cb = static_cast<float>(k.b_cb) / 65536.0f;
+    const bool full_range = k.full_range;
+    const int cw_max = cw - 1;
+
+    auto write_rgba = [&](uint8_t *dst, float luma, float u_val, float v_val) {
+        const float cb = u_val - 128.0f;
+        const float cr = v_val - 128.0f;
+        float r, g, b;
+        if (full_range) {
+            r = luma + k_r_cr * cr;
+            g = luma - k_g_cb * cb - k_g_cr * cr;
+            b = luma + k_b_cb * cb;
+        } else {
+            const float c = k_luma * (luma - 16.0f);
+            r = c + k_r_cr * cr;
+            g = c - k_g_cb * cb - k_g_cr * cr;
+            b = c + k_b_cb * cb;
+        }
+        dst[0] = round_clamp8(r);
+        dst[1] = round_clamp8(g);
+        dst[2] = round_clamp8(b);
+        dst[3] = 128;
+    };
 
     for (int y = 0; y < height; y++) {
         const float *row_y = yp + static_cast<size_t>(y) * static_cast<size_t>(width);
         uint8_t *dst = &out[static_cast<size_t>(y) * static_cast<size_t>(width) * 4];
 
+        if (!smooth_chroma) {
+            const int cy0 = clamp_idx(y >> shift_y, ch - 1);
+            const float *ru0 = up + static_cast<size_t>(cy0) * static_cast<size_t>(cw);
+            const float *rv0 = vp + static_cast<size_t>(cy0) * static_cast<size_t>(cw);
+            for (int x = 0; x < width; x++) {
+                const int cx = clamp_idx(x >> shift_x, cw_max);
+                write_rgba(dst, row_y[x], ru0[cx], rv0[cx]);
+                dst += 4;
+            }
+            continue;
+        }
+
         int cy0 = 0, cy1 = 0;
         float fy0 = 1.0f, fy1 = 0.0f;
-        if (smooth_chroma) {
-            if (shift_y) {
-                const float cy_f = (static_cast<float>(y) - 0.5f) * 0.5f;
-                const float fl = std::floor(cy_f);
-                const int iy0 = static_cast<int>(fl);
-                cy0 = clamp_idx(iy0, ch - 1);
-                cy1 = clamp_idx(iy0 + 1, ch - 1);
-                fy1 = std::clamp(cy_f - fl, 0.0f, 1.0f);
-                fy0 = 1.0f - fy1;
-            } else {
-                cy0 = cy1 = clamp_idx(y, ch - 1);
-            }
+        if (shift_y) {
+            const float cy_f = (static_cast<float>(y) - 0.5f) * 0.5f;
+            const float fl = std::floor(cy_f);
+            const int iy0 = static_cast<int>(fl);
+            cy0 = clamp_idx(iy0, ch - 1);
+            cy1 = clamp_idx(iy0 + 1, ch - 1);
+            fy1 = std::clamp(cy_f - fl, 0.0f, 1.0f);
+            fy0 = 1.0f - fy1;
         } else {
-            cy0 = clamp_idx(y >> shift_y, ch - 1);
+            cy0 = cy1 = clamp_idx(y, ch - 1);
         }
 
         const float *ru0 = up + static_cast<size_t>(cy0) * static_cast<size_t>(cw);
         const float *rv0 = vp + static_cast<size_t>(cy0) * static_cast<size_t>(cw);
         const float *ru1 = up + static_cast<size_t>(cy1) * static_cast<size_t>(cw);
         const float *rv1 = vp + static_cast<size_t>(cy1) * static_cast<size_t>(cw);
-        const float *ryc0 = smooth_chroma ? yc + static_cast<size_t>(cy0) * static_cast<size_t>(cw) : nullptr;
-        const float *ryc1 = smooth_chroma ? yc + static_cast<size_t>(cy1) * static_cast<size_t>(cw) : nullptr;
+        const float *ryc0 = yc + static_cast<size_t>(cy0) * static_cast<size_t>(cw);
+        const float *ryc1 = yc + static_cast<size_t>(cy1) * static_cast<size_t>(cw);
 
-        for (int x = 0; x < width; x++) {
-            const float luma = row_y[x];
-            float u_val, v_val;
-            if (smooth_chroma) {
-                int cx0, cx1;
-                float fx0, fx1;
-                if (shift_x) {
-                    const float cx_f =
-                        chroma_left ? static_cast<float>(x) * 0.5f : (static_cast<float>(x) - 0.5f) * 0.5f;
-                    const float fl = std::floor(cx_f);
-                    const int ix0 = static_cast<int>(fl);
-                    cx0 = clamp_idx(ix0, cw - 1);
-                    cx1 = clamp_idx(ix0 + 1, cw - 1);
-                    fx1 = std::clamp(cx_f - fl, 0.0f, 1.0f);
-                    fx0 = 1.0f - fx1;
-                } else {
-                    cx0 = cx1 = clamp_idx(x, cw - 1);
-                    fx0 = 1.0f;
-                    fx1 = 0.0f;
+        auto bilateral_4 = [&](float luma, int cx0, int cx1, float sw00, float sw01, float sw10, float sw11,
+                               float &u_val, float &v_val) {
+            const float w00 = sw00 * glut[clamp_idx(static_cast<int>(std::fabs(luma - ryc0[cx0]) + 0.5f), 255)];
+            const float w01 = sw01 * glut[clamp_idx(static_cast<int>(std::fabs(luma - ryc0[cx1]) + 0.5f), 255)];
+            const float w10 = sw10 * glut[clamp_idx(static_cast<int>(std::fabs(luma - ryc1[cx0]) + 0.5f), 255)];
+            const float w11 = sw11 * glut[clamp_idx(static_cast<int>(std::fabs(luma - ryc1[cx1]) + 0.5f), 255)];
+            const float wsum = w00 + w01 + w10 + w11;
+            if (wsum > 1e-4f) {
+                const float inv = 1.0f / wsum;
+                u_val = (w00 * ru0[cx0] + w01 * ru0[cx1] + w10 * ru1[cx0] + w11 * ru1[cx1]) * inv;
+                v_val = (w00 * rv0[cx0] + w01 * rv0[cx1] + w10 * rv1[cx0] + w11 * rv1[cx1]) * inv;
+            } else {
+                u_val = sw00 * ru0[cx0] + sw01 * ru0[cx1] + sw10 * ru1[cx0] + sw11 * ru1[cx1];
+                v_val = sw00 * rv0[cx0] + sw01 * rv0[cx1] + sw10 * rv1[cx0] + sw11 * rv1[cx1];
+            }
+        };
+
+        auto bilateral_2 = [&](float luma, int cx0, float &u_val, float &v_val) {
+            const float w00 = fy0 * glut[clamp_idx(static_cast<int>(std::fabs(luma - ryc0[cx0]) + 0.5f), 255)];
+            const float w10 = fy1 * glut[clamp_idx(static_cast<int>(std::fabs(luma - ryc1[cx0]) + 0.5f), 255)];
+            const float wsum = w00 + w10;
+            if (wsum > 1e-4f) {
+                const float inv = 1.0f / wsum;
+                u_val = (w00 * ru0[cx0] + w10 * ru1[cx0]) * inv;
+                v_val = (w00 * rv0[cx0] + w10 * rv1[cx0]) * inv;
+            } else {
+                u_val = fy0 * ru0[cx0] + fy1 * ru1[cx0];
+                v_val = fy0 * rv0[cx0] + fy1 * rv1[cx0];
+            }
+        };
+
+        if (shift_x == 1) {
+            if (chroma_left) {
+                /* MPEG-2 left-cosited: even x sits directly on cx0 (fx0=1, fx1=0); odd x sits midway (0.5, 0.5). */
+                const float sw0_half = fy0 * 0.5f;
+                const float sw1_half = fy1 * 0.5f;
+                const int pairs = width >> 1;
+                for (int k_x = 0; k_x < pairs; k_x++) {
+                    const int cx0 = k_x < cw_max ? k_x : cw_max;
+                    const int cx1 = k_x + 1 < cw_max ? k_x + 1 : cw_max;
+                    float u_val, v_val;
+                    const float luma0 = row_y[k_x * 2];
+                    bilateral_2(luma0, cx0, u_val, v_val);
+                    write_rgba(dst, luma0, u_val, v_val);
+                    const float luma1 = row_y[k_x * 2 + 1];
+                    bilateral_4(luma1, cx0, cx1, sw0_half, sw0_half, sw1_half, sw1_half, u_val, v_val);
+                    write_rgba(dst + 4, luma1, u_val, v_val);
+                    dst += 8;
                 }
-
-                const float sw00 = fy0 * fx0;
-                const float sw01 = fy0 * fx1;
-                const float sw10 = fy1 * fx0;
-                const float sw11 = fy1 * fx1;
-
-                const float w00 = sw00 * glut[clamp_idx(static_cast<int>(std::fabs(luma - ryc0[cx0]) + 0.5f), 255)];
-                const float w01 = sw01 * glut[clamp_idx(static_cast<int>(std::fabs(luma - ryc0[cx1]) + 0.5f), 255)];
-                const float w10 = sw10 * glut[clamp_idx(static_cast<int>(std::fabs(luma - ryc1[cx0]) + 0.5f), 255)];
-                const float w11 = sw11 * glut[clamp_idx(static_cast<int>(std::fabs(luma - ryc1[cx1]) + 0.5f), 255)];
-                const float wsum = w00 + w01 + w10 + w11;
-
-                if (wsum > 1e-4f) {
-                    const float inv = 1.0f / wsum;
-                    u_val = (w00 * ru0[cx0] + w01 * ru0[cx1] + w10 * ru1[cx0] + w11 * ru1[cx1]) * inv;
-                    v_val = (w00 * rv0[cx0] + w01 * rv0[cx1] + w10 * rv1[cx0] + w11 * rv1[cx1]) * inv;
-                } else {
-                    u_val = sw00 * ru0[cx0] + sw01 * ru0[cx1] + sw10 * ru1[cx0] + sw11 * ru1[cx1];
-                    v_val = sw00 * rv0[cx0] + sw01 * rv0[cx1] + sw10 * rv1[cx0] + sw11 * rv1[cx1];
+                if (width & 1) {
+                    const int cx0 = pairs < cw_max ? pairs : cw_max;
+                    float u_val, v_val;
+                    const float luma0 = row_y[width - 1];
+                    bilateral_2(luma0, cx0, u_val, v_val);
+                    write_rgba(dst, luma0, u_val, v_val);
                 }
             } else {
-                const int cx = clamp_idx(x >> shift_x, cw - 1);
-                u_val = ru0[cx];
-                v_val = rv0[cx];
+                /* MPEG-1 centered: x=0 clamps to cx0=0; even x=2k blends (k-1, k) at (0.25, 0.75);
+                 * odd x=2k+1 blends (k, k+1) at (0.75, 0.25). */
+                const float sw0_q1 = fy0 * 0.25f, sw0_q3 = fy0 * 0.75f;
+                const float sw1_q1 = fy1 * 0.25f, sw1_q3 = fy1 * 0.75f;
+                {
+                    float u_val, v_val;
+                    const float luma0 = row_y[0];
+                    bilateral_2(luma0, 0, u_val, v_val);
+                    write_rgba(dst, luma0, u_val, v_val);
+                    dst += 4;
+                }
+                if (width > 1) {
+                    const int cx1 = 1 < cw_max ? 1 : cw_max;
+                    float u_val, v_val;
+                    const float luma1 = row_y[1];
+                    bilateral_4(luma1, 0, cx1, sw0_q3, sw0_q1, sw1_q3, sw1_q1, u_val, v_val);
+                    write_rgba(dst, luma1, u_val, v_val);
+                    dst += 4;
+                }
+                const int pairs = width >> 1;
+                for (int k_x = 1; k_x < pairs; k_x++) {
+                    const int cx_prev = (k_x - 1) < cw_max ? (k_x - 1) : cw_max;
+                    const int cx_cur = k_x < cw_max ? k_x : cw_max;
+                    const int cx_next = (k_x + 1) < cw_max ? (k_x + 1) : cw_max;
+                    float u_val, v_val;
+                    const float luma0 = row_y[k_x * 2];
+                    bilateral_4(luma0, cx_prev, cx_cur, sw0_q1, sw0_q3, sw1_q1, sw1_q3, u_val, v_val);
+                    write_rgba(dst, luma0, u_val, v_val);
+                    const float luma1 = row_y[k_x * 2 + 1];
+                    bilateral_4(luma1, cx_cur, cx_next, sw0_q3, sw0_q1, sw1_q3, sw1_q1, u_val, v_val);
+                    write_rgba(dst + 4, luma1, u_val, v_val);
+                    dst += 8;
+                }
+                if (width > 2 && (width & 1)) {
+                    const int cx_prev = (pairs - 1) < cw_max ? (pairs - 1) : cw_max;
+                    const int cx_cur = pairs < cw_max ? pairs : cw_max;
+                    float u_val, v_val;
+                    const float luma0 = row_y[width - 1];
+                    bilateral_4(luma0, cx_prev, cx_cur, sw0_q1, sw0_q3, sw1_q1, sw1_q3, u_val, v_val);
+                    write_rgba(dst, luma0, u_val, v_val);
+                }
             }
-
-            const float cb = u_val - 128.0f;
-            const float cr = v_val - 128.0f;
-            float r, g, b;
-            if (k.full_range) {
-                r = luma + k_r_cr * cr;
-                g = luma - k_g_cb * cb - k_g_cr * cr;
-                b = luma + k_b_cb * cb;
-            } else {
-                const float c = k_luma * (luma - 16.0f);
-                r = c + k_r_cr * cr;
-                g = c - k_g_cb * cb - k_g_cr * cr;
-                b = c + k_b_cb * cb;
+        } else {
+            for (int x = 0; x < width; x++) {
+                const int cx0 = clamp_idx(x, cw_max);
+                float u_val, v_val;
+                const float luma = row_y[x];
+                bilateral_2(luma, cx0, u_val, v_val);
+                write_rgba(dst, luma, u_val, v_val);
+                dst += 4;
             }
-            dst[0] = clamp8(static_cast<int>(std::lround(r)));
-            dst[1] = clamp8(static_cast<int>(std::lround(g)));
-            dst[2] = clamp8(static_cast<int>(std::lround(b)));
-            dst[3] = 128;
-            dst += 4;
         }
     }
 }

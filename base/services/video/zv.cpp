@@ -3,6 +3,8 @@
 
 #include "zohar/zlog.h"
 #include "zohar/zmod.h"
+#include "zohar/zp.h"
+#include "zohar/zrt.h"
 
 #include <cstdio>
 #include <cstring>
@@ -20,6 +22,10 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace zv {
@@ -121,6 +127,15 @@ struct ZvMovie {
     bool draining = false;
     /* A movie the library's probing recognised, not one of the games' own kinds. */
     bool probed = false;
+    bool is_mpeg2 = false;
+    /* Stream metadata captured once at open_source() so zv_info/zv_display_aspect/frame_times
+     * never race with the decode-ahead worker. */
+    int info_width = 0, info_height = 0;
+    AVRational info_rate = {0, 1};
+    int64_t info_pictures = -1;
+    int aspect_num = 0, aspect_den = 0;
+    AVRational stream_time_base = {0, 1};
+    int64_t stream_start_time = AV_NOPTS_VALUE;
     int64_t index = 0;
     zv::ConvertScratch convert_scratch;
     std::vector<uint8_t> rgba;
@@ -133,17 +148,43 @@ struct ZvMovie {
     int64_t shown_time = 0, shown_end = 0;
     int64_t first_stamp = AV_NOPTS_VALUE;
     int64_t stamp_unit = 0; /* one unit of the video stream's time stamps in microseconds */
+
+    /* Bounded decode-ahead worker queue (used outside deterministic --step mode). */
+    bool threaded = false;
+    std::thread worker;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<AVFrame *> ready;
+    std::vector<AVFrame *> spare;
+    bool worker_stop = false;
+    bool worker_eof = false;
+    int worker_error = 0;
 };
 
 namespace {
 
+constexpr size_t kDecodeAhead = 4;
+
 /* Converts the decoded frame f into the movie's RGBA picture. */
 int convert_frame(ZvMovie *m, const AVFrame *f) {
-    const bool mpeg2 = m->codec && (m->codec->codec_id == AV_CODEC_ID_MPEG2VIDEO || m->codec->codec_id == AV_CODEC_ID_IPU);
-    return zv::convert_avframe(f, m->probed, mpeg2, m->convert_scratch, m->rgba);
+    return zv::convert_avframe(f, m->probed, m->is_mpeg2, m->convert_scratch, m->rgba);
 }
 
 void release(ZvMovie *m) {
+    if (m->worker.joinable()) {
+        {
+            std::lock_guard<std::mutex> lock(m->mutex);
+            m->worker_stop = true;
+            m->changed.notify_all();
+        }
+        m->worker.join();
+    }
+    for (AVFrame *f : m->ready)
+        av_frame_free(&f);
+    m->ready.clear();
+    for (AVFrame *f : m->spare)
+        av_frame_free(&f);
+    m->spare.clear();
     if (m->packet)
         av_packet_free(&m->packet);
     if (m->frame)
@@ -195,6 +236,69 @@ int decode_frame(ZvMovie *m, AVFrame *f) {
     }
 }
 
+void decode_worker(ZvMovie *m) {
+    for (;;) {
+        AVFrame *f = nullptr;
+        {
+            std::unique_lock<std::mutex> lock(m->mutex);
+            m->changed.wait(lock, [m] { return m->worker_stop || m->ready.size() < kDecodeAhead; });
+            if (m->worker_stop)
+                return;
+            if (!m->spare.empty()) {
+                f = m->spare.back();
+                m->spare.pop_back();
+            }
+        }
+        if (!f)
+            f = av_frame_alloc();
+        if (!f) {
+            std::lock_guard<std::mutex> lock(m->mutex);
+            m->worker_error = Z_ERROR_OUT_OF_MEMORY;
+            m->changed.notify_all();
+            return;
+        }
+        const int got = decode_frame(m, f);
+        std::lock_guard<std::mutex> lock(m->mutex);
+        if (got == 0) {
+            m->ready.push_back(f);
+            m->changed.notify_all();
+            continue;
+        }
+        av_frame_unref(f);
+        m->spare.push_back(f);
+        if (got == -1)
+            m->worker_eof = true;
+        else
+            m->worker_error = got;
+        m->changed.notify_all();
+        return;
+    }
+}
+
+/* Pulls the next decoded frame into *slot. Returns 0 on frame, -1 on EOF, or < -1 on ZError. */
+int pull_frame(ZvMovie *m, AVFrame **slot) {
+    if (!m->threaded) {
+        if (!*slot)
+            *slot = av_frame_alloc();
+        if (!*slot)
+            return Z_ERROR_OUT_OF_MEMORY;
+        return decode_frame(m, *slot);
+    }
+    std::unique_lock<std::mutex> lock(m->mutex);
+    m->changed.wait(lock, [m] { return !m->ready.empty() || m->worker_eof || m->worker_error; });
+    if (m->ready.empty())
+        return m->worker_error ? m->worker_error : -1;
+    AVFrame *next = m->ready.front();
+    m->ready.pop_front();
+    if (*slot) {
+        av_frame_unref(*slot);
+        m->spare.push_back(*slot);
+    }
+    *slot = next;
+    m->changed.notify_all();
+    return 0;
+}
+
 void give_picture(ZvMovie *m, const AVFrame *f, ZvPicture *out) {
     out->width = f->width;
     out->height = f->height;
@@ -240,16 +344,35 @@ ZvMovie *open_source(ZvMovie *m, const ZvOpenParams *params) {
     }
     m->codec = avcodec_alloc_context3(decoder);
     avcodec_parameters_to_context(m->codec, m->format->streams[m->video_stream]->codecpar);
-    /* A replacement movie may be large: its decoder uses the processor's threads. */
-    if (m->probed)
-        m->codec->thread_count = 0;
+    /* Let FFmpeg parallelize decoding across CPU cores for all video codecs. */
+    m->codec->thread_count = 0;
     if (avcodec_open2(m->codec, decoder, nullptr) < 0) {
         release(m);
         return nullptr;
     }
     m->frame = av_frame_alloc();
     m->packet = av_packet_alloc();
-    m->stamp_unit = av_rescale_q(1, m->format->streams[m->video_stream]->time_base, AVRational{1, 1000000});
+    AVStream *stream = m->format->streams[m->video_stream];
+    m->is_mpeg2 = m->codec->codec_id == AV_CODEC_ID_MPEG2VIDEO || m->codec->codec_id == AV_CODEC_ID_IPU;
+    m->info_width = m->codec->width;
+    m->info_height = m->codec->height;
+    m->info_rate = stream->avg_frame_rate.num ? stream->avg_frame_rate : stream->r_frame_rate;
+    m->info_pictures = stream->nb_frames > 0 ? stream->nb_frames : -1;
+    m->stream_time_base = stream->time_base;
+    m->stream_start_time = stream->start_time;
+    AVRational pixel = av_guess_sample_aspect_ratio(m->format, stream, nullptr);
+    if (pixel.num <= 0 || pixel.den <= 0)
+        pixel = AVRational{1, 1};
+    av_reduce(&m->aspect_num, &m->aspect_den, static_cast<int64_t>(m->info_width) * pixel.num,
+              static_cast<int64_t>(m->info_height) * pixel.den, INT32_MAX);
+    m->stamp_unit = av_rescale_q(1, stream->time_base, AVRational{1, 1000000});
+    if (zrt_clock_mode() != ZRT_CLOCK_STEP) {
+        m->threaded = true;
+        m->worker = std::thread([m] {
+            zp_thread_set_name("video");
+            decode_worker(m);
+        });
+    }
     return m;
 }
 
@@ -273,38 +396,29 @@ ZvMovie *zv_open_memory(const void *data, int64_t size, const ZvOpenParams *para
 }
 
 int zv_info(ZvMovie *m, int *width, int *height, int *rate_num, int *rate_den, int64_t *pictures) {
-    const AVStream *stream = m->format->streams[m->video_stream];
     if (width)
-        *width = m->codec->width;
+        *width = m->info_width;
     if (height)
-        *height = m->codec->height;
-    AVRational rate = stream->avg_frame_rate.num ? stream->avg_frame_rate : stream->r_frame_rate;
+        *height = m->info_height;
     if (rate_num)
-        *rate_num = rate.num;
+        *rate_num = m->info_rate.num;
     if (rate_den)
-        *rate_den = rate.den;
+        *rate_den = m->info_rate.den;
     if (pictures)
-        *pictures = stream->nb_frames > 0 ? stream->nb_frames : -1;
+        *pictures = m->info_pictures;
     return Z_OK;
 }
 
 int zv_display_aspect(ZvMovie *m, int *num, int *den) {
-    AVStream *stream = m->format->streams[m->video_stream];
-    AVRational pixel = av_guess_sample_aspect_ratio(m->format, stream, nullptr);
-    if (pixel.num <= 0 || pixel.den <= 0)
-        pixel = AVRational{1, 1};
-    int n = 0, d = 0;
-    av_reduce(&n, &d, static_cast<int64_t>(m->codec->width) * pixel.num,
-              static_cast<int64_t>(m->codec->height) * pixel.den, INT32_MAX);
     if (num)
-        *num = n;
+        *num = m->aspect_num;
     if (den)
-        *den = d;
-    return n > 0 && d > 0 ? Z_OK : Z_ERROR_UNSUPPORTED;
+        *den = m->aspect_den;
+    return m->aspect_num > 0 && m->aspect_den > 0 ? Z_OK : Z_ERROR_UNSUPPORTED;
 }
 
 int zv_next_picture(ZvMovie *m, ZvPicture *out) {
-    int result = decode_frame(m, m->frame);
+    int result = pull_frame(m, &m->frame);
     if (result != 0)
         return result;
     result = convert_frame(m, m->frame);
@@ -318,8 +432,7 @@ namespace {
 
 /* The time of a decoded frame and its length in microseconds from the movie's first picture. */
 void frame_times(ZvMovie *m, const AVFrame *f, int64_t index, int64_t *start, int64_t *length) {
-    const AVStream *stream = m->format->streams[m->video_stream];
-    AVRational rate = stream->avg_frame_rate.num ? stream->avg_frame_rate : stream->r_frame_rate;
+    AVRational rate = m->info_rate;
     if (rate.num <= 0 || rate.den <= 0)
         rate = AVRational{30000, 1001};
     const int64_t period = av_rescale(1000000, rate.den, rate.num);
@@ -328,21 +441,19 @@ void frame_times(ZvMovie *m, const AVFrame *f, int64_t index, int64_t *start, in
         *start = index * period;
     } else {
         if (m->first_stamp == AV_NOPTS_VALUE)
-            m->first_stamp = stream->start_time != AV_NOPTS_VALUE ? std::min(stream->start_time, stamp) : stamp;
-        *start = av_rescale_q(stamp - m->first_stamp, stream->time_base, AVRational{1, 1000000});
+            m->first_stamp = m->stream_start_time != AV_NOPTS_VALUE ? std::min(m->stream_start_time, stamp) : stamp;
+        *start = av_rescale_q(stamp - m->first_stamp, m->stream_time_base, AVRational{1, 1000000});
     }
-    *length = f->duration > 0 ? av_rescale_q(f->duration, stream->time_base, AVRational{1, 1000000}) : period;
+    *length = f->duration > 0 ? av_rescale_q(f->duration, m->stream_time_base, AVRational{1, 1000000}) : period;
 }
 
 } // namespace
 
 int zv_picture_at(ZvMovie *m, int64_t time, ZvPicture *out) {
-    if (!m->ahead)
-        m->ahead = av_frame_alloc();
     bool taken = false;
     for (;;) {
         if (!m->ahead_ready && !m->ended) {
-            int result = decode_frame(m, m->ahead);
+            int result = pull_frame(m, &m->ahead);
             if (result == -1)
                 m->ended = true;
             else if (result != 0)

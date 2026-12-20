@@ -353,6 +353,10 @@ int http_send(const Request &r, std::string &body) {
     return status;
 }
 
+struct HttpWorker {
+    int send(const Request &r, std::string &body) { return http_send(r, body); }
+};
+
 #else
 
 std::string system_text() {
@@ -395,6 +399,7 @@ struct Curl {
     int (*easy_setopt)(CURL *, int, ...) = nullptr;
     int (*easy_perform)(CURL *) = nullptr;
     int (*easy_getinfo)(CURL *, int, ...) = nullptr;
+    void (*easy_reset)(CURL *) = nullptr;
     void (*easy_cleanup)(CURL *) = nullptr;
     curl_slist *(*slist_append)(curl_slist *, const char *) = nullptr;
     void (*slist_free_all)(curl_slist *) = nullptr;
@@ -432,6 +437,7 @@ bool http_open(const std::string &user_agent) {
     ZCURL_FIND(easy_setopt, "curl_easy_setopt")
     ZCURL_FIND(easy_perform, "curl_easy_perform")
     ZCURL_FIND(easy_getinfo, "curl_easy_getinfo")
+    ZCURL_FIND(easy_reset, "curl_easy_reset")
     ZCURL_FIND(easy_cleanup, "curl_easy_cleanup")
     ZCURL_FIND(slist_append, "curl_slist_append")
     ZCURL_FIND(slist_free_all, "curl_slist_free_all")
@@ -460,19 +466,23 @@ int curl_progress(void *, int64_t, int64_t, int64_t, int64_t) {
     return g_cancel.load() ? 1 : 0;
 }
 
-int http_send(const Request &r, std::string &body) {
+int http_send(const Request &r, std::string &body, CURL *&curl) {
     /* Tokens and passwords go over HTTPS only. */
     if (r.url.compare(0, 8, "https://") != 0 || g_cancel.load())
         return 0;
-    CURL *curl = g_curl.easy_init();
-    if (!curl)
-        return 0;
+    if (!curl) {
+        curl = g_curl.easy_init();
+        if (!curl)
+            return 0;
+    } else {
+        g_curl.easy_reset(curl);
+    }
     /* libcurl 7.85 names the protocols, older ones take a mask: a request that neither limits is not sent. */
     const bool named = g_curl.easy_setopt(curl, ZCURLOPT_PROTOCOLS_STR, "https") == 0 &&
                        g_curl.easy_setopt(curl, ZCURLOPT_REDIR_PROTOCOLS_STR, "https") == 0;
     if (!named && (g_curl.easy_setopt(curl, ZCURLOPT_PROTOCOLS, ZCURLPROTO_HTTPS) != 0 ||
                    g_curl.easy_setopt(curl, ZCURLOPT_REDIR_PROTOCOLS, ZCURLPROTO_HTTPS) != 0)) {
-        g_curl.easy_cleanup(curl);
+        g_curl.easy_reset(curl);
         return 0;
     }
     curl_slist *headers = nullptr;
@@ -498,9 +508,10 @@ int http_send(const Request &r, std::string &body) {
     const int result = g_curl.easy_perform(curl);
     if (result == 0)
         g_curl.easy_getinfo(curl, ZCURLINFO_RESPONSE_CODE, &code);
+    /* Reset options before freeing headers/request buffers while keeping connection/TLS/DNS cache alive. */
+    g_curl.easy_reset(curl);
     if (headers)
         g_curl.slist_free_all(headers);
-    g_curl.easy_cleanup(curl);
     const int status = result == 0 ? static_cast<int>(code) : 0;
     if (status == 0) {
         wipe_text(body);
@@ -509,9 +520,19 @@ int http_send(const Request &r, std::string &body) {
     return status;
 }
 
+struct HttpWorker {
+    CURL *curl = nullptr;
+    ~HttpWorker() {
+        if (curl && g_curl.easy_cleanup)
+            g_curl.easy_cleanup(curl);
+    }
+    int send(const Request &r, std::string &body) { return http_send(r, body, curl); }
+};
+
 #endif
 
 void work(Module *m) {
+    HttpWorker http;
     for (;;) {
         Request r;
         {
@@ -524,7 +545,7 @@ void work(Module *m) {
             m->active_path = r.path;
         }
         Answer a;
-        a.status = http_send(r, a.body);
+        a.status = http.send(r, a.body);
         a.request = std::move(r);
         std::lock_guard<std::mutex> hold(m->lock);
         m->active_path.clear();

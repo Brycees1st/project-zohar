@@ -1,7 +1,7 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <vector>
 
 /*
@@ -56,11 +56,15 @@ class ZaStretch {
     int64_t in_origin_ = 0;  /* source-timeline index of in_ptr(0) */
     int64_t src_cursor_ = 0; /* highest source-timeline index accounted into out_spans_ / output */
 
+    static constexpr size_t kMaxOutSpans = 256;
+
     std::vector<int16_t> in_buf_;
     int in_head_ = 0;
     std::vector<int16_t> out_buf_;
     int out_head_ = 0;
-    std::deque<OutSpan> out_spans_;
+    OutSpan out_spans_[kMaxOutSpans] = {};
+    size_t out_span_head_ = 0;
+    size_t out_span_count_ = 0;
 
     int16_t tail_[kOverlap * 2] = {};
     float fade_in_[kOverlap] = {};

@@ -69,7 +69,7 @@ struct ZvPss {
 namespace {
 
 /* How many decoded pictures wait for the caller. The worker holds one more while it waits. */
-constexpr size_t kPicturesAhead = 1;
+constexpr size_t kPicturesAhead = 4;
 
 int log_channel() {
     static const int channel = zlog_channel("video");
@@ -270,6 +270,8 @@ int audio_advance(ZvPss *m) {
             m->audio_error = result;
             return result;
         }
+        if (m->audio_total < 0)
+            m->audio_total = m->audio_position;
         /* A looping movie's sound starts over like its pictures, and so do its positions.
          * A stream without any sound ends instead. */
         if (!m->loop || m->audio_position == 0) {
@@ -298,6 +300,8 @@ ZvPss *zv_pss_open(ZfsFile *file, const ZvOpenParams *params) {
     const AVCodec *decoder = avcodec_find_decoder(AV_CODEC_ID_MPEG2VIDEO);
     if (decoder) {
         m->codec = avcodec_alloc_context3(decoder);
+        if (m->codec)
+            m->codec->thread_count = 0;
         m->parser = av_parser_init(AV_CODEC_ID_MPEG2VIDEO);
         m->frame = av_frame_alloc();
         m->packet = av_packet_alloc();

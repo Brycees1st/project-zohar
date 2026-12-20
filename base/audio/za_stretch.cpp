@@ -40,7 +40,8 @@ void ZaStretch::reset() {
     in_head_ = 0;
     out_buf_.clear();
     out_head_ = 0;
-    out_spans_.clear();
+    out_span_head_ = 0;
+    out_span_count_ = 0;
 }
 
 void ZaStretch::pull_source(int min_frames, SourceFn source, void *user) {
@@ -86,12 +87,13 @@ void ZaStretch::drop_input(int frames) {
 int64_t ZaStretch::consume_out_spans(int frames) {
     int64_t src_consumed = 0;
     int left = frames;
-    while (left > 0 && !out_spans_.empty()) {
-        OutSpan &front = out_spans_.front();
+    while (left > 0 && out_span_count_ > 0) {
+        OutSpan &front = out_spans_[out_span_head_];
         if (left >= front.out_frames) {
             src_consumed += front.src_frames;
             left -= front.out_frames;
-            out_spans_.pop_front();
+            out_span_head_ = (out_span_head_ + 1) & (kMaxOutSpans - 1);
+            out_span_count_--;
         } else {
             const int new_out = front.out_frames - left;
             const int64_t new_src =
@@ -110,24 +112,23 @@ int ZaStretch::find_best_offset(int lo, int hi, int nominal) const {
     if (lo >= hi)
         return lo;
 
-    float ref_l[kOverlap];
-    float ref_r[kOverlap];
-    float ref_energy_full = 0.0f;
-    float ref_energy_coarse = 0.0f;
+    int64_t ref_energy_full_i = 0;
+    int64_t ref_energy_coarse_i = 0;
     for (int i = 0; i < kOverlap; i++) {
-        const float l = static_cast<float>(tail_[i * 2]);
-        const float r = static_cast<float>(tail_[i * 2 + 1]);
-        ref_l[i] = l;
-        ref_r[i] = r;
-        const float sq = l * l + r * r;
-        ref_energy_full += sq;
+        const int32_t l = tail_[i * 2];
+        const int32_t r = tail_[i * 2 + 1];
+        const int64_t sq = static_cast<int64_t>(l * l) + static_cast<int64_t>(r * r);
+        ref_energy_full_i += sq;
         if ((i & 3) == 0)
-            ref_energy_coarse += sq;
+            ref_energy_coarse_i += sq;
     }
 
     const int clamped_nom = std::clamp(nominal, lo, hi);
-    if (ref_energy_full < 1.0f)
+    if (ref_energy_full_i == 0)
         return clamped_nom;
+
+    const float ref_energy_coarse = static_cast<float>(ref_energy_coarse_i);
+    const float ref_energy_full = static_cast<float>(ref_energy_full_i);
 
     /* Stage 1: coarse normalized stereo correlation (stride 4 in both lag and sample). */
     int best_coarse = clamped_nom;
@@ -135,39 +136,44 @@ int ZaStretch::find_best_offset(int lo, int hi, int nominal) const {
     const float inv_seek = 1.0f / static_cast<float>(std::max(kSeekHalf, 1));
     for (int c = lo; c <= hi; c += 4) {
         const int16_t *p = in_ptr(c);
-        float dot = 0.0f;
-        float energy = 0.0f;
+        int64_t dot_i = 0;
+        int64_t energy_i = 0;
         for (int i = 0; i < kOverlap; i += 4) {
-            const float sl = static_cast<float>(p[i * 2]);
-            const float sr = static_cast<float>(p[i * 2 + 1]);
-            dot += ref_l[i] * sl + ref_r[i] * sr;
-            energy += sl * sl + sr * sr;
+            const int32_t rl = tail_[i * 2];
+            const int32_t rr = tail_[i * 2 + 1];
+            const int32_t sl = p[i * 2];
+            const int32_t sr = p[i * 2 + 1];
+            dot_i += static_cast<int64_t>(rl * sl) + static_cast<int64_t>(rr * sr);
+            energy_i += static_cast<int64_t>(sl * sl) + static_cast<int64_t>(sr * sr);
         }
         const float penalty = 1e-5f * static_cast<float>(std::abs(c - clamped_nom)) * inv_seek;
-        const float score = (2.0f * dot) / (ref_energy_coarse + energy + 1.0f) - penalty;
+        const float score = (2.0f * static_cast<float>(dot_i)) / (ref_energy_coarse + static_cast<float>(energy_i) + 1.0f) -
+                            penalty;
         if (score > best_score) {
             best_score = score;
             best_coarse = c;
         }
     }
 
-    /* Stage 2: exact single-sample refinement around the coarse peak. */
+    /* Stage 2: exact single-sample refinement around the coarse peak (contiguous stereo pairs). */
     const int fine_lo = std::max(lo, best_coarse - 4);
     const int fine_hi = std::min(hi, best_coarse + 4);
     int best = best_coarse;
     best_score = -2.0f;
+    const int16_t *ref = tail_;
     for (int c = fine_lo; c <= fine_hi; c++) {
         const int16_t *p = in_ptr(c);
-        float dot = 0.0f;
-        float energy = 0.0f;
-        for (int i = 0; i < kOverlap; i++) {
-            const float sl = static_cast<float>(p[i * 2]);
-            const float sr = static_cast<float>(p[i * 2 + 1]);
-            dot += ref_l[i] * sl + ref_r[i] * sr;
-            energy += sl * sl + sr * sr;
+        int64_t dot_i = 0;
+        int64_t energy_i = 0;
+        for (int k = 0; k < kOverlap * 2; k++) {
+            const int32_t r = ref[k];
+            const int32_t s = p[k];
+            dot_i += static_cast<int64_t>(r * s);
+            energy_i += static_cast<int64_t>(s * s);
         }
         const float penalty = 1e-5f * static_cast<float>(std::abs(c - clamped_nom)) * inv_seek;
-        const float score = (2.0f * dot) / (ref_energy_full + energy + 1.0f) - penalty;
+        const float score = (2.0f * static_cast<float>(dot_i)) / (ref_energy_full + static_cast<float>(energy_i) + 1.0f) -
+                            penalty;
         if (score > best_score) {
             best_score = score;
             best = c;
@@ -232,7 +238,16 @@ void ZaStretch::emit_grain(double speed_scale, SourceFn source, void *user, bool
         src_adv = grain_target - src_cursor_;
         src_cursor_ = grain_target;
     }
-    out_spans_.push_back({kOutputStep, kOutputStep, src_adv, src_adv});
+    if (out_span_count_ < kMaxOutSpans) {
+        out_spans_[(out_span_head_ + out_span_count_) & (kMaxOutSpans - 1)] = {kOutputStep, kOutputStep, src_adv, src_adv};
+        out_span_count_++;
+    } else {
+        OutSpan &back = out_spans_[(out_span_head_ + out_span_count_ - 1) & (kMaxOutSpans - 1)];
+        back.out_frames += kOutputStep;
+        back.orig_out_frames += kOutputStep;
+        back.src_frames += src_adv;
+        back.orig_src_frames += src_adv;
+    }
 
     if (drop_prefix) {
         const int drop = std::max(0, static_cast<int>(std::floor(nominal_pos_)) - kSeekHalf);

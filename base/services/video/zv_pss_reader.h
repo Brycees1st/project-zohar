@@ -15,7 +15,7 @@
 
 namespace zv_pss {
 
-constexpr int kPackSize = 16384;
+constexpr int kPackSize = 131072; /* 128 KiB read granularity (half of ZPK_CHUNK_SIZE) */
 /* Large enough for any 16-bit PES packet (6 + 65,535 bytes) with read-ahead headroom. */
 constexpr int kBufferCapacity = 65536 + kPackSize;
 constexpr uint8_t kStreamPrivate1 = 0xBD;
