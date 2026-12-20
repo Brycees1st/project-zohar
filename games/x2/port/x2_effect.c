@@ -50,6 +50,7 @@ static struct {
     float scale[4], offset[4];
     float origin[2];
     int anchor;
+    int widened;
     int scissor_enable;
     int16_t scissor[4];
     unsigned int clamp;
@@ -77,6 +78,11 @@ void x2_effect_view_set_screen(const float scale[4], const float offset[4], floa
     effect.origin[0] = origin_x;
     effect.origin[1] = origin_y;
     effect.anchor = anchor;
+    effect.widened = 0;
+}
+
+void x2_effect_view_set_widened(int widened) {
+    effect.widened = widened != 0;
 }
 
 void x2_effect_view_set_scissor(int enable, int x, int y, int width, int height) {
@@ -405,7 +411,7 @@ static const Zr2dVertex *effect_cover(ZrFrame *frame, const ZrState *state, cons
     double k;
     int i;
 
-    if (extend <= 0 || count <= 0 || count > EFFECT_COVER_VERTICES ||
+    if (effect.widened || extend <= 0 || count <= 0 || count > EFFECT_COVER_VERTICES ||
         (state->anchor != ZR_ANCHOR_CENTRE && state->anchor != ZR_ANCHOR_PICTURE))
         return vertices;
     left = state->anchor == ZR_ANCHOR_PICTURE ? (int64_t)extend * 16 : 0;
@@ -441,10 +447,15 @@ static const Zr2dVertex *effect_cover(ZrFrame *frame, const ZrState *state, cons
     middle_x = left + (ZR_GAME_WIDTH / 2) * 16;
     k = (double)(ZR_GAME_WIDTH + 2 * extend) / ZR_GAME_WIDTH;
     for (i = 0; i < count; i++) {
+        int64_t sx = middle_x + (int64_t)llround((vertices[i].x - middle_x) * k);
+
         scaled[i] = vertices[i];
-        scaled[i].x = (int32_t)(middle_x + (int64_t)llround((vertices[i].x - middle_x) * k));
-        if (full_y)
-            scaled[i].y = (int32_t)(middle_y + (int64_t)llround((vertices[i].y - middle_y) * k));
+        scaled[i].x = (int32_t)(sx < INT32_MIN ? INT32_MIN : sx > INT32_MAX ? INT32_MAX : sx);
+        if (full_y) {
+            int64_t sy = middle_y + (int64_t)llround((vertices[i].y - middle_y) * k);
+
+            scaled[i].y = (int32_t)(sy < INT32_MIN ? INT32_MIN : sy > INT32_MAX ? INT32_MAX : sy);
+        }
     }
     return scaled;
 }

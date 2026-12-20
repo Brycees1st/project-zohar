@@ -42,6 +42,10 @@ void x3_effect_view_set_screen(const float scale[4], const float offset[4], floa
 /* The scissor rectangle of the active camera's window (in picture pixels, x, y, width, height) when
  * enabled is non-zero; 0 disables scissoring. */
 void x3_effect_view_set_scissor(int enable, int x, int y, int width, int height);
+/* Disables effect_cover widening when non-zero, for draws already widened by their projection
+ * matrix (such as widescreen camera-locked lineKind == 7 effects) so they are not scaled twice.
+ * Reset to 0 by x3_effect_view_set_screen. */
+void x3_effect_view_set_cover_bypass(int bypass);
 const float *x3_effect_view_clip(void);
 const float *x3_effect_view_scale(void);
 const float *x3_effect_view_offset(void);

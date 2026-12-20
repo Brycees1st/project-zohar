@@ -790,7 +790,7 @@ static void nml_target_apply(void) {
     if (s_flush.target == NML_TARGET_TEXTURE) {
         zr_target_aux_begin(s_flush.frame, NML_SILHOUETTE_WIDTH, NML_SILHOUETTE_HEIGHT);
     } else if (s_flush.target != NML_TARGET_PICTURE) {
-        zr_target_aux_begin(s_flush.frame, ZR_GAME_WIDTH, ZR_GAME_HEIGHT);
+        zr_target_aux_begin(s_flush.frame, x1_frame_picture_width(), ZR_GAME_HEIGHT);
     }
     s_flush.targetOpen = s_flush.target;
 }

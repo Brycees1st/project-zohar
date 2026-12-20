@@ -55,6 +55,7 @@ static struct {
     int scissor_enable;
     int16_t scissor[4];
     unsigned int clamp;
+    int cover_bypass;
     Mapper mappers[EFFECT_MAPPERS];
     int uploaded;
 } effect = {.scale = {1.0f, 1.0f, 1.0f, 0.0f},
@@ -79,6 +80,11 @@ void x3_effect_view_set_screen(const float scale[4], const float offset[4], floa
     effect.origin[0] = origin_x;
     effect.origin[1] = origin_y;
     effect.anchor = anchor;
+    effect.cover_bypass = 0;
+}
+
+void x3_effect_view_set_cover_bypass(int bypass) {
+    effect.cover_bypass = bypass != 0;
 }
 
 void x3_effect_view_set_scissor(int enable, int x, int y, int width, int height) {
@@ -426,7 +432,7 @@ static const Zr2dVertex *effect_cover(ZrFrame *frame, const ZrState *state, cons
     double k;
     int i;
 
-    if (extend <= 0 || count <= 0 || count > EFFECT_COVER_VERTICES ||
+    if (effect.cover_bypass || extend <= 0 || count <= 0 || count > EFFECT_COVER_VERTICES ||
         (state->anchor != ZR_ANCHOR_CENTRE && state->anchor != ZR_ANCHOR_PICTURE))
         return vertices;
     left = state->anchor == ZR_ANCHOR_PICTURE ? (int64_t)extend * 16 : 0;

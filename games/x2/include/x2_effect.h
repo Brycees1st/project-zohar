@@ -42,6 +42,10 @@ void x2_effect_view_set_screen(const float scale[4], const float offset[4], floa
 /* The scissor rectangle of the active camera's window (in picture pixels, x, y, width, height) when
  * enabled is non-zero; 0 disables scissoring. */
 void x2_effect_view_set_scissor(int enable, int x, int y, int width, int height);
+/* Marks draws as already widened to the picture's aspect ratio (e.g. via the unshrunk camera-locked
+ * volume matrix or ZR_ANCHOR_FILL) so effect_cover does not scale them a second time. Cleared on
+ * each x2_effect_view_set_screen call. */
+void x2_effect_view_set_widened(int widened);
 const float *x2_effect_view_clip(void);
 const float *x2_effect_view_scale(void);
 const float *x2_effect_view_offset(void);

@@ -37,6 +37,8 @@
 #include "x1_item_key.h"
 #include "zohar/zr_effects.h"
 
+#include <math.h>
+
 /* The image mapper: SV_TYPE_LIST_COUNT type lists of SV_ENTRY_COUNT entries. */
 #define SV_TYPE_LIST_COUNT 40
 #define SV_ENTRY_COUNT 0x100
@@ -64,6 +66,10 @@ enum { SV_RES_CLUT = 3, SV_RES_IMAGE = 4, SV_RES_SCRIPT = 5, SV_RES_MODEL = 6 };
 /* The primitives one packet collects before it has to draw some of them. */
 #define SGS_VERTEX_CAPACITY 4096
 #define SGS_PRIMITIVE_CAPACITY 1024
+/* Widescreen cover scaling limits and margin tolerance in 4:3 screen space. */
+#define SV_EFFECT_COVER_VERTICES 64
+#define SV_EFFECT_COVER_MARGIN (24 * 16)
+#define SV_WIDE_COVER_MARGIN 24.0f
 
 /*
  * A type list. The original placed the chunks of the list at a running address in its own
@@ -148,6 +154,8 @@ typedef struct SGsPrimitive {
     ZrState state;
     int world;                /* SGS_SCREEN or SGS_WORLD_ */
     unsigned int effectFlags; /* ZR_EFFECT_ of a world primitive */
+    unsigned char scissorFullWidth;
+    unsigned char wide2dStretch;
 } SGsPrimitive;
 
 /* How a particle blends, by its blend value: the equation and its constant. */
@@ -1278,7 +1286,11 @@ static SGsPrimitive svPacketPrimitives[SGS_PRIMITIVE_CAPACITY];
 static ZrState svEnvironment;
 static int svEnvironmentSet;
 static int svScissorEnable;
+static int svScissorFullWidth = 1;
 static int16_t svScissor[4];
+/* PORT: set while drawing a multi-quad 2D scheduler whose live sprite particles combine to span
+ * the full 4:3 width, stretching their horizontal coordinates across a wider picture. */
+static int svWide2dStretch;
 /* The points of the world primitives, at the places of their vertices, the placements of the
  * world quads, at the places of their primitives, and the camera the collected world primitives
  * are drawn with (svPacketViewUsed: one of them is collected). */
@@ -1316,10 +1328,78 @@ static unsigned int svPacketRgba(const unsigned int words[4]) {
     return (words[0] & 0xFFu) | (words[1] & 0xFFu) << 8 | (words[2] & 0xFFu) << 16 | (words[3] & 0xFFu) << 24;
 }
 
+/*
+ * PORT: scales a 2D screen-space effect primitive on >4:3 pictures when it covers the full 4:3
+ * width (or belongs to a multi-quad full-width 2D scheduler), about the 4:3 center so ZR_ANCHOR_CENTRE
+ * and camera scissors remain exact. Full-screen overlays (full width and full height) scale both axes
+ * uniformly to preserve aspect ratio; horizontal bands and multi-quad partial-width pieces scale X only.
+ */
+static const Zr2dVertex *svEffectCover(ZrFrame *frame, const Zr2dVertex *vertices, int count, int stretchX,
+                                       Zr2dVertex *scaled) {
+    int extend = zr_frame_picture_extend(frame);
+    int64_t x0;
+    int64_t x1;
+    int64_t y0;
+    int64_t y1;
+    int64_t middle_x;
+    int64_t middle_y;
+    int full_x;
+    int full_y;
+    double k;
+    int i;
+
+    if (extend <= 0 || count <= 0 || count > SV_EFFECT_COVER_VERTICES) {
+        return vertices;
+    }
+    if (!(vertices[0].q > 0.0f)) {
+        return vertices;
+    }
+    x0 = x1 = vertices[0].x;
+    y0 = y1 = vertices[0].y;
+    for (i = 1; i < count; i++) {
+        if (!(vertices[i].q > 0.0f)) {
+            return vertices;
+        }
+        if (vertices[i].x < x0) {
+            x0 = vertices[i].x;
+        }
+        if (vertices[i].x > x1) {
+            x1 = vertices[i].x;
+        }
+        if (vertices[i].y < y0) {
+            y0 = vertices[i].y;
+        }
+        if (vertices[i].y > y1) {
+            y1 = vertices[i].y;
+        }
+    }
+    full_x = x0 <= SV_EFFECT_COVER_MARGIN && x1 >= (int64_t)ZR_GAME_WIDTH * 16 - SV_EFFECT_COVER_MARGIN;
+    full_y = y0 <= SV_EFFECT_COVER_MARGIN && y1 >= (int64_t)ZR_GAME_HEIGHT * 16 - SV_EFFECT_COVER_MARGIN;
+    if (!full_x && !stretchX) {
+        return vertices;
+    }
+    middle_x = (int64_t)(ZR_GAME_WIDTH / 2) * 16;
+    middle_y = (int64_t)(ZR_GAME_HEIGHT / 2) * 16;
+    k = (double)zr_frame_picture_width(frame) / (double)ZR_GAME_WIDTH;
+    for (i = 0; i < count; i++) {
+        int64_t sx = middle_x + (int64_t)llround((double)(vertices[i].x - middle_x) * k);
+
+        scaled[i] = vertices[i];
+        scaled[i].x = (int32_t)(sx < INT32_MIN ? INT32_MIN : sx > INT32_MAX ? INT32_MAX : sx);
+        if (full_x && full_y && !stretchX) {
+            int64_t sy = middle_y + (int64_t)llround((double)(vertices[i].y - middle_y) * k);
+
+            scaled[i].y = (int32_t)(sy < INT32_MIN ? INT32_MIN : sy > INT32_MAX ? INT32_MAX : sy);
+        }
+    }
+    return scaled;
+}
+
 /* Draws the closed primitives into the frame being built and forgets them. */
 static void svPacketDraw(SGsPacket *packet) {
     const ZGameRunArgs *session = x1_frame_session();
     ZrFrame *frame;
+    Zr2dVertex scaled[SV_EFFECT_COVER_VERTICES];
     const ZrState *last = 0;
     int i;
 
@@ -1336,9 +1416,15 @@ static void svPacketDraw(SGsPacket *packet) {
 
         /* A world primitive sets its state only when it draws something. */
         if (primitive->world == SGS_WORLD_QUAD) {
-            if (count == 4)
-                zr_effect_quad(frame, &svPacketView, svPacketPlaces[i], &svPacketPoints[primitive->first],
-                               primitive->effectFlags, &primitive->state);
+            if (count == 4) {
+                unsigned int flags = primitive->effectFlags;
+
+                if (primitive->scissorFullWidth) {
+                    flags |= ZR_EFFECT_WIDE_COVER;
+                }
+                zr_effect_quad(frame, &svPacketView, svPacketPlaces[i], &svPacketPoints[primitive->first], flags,
+                               &primitive->state);
+            }
             last = 0;
             continue;
         }
@@ -1347,6 +1433,9 @@ static void svPacketDraw(SGsPacket *packet) {
                             &primitive->state);
             last = 0;
             continue;
+        }
+        if (primitive->scissorFullWidth) {
+            vertices = svEffectCover(frame, vertices, count, primitive->wide2dStretch, scaled);
         }
         if (last == 0 || memcmp(last, &primitive->state, sizeof(ZrState)) != 0) {
             zr_2d_set_state(frame, &primitive->state);
@@ -1489,6 +1578,7 @@ static void svSetCameraScissor(const StudioCamera *camera) {
     int fullHeight;
 
     svScissorEnable = 0;
+    svScissorFullWidth = 1;
     svScissor[0] = svScissor[1] = svScissor[2] = svScissor[3] = 0;
     if (camera == 0) {
         return;
@@ -1514,6 +1604,7 @@ static void svSetCameraScissor(const StudioCamera *camera) {
             sy1 = frameHeight;
         }
         svScissorEnable = 1;
+        svScissorFullWidth = fullWidth;
         svScissor[0] = (int16_t)(sx0 - extend);
         svScissor[1] = (int16_t)sy0;
         svScissor[2] = (int16_t)(sx1 - sx0);
@@ -2228,6 +2319,8 @@ void x1_SGsOpenGifPacket(SGsPacket *packet, int prim, unsigned long long registe
     primitive->prim = prim;
     primitive->world = SGS_SCREEN;
     primitive->effectFlags = 0;
+    primitive->scissorFullWidth = (unsigned char)(!svScissorEnable || svScissorFullWidth);
+    primitive->wide2dStretch = (unsigned char)svWide2dStretch;
     packet->loopCount = 1;
     packet->tagIndex = packet->count;
     packet->prim = prim;
@@ -2927,6 +3020,123 @@ void x1_sefDrawParticleListCf(SefLineData *effect, SvParticleListCfContext *cont
     x1_SGsSendPacket(drawPacket);
 }
 
+/* Computes the horizontal screen bounds (in 4:3 pixels) of one 2D sprite particle. Returns 0 when
+ * any corner is non-finite or the sprite lies completely outside the 4:3 screen. */
+static int svParticle2dXBounds(const SefParticle *particle, float *minX, float *maxX) {
+    const Vector4 *plane = &particle->sizeTrack.vector.floats;
+    float scaleX = particle->scale.x;
+    float scaleY = particle->scale.y;
+    float halfWidth = particle->anim.halfWidth * scaleX * 100.0f;
+    float halfHeight = svSpriteExtentPixels(particle->anim.halfHeight, scaleY);
+    float centerX = particle->position.x * 10.0f + SV_SCREEN_CENTER_X;
+    float centerY = particle->position.y * 10.0f + SV_SCREEN_CENTER_Y;
+    float offsetX = plane->x * scaleX;
+    float offsetY = plane->y * scaleY;
+    float angle = particle->rotationSum.z;
+    float sine = zgs_vec_sin(angle);
+    float cosine = zgs_vec_cos(angle);
+    const float dx[4] = {offsetX - halfWidth, offsetX + halfWidth, offsetX - halfWidth, offsetX + halfWidth};
+    const float dy[4] = {offsetY - halfHeight, offsetY - halfHeight, offsetY + halfHeight, offsetY + halfHeight};
+    float loX = 1.0e9f;
+    float hiX = -1.0e9f;
+    float loY = 1.0e9f;
+    float hiY = -1.0e9f;
+    int c;
+
+    for (c = 0; c < 4; c++) {
+        float sx = centerX + dx[c] * cosine - dy[c] * sine;
+        float sy = centerY + dx[c] * sine + dy[c] * cosine;
+
+        if (!(sx >= -32768.0f && sx <= 32768.0f && sy >= -32768.0f && sy <= 32768.0f)) {
+            return 0;
+        }
+        if (sx < loX) {
+            loX = sx;
+        }
+        if (sx > hiX) {
+            hiX = sx;
+        }
+        if (sy < loY) {
+            loY = sy;
+        }
+        if (sy > hiY) {
+            hiY = sy;
+        }
+    }
+    if (hiX <= 0.0f || loX >= (float)ZR_GAME_WIDTH || hiY <= 0.0f || loY >= (float)ZR_GAME_HEIGHT) {
+        return 0;
+    }
+    *minX = loX;
+    *maxX = hiX;
+    return 1;
+}
+
+/* PORT: returns 1 when the 2D sprite lines of one scheduler contain multiple live sprites whose
+ * combined horizontal span covers the full 4:3 width (e.g. 2-half, 4-quadrant, multi-particle
+ * speedlines, or a full-width veil paired with partial-width flashes). */
+static int svSchedulerIsWide2d(const SchedulerState *scheduler) {
+    SefParticle *particles = x1_sevGetPtAllocator2(0);
+    float minX = 1.0e9f;
+    float maxX = -1.0e9f;
+    int spriteCount = 0;
+    int nonFullCount = 0;
+    int groupIndex;
+    int effectIndex;
+    int remaining;
+
+    for (groupIndex = 0; groupIndex < SEF_EFFECT_COUNT; groupIndex++) {
+        const EffectData *group = &scheduler->effects[groupIndex];
+
+        if (group->frame == 0) {
+            continue;
+        }
+        for (effectIndex = 0; effectIndex < SEF_EFFECT_LINE_COUNT; effectIndex++) {
+            int lineIndex = group->lineHandles[effectIndex];
+            const SefLineData *line;
+
+            if (lineIndex < 0) {
+                continue;
+            }
+            line = (const SefLineData *)x1_sefGetLineAdr(lineIndex);
+            if (line == 0 || !svLineIs2D(line)) {
+                continue;
+            }
+            for (remaining = 0; remaining < SEF_LINE_PARTICLE_COUNT; remaining++) {
+                int index = line->particles[remaining];
+                const SefParticle *item;
+                float qMinX;
+                float qMaxX;
+
+                if (index < 0) {
+                    continue;
+                }
+                item = &particles[index];
+                if (item->color[3] == 0 || item->anim.renderType != SV_RENDER_SPRITE) {
+                    continue;
+                }
+                if (svParticleImage(item) == 0) {
+                    continue;
+                }
+                if (!svParticle2dXBounds(item, &qMinX, &qMaxX)) {
+                    continue;
+                }
+                if (qMinX < minX) {
+                    minX = qMinX;
+                }
+                if (qMaxX > maxX) {
+                    maxX = qMaxX;
+                }
+                spriteCount++;
+                if (!(qMinX <= SV_WIDE_COVER_MARGIN && qMaxX >= (float)ZR_GAME_WIDTH - SV_WIDE_COVER_MARGIN)) {
+                    nonFullCount++;
+                }
+            }
+        }
+    }
+    return spriteCount > 1 && nonFullCount > 0 && minX <= SV_WIDE_COVER_MARGIN &&
+           maxX >= (float)ZR_GAME_WIDTH - SV_WIDE_COVER_MARGIN;
+}
+
 /*
  * Draws the effects of one scheduler slot. Unused or hidden slots are skipped.
  * Slots with flag 0x2 set take the transformed path outside the 2D pass, which
@@ -2951,6 +3161,10 @@ static void x1_sefDrawSchedulerEffect(int schedulerIndex) {
     battleData->attached = scheduler->flags & 2;
     /* Plain path: each effect line is drawn in place. */
     if ((scheduler->flags & 2) == 0 || drawMode == 1) {
+        svWide2dStretch = 0;
+        if (drawMode == 1 && x1_frame_picture_extend() > 0 && (!svScissorEnable || svScissorFullWidth)) {
+            svWide2dStretch = svSchedulerIsWide2d(scheduler);
+        }
         QuadwordCopyT0(&battleData->startPosition, &scheduler->position);
         for (groupIndex = 0; groupIndex < SEF_EFFECT_COUNT; groupIndex++) {
             EffectData *group = &scheduler->effects[groupIndex];
@@ -2966,6 +3180,7 @@ static void x1_sefDrawSchedulerEffect(int schedulerIndex) {
                 }
             }
         }
+        svWide2dStretch = 0;
     } else {
         Matrix4 localTransform;
         Vector4 position;

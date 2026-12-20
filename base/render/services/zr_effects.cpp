@@ -7,7 +7,9 @@
 #include "zohar/zlog.h"
 #include "zohar/zrt.h"
 
+#include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -185,6 +187,48 @@ void draw(ZrFrame *f, const ZrState *state, ZrEffectShape shape, const Zr2dVerte
     zr_frame_effect_draw(f, shape, v, m, count);
 }
 
+/* When a camera-facing world effect quad covers the 4:3 screen (a full-screen flash or veil placed
+ * in front of the camera) without already spanning a wider picture, scale its projected corners
+ * uniformly about screen center so it covers the wide picture too. */
+void wide_cover_quad(const ZrFrame *f, const ZrState *state, int extend, Zr2dVertex v[4]) {
+    const int anchor = state ? state->anchor : ZR_ANCHOR_CENTRE;
+    if (anchor != ZR_ANCHOR_CENTRE && anchor != ZR_ANCHOR_PICTURE)
+        return;
+    const int64_t margin = 24 * 16;
+    const int64_t left = anchor == ZR_ANCHOR_PICTURE ? static_cast<int64_t>(extend) * 16 : 0;
+    const int64_t right = left + static_cast<int64_t>(ZR_GAME_WIDTH) * 16;
+    const int64_t wide_left = left - static_cast<int64_t>(extend) * 16;
+    const int64_t wide_right = right + static_cast<int64_t>(extend) * 16;
+    int64_t x0 = v[0].x, x1 = x0, y0 = v[0].y, y1 = y0;
+    for (int i = 0; i < 4; i++) {
+        if (!(v[i].q > 0.0f))
+            return;
+        if (v[i].x < x0)
+            x0 = v[i].x;
+        if (v[i].x > x1)
+            x1 = v[i].x;
+        if (v[i].y < y0)
+            y0 = v[i].y;
+        if (v[i].y > y1)
+            y1 = v[i].y;
+    }
+    if (!(x0 <= left + margin && x1 >= right - margin && y0 <= margin &&
+          y1 >= static_cast<int64_t>(ZR_GAME_HEIGHT) * 16 - margin))
+        return;
+    /* A quad that already spans the wide picture needs no scaling. */
+    if (x0 <= wide_left + 16 && x1 >= wide_right - 16)
+        return;
+    const int64_t middle_x = left + static_cast<int64_t>(ZR_GAME_WIDTH / 2) * 16;
+    const int64_t middle_y = static_cast<int64_t>(ZR_GAME_HEIGHT / 2) * 16;
+    const double k = static_cast<double>(zr_frame_picture_width(f)) / static_cast<double>(ZR_GAME_WIDTH);
+    for (int i = 0; i < 4; i++) {
+        const int64_t sx = middle_x + static_cast<int64_t>(std::llround((v[i].x - middle_x) * k));
+        const int64_t sy = middle_y + static_cast<int64_t>(std::llround((v[i].y - middle_y) * k));
+        v[i].x = static_cast<int32_t>(std::clamp<int64_t>(sx, INT32_MIN, INT32_MAX));
+        v[i].y = static_cast<int32_t>(std::clamp<int64_t>(sy, INT32_MIN, INT32_MAX));
+    }
+}
+
 } // namespace
 
 void zr_effects_note_view(ZrFrame *f, const ZrViewParams *view) {
@@ -290,6 +334,11 @@ int zr_effect_quad(ZrFrame *f, const ZrViewParams *view, const float place[16], 
     Zr2dVertex v[4];
     if (!zr_effect_project_quad(view, place, corners, flags, v))
         return 0;
+    const int extend = zr_frame_picture_extend(f);
+    if (extend > 0 &&
+        (flags & (ZR_EFFECT_FACING | ZR_EFFECT_WIDE_COVER)) == (ZR_EFFECT_FACING | ZR_EFFECT_WIDE_COVER)) {
+        wide_cover_quad(f, state, extend, v);
+    }
     ZrViewParams before;
     const bool found = zr_effect_previous_view(f, view, &before) != 0;
     ZrGpuMotion m[4];
