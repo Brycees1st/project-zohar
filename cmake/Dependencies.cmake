@@ -108,6 +108,7 @@ if(WIN32)
         file(ARCHIVE_EXTRACT INPUT "${_dxc_zip}" DESTINATION "${_dxc_dir}")
     endif()
     set(ZOHAR_DXC_DLL "${_dxc_dir}/bin/${_dxc_arch}/dxcompiler.dll" CACHE INTERNAL "")
+    set(ZOHAR_DXC_INCLUDE_DIR "${_dxc_dir}/inc" CACHE INTERNAL "")
 endif()
 
 # ---- zstd -----------------------------------------------------------------

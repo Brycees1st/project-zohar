@@ -27,6 +27,10 @@ function(zohar_test name)
 endfunction()
 
 zohar_test(test_zlog test_zlog.cpp)
+# Persistent DXIL bytecode cache store (Windows DXC proxy DLL backend).
+add_executable(test_zr_dxc_cache test_zr_dxc_cache.cpp)
+target_link_libraries(test_zr_dxc_cache PRIVATE zohar_dxc_cache_store zohar_warnings)
+add_test(NAME test_zr_dxc_cache COMMAND test_zr_dxc_cache ${CMAKE_CURRENT_BINARY_DIR})
 # The frame clock that follows the sound of a movie, across a pause of the program.
 if(TARGET zohar_engine_support)
     zohar_test(test_zgs_sound_clock test_zgs_sound_clock.c)

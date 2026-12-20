@@ -12,6 +12,7 @@
 
 #ifdef _WIN32
 #include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_loadso.h>
 #endif
 #ifdef __linux__
 #include <dirent.h>
@@ -3718,6 +3719,61 @@ int open_adapter(ZrGpuDevice *d, const ZpNativeHandle *native_window, WGPUInstan
     return reason;
 }
 
+#ifdef _WIN32
+using DxcCacheConfigureFn = void (*)(const char *, const char *);
+using DxcCacheStatsFn = void (*)(uint64_t *, uint64_t *, uint64_t *);
+
+SDL_SharedObject *g_dxc_cache_lib = nullptr;
+DxcCacheStatsFn g_dxc_cache_stats = nullptr;
+
+/* Configures zohar-dxc-cache.dll beside the executable when present and not disabled via
+ * ZOHAR_DXC_CACHE=0. Writes the proxy DLL path to out_path and returns true on success. */
+bool prepare_dxc_cache_proxy(const char *real_dxc_path, char *out_path, size_t out_size) {
+    const char *env = std::getenv("ZOHAR_DXC_CACHE");
+    if (env && env[0] == '0')
+        return false;
+    char proxy_path[1024] = "";
+    if (zp_path(ZP_PATH_EXECUTABLE, proxy_path, sizeof(proxy_path)) != Z_OK)
+        return false;
+    std::strncat(proxy_path, "zohar-dxc-cache.dll", sizeof(proxy_path) - std::strlen(proxy_path) - 1);
+    if (!SDL_GetPathInfo(proxy_path, nullptr))
+        return false;
+    char cache_dir[1024] = "";
+    if (zp_path(ZP_PATH_CACHE, cache_dir, sizeof(cache_dir)) != Z_OK || !cache_dir[0])
+        return false;
+    const size_t cache_len = std::strlen(cache_dir);
+    if (cache_dir[cache_len - 1] != '/' && cache_dir[cache_len - 1] != '\\')
+        std::strncat(cache_dir, "/", sizeof(cache_dir) - cache_len - 1);
+    std::strncat(cache_dir, "dxil", sizeof(cache_dir) - std::strlen(cache_dir) - 1);
+    if (!g_dxc_cache_lib)
+        g_dxc_cache_lib = SDL_LoadObject(proxy_path);
+    if (!g_dxc_cache_lib)
+        return false;
+    auto configure =
+        reinterpret_cast<DxcCacheConfigureFn>(SDL_LoadFunction(g_dxc_cache_lib, "zohar_dxc_cache_configure"));
+    if (!configure)
+        return false;
+    configure(real_dxc_path, cache_dir);
+    g_dxc_cache_stats =
+        reinterpret_cast<DxcCacheStatsFn>(SDL_LoadFunction(g_dxc_cache_lib, "zohar_dxc_cache_stats"));
+    std::snprintf(out_path, out_size, "%s", proxy_path);
+    zlog_write(log_channel(), ZLOG_INFO, "DXIL shader cache enabled (%s)", cache_dir);
+    return true;
+}
+
+void log_dxc_cache_stats(const ZrGpuDevice *d) {
+    if (!g_dxc_cache_stats || !d || std::strcmp(d->info.backend, "dx12") != 0)
+        return;
+    uint64_t hits = 0, misses = 0, writes = 0;
+    g_dxc_cache_stats(&hits, &misses, &writes);
+    if (hits > 0 || misses > 0) {
+        zlog_write(log_channel(), ZLOG_INFO, "DXIL shader cache: %llu hits, %llu misses, %llu written",
+                   static_cast<unsigned long long>(hits), static_cast<unsigned long long>(misses),
+                   static_cast<unsigned long long>(writes));
+    }
+}
+#endif
+
 } // namespace
 
 void zr_gpu_last_failure(ZrGpuFailure *out) {
@@ -3763,12 +3819,17 @@ static ZrGpuDevice *create_device(const ZpNativeHandle *native_window, int width
      * carries beside the program. The FXC of Windows itself fails on the scene renderer's shaders
      * or takes minutes over them, so without the file Direct3D 12 is not used. */
     static char dxc_path[1024] = "";
+    static char dxc_proxy_path[1024] = "";
     if (extras.backends & WGPUInstanceBackend_DX12) {
+        dxc_path[0] = '\0';
         if (zp_path(ZP_PATH_EXECUTABLE, dxc_path, sizeof(dxc_path)) == Z_OK)
             std::strncat(dxc_path, "dxcompiler.dll", sizeof(dxc_path) - std::strlen(dxc_path) - 1);
         if (dxc_path[0] && SDL_GetPathInfo(dxc_path, nullptr)) {
             extras.dx12ShaderCompiler = WGPUDx12Compiler_Dxc;
-            extras.dxcPath = sv(dxc_path);
+            if (prepare_dxc_cache_proxy(dxc_path, dxc_proxy_path, sizeof(dxc_proxy_path)))
+                extras.dxcPath = sv(dxc_proxy_path);
+            else
+                extras.dxcPath = sv(dxc_path);
         } else if (extras.backends == WGPUInstanceBackend_DX12) {
             note_failure(ZR_GPU_FAIL_SHADER_COMPILER, nullptr, "dx12", "dxcompiler.dll");
             zr_gpu_destroy(d);
@@ -5304,6 +5365,9 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
                    built, built == 1 ? "program" : "programs", pipelines, pipelines == 1 ? "pipeline" : "pipelines",
                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
                    left.c_str(), cut ? ", stopped by the caller" : "");
+#ifdef _WIN32
+        log_dxc_cache_stats(d);
+#endif
     }
     return built;
 }

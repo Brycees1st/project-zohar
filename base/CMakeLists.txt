@@ -108,3 +108,18 @@ if(ZOHAR_HAVE_FFMPEG)
     # for every shared library linked by its full path. The installed programs get the run
     # path of the release archive instead (cmake/Package.cmake).
 endif()
+
+# Persistent DXIL bytecode cache store (unit-tested on all platforms; wrapped into a lightweight
+# dxcompiler.dll proxy DLL on Windows so D3D12 skips redundant DXC compilation on relaunch).
+add_library(zohar_dxc_cache_store STATIC render/gpu/zr_dxc_cache_store.cpp)
+target_include_directories(zohar_dxc_cache_store PUBLIC render/gpu)
+target_link_libraries(zohar_dxc_cache_store PRIVATE zohar_xxhash zohar_warnings)
+
+if(WIN32)
+    add_library(zohar_dxc_cache SHARED render/gpu/zr_dxc_cache_dll.cpp)
+    set_target_properties(zohar_dxc_cache PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME zohar-dxc-cache)
+    target_include_directories(zohar_dxc_cache SYSTEM PRIVATE "${ZOHAR_DXC_INCLUDE_DIR}")
+    target_link_libraries(zohar_dxc_cache PRIVATE zohar_dxc_cache_store zohar_warnings ole32)
+endif()

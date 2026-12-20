@@ -439,6 +439,7 @@ LIBRARY_COMPONENTS = [
     (re.compile(r"^(lib)?SDL3\b"), "sdl"),
     (re.compile(r"^(vcruntime140|vcruntime140_1|msvcp140)\.dll$", re.IGNORECASE), "msvc-runtime"),
     (re.compile(r"^dxcompiler\.dll$", re.IGNORECASE), "dxc"),
+    (re.compile(r"^zohar-dxc-cache\.dll$", re.IGNORECASE), "dxc"),
     (re.compile(r"^zohar-achievements\.(dll|so|dylib)$", re.IGNORECASE), "rcheevos"),
 ]
 # The movie decoding libraries of every release (--expect-movies).

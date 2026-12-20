@@ -197,6 +197,11 @@ if(ZOHAR_DXC_DLL)
     add_custom_command(TARGET zohar POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ZOHAR_DXC_DLL}" $<TARGET_FILE_DIR:zohar>)
 endif()
+if(TARGET zohar_dxc_cache)
+    add_dependencies(zohar zohar_dxc_cache)
+    add_custom_command(TARGET zohar POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:zohar_dxc_cache> $<TARGET_FILE_DIR:zohar>)
+endif()
 # The interface language files go beside the program, in the folder where it looks for them.
 add_custom_command(TARGET zohar POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/lang $<TARGET_FILE_DIR:zohar>/lang
