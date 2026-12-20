@@ -5329,7 +5329,7 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
         bool extras_above = false;
     };
     std::vector<WarmEntry> entries;
-    entries.reserve(48);
+    entries.reserve(56);
     auto enqueue = [&entries](const ZrGpuPipelineDesc &state, bool extras_above = false) {
         entries.push_back({state, extras_above});
     };
@@ -5446,6 +5446,27 @@ int zr_gpu_warm_draw_programs(ZrGpuDevice *d, const ZrGpuWarmDesc *desc, bool (*
             enqueue(aux_blend);
             aux_blend.blend_b = ZR_SEL_ZERO;
             enqueue(aux_blend);
+        }
+        /* 2D/UI states for U.M.N. / Mail / Interface (tya_uml, xgl_font, umn_interface2, end_print):
+         * opaque with depth_test GREATER (and GEQUAL for HD font margin) + mask_write SET, and
+         * normal alpha blend with depth_test GEQUAL/GREATER + depth_write 1 + mask_write KEEP/SET.
+         * Both discards=true and kept_all (discards=false) are warmed per entry. */
+        {
+            ZrGpuPipelineDesc ui_opaque = opaque;
+            ui_opaque.mask_write = ZR_MASK_WRITE_SET;
+            enqueue(ui_opaque);
+            ui_opaque.depth_test = ZR_DEPTH_GREATER;
+            enqueue(ui_opaque);
+
+            ZrGpuPipelineDesc ui_blend = blended;
+            ui_blend.depth_test = ZR_DEPTH_GEQUAL;
+            ui_blend.depth_write = 1;
+            ui_blend.mask_write = ZR_MASK_WRITE_KEEP;
+            enqueue(ui_blend);
+            ui_blend.mask_write = ZR_MASK_WRITE_SET;
+            enqueue(ui_blend);
+            ui_blend.depth_test = ZR_DEPTH_GREATER;
+            enqueue(ui_blend);
         }
     }
     unsigned warm_threads = 0;

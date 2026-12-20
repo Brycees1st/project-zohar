@@ -398,7 +398,7 @@ static struct {
 
 /* The random offsets that each control code 19 of a flush took, by its place in the flush. A
  * frame that starts no logic frame takes no random numbers and uses those of the last one. */
-#define FONT_REGION_KEPT 64
+#define FONT_REGION_KEPT 512
 static struct {
     int count;
     unsigned short u_fix[FONT_REGION_KEPT];
@@ -1352,6 +1352,69 @@ static void xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
     /* Skip glyphs outside the drawing area when clipping is on. */
     if ((FS.flags & FONT_STATE_CLIP) && (left > FONT_CLIP_LIMIT || top > FONT_CLIP_LIMIT)) {
         return;
+    }
+    /* Cull glyphs whose full draw rect (including effects/margins/slant) falls completely outside
+     * the active scissor clip rectangle, while keeping cursor/state advancement identical. */
+    if (fontClip.enabled && !FS.debug_mode) {
+        const int clip_x0 = (int)fontDraw.state.scissor[0] * 16;
+        const int clip_y0 = (int)fontDraw.state.scissor[1] * 16;
+        const int clip_x1 = clip_x0 + (int)fontDraw.state.scissor[2] * 16;
+        const int clip_y1 = clip_y0 + (int)fontDraw.state.scissor[3] * 16;
+        int min_x = (int)(left - (unsigned int)x1_cursor->offset_x * 16u) + FONT_PIXEL_CENTER;
+        int min_y = (int)(top - (unsigned int)x1_cursor->offset_y * 16u) + FONT_PIXEL_CENTER;
+        int max_x = min_x + draw_width;
+        int max_y = min_y + draw_height;
+        const ZGameRunArgs *clip_session = x1_frame_session();
+
+        if (max_x < min_x) {
+            int tmp = min_x;
+            min_x = max_x;
+            max_x = tmp;
+        }
+        if (max_y < min_y) {
+            int tmp = min_y;
+            min_y = max_y;
+            max_y = tmp;
+        }
+        if (clip_session != 0 && clip_session->font_margin > 0 && (flags & FONT_DRAW_PROPORTIONAL)) {
+            int max_margin = clip_session->font_margin > 4 ? 4 : clip_session->font_margin;
+            int pad = (max_margin * 16 * (short)x1_cursor->scale_x) >> 4;
+            if (pad < 0)
+                pad = -pad;
+            min_x -= pad;
+            max_x += pad;
+        }
+        if (FS.horizontal_shift) {
+            int shift_px = FS.horizontal_shift * 16;
+            if (shift_px > 0)
+                max_x += shift_px;
+            else
+                min_x += shift_px;
+        } else if (x1_cursor->effect == FONT_EFFECT_BOLD) {
+            max_x += 16;
+            max_y += 16;
+        } else if (x1_cursor->effect == FONT_EFFECT_SHADOW) {
+            if (effect_x < 0)
+                min_x += effect_x;
+            else
+                max_x += effect_x;
+            if (effect_y < 0)
+                min_y += effect_y;
+            else
+                max_y += effect_y;
+        } else if (x1_cursor->effect >= FONT_EFFECT_OUTLINE) {
+            int ex = effect_x >= 0 ? effect_x : -effect_x;
+            int ey = effect_y >= 0 ? effect_y : -effect_y;
+            min_x -= ex;
+            max_x += ex;
+            min_y -= ey;
+            max_y += ey;
+        }
+        if (clip_x1 <= clip_x0 || clip_y1 <= clip_y0 || max_y <= clip_y0 - 16 || min_y >= clip_y1 + 16 ||
+            (x1_frame_anchor_applied() != ZR_ANCHOR_SPAN &&
+             (max_x <= clip_x0 - 16 || min_x >= clip_x1 + 16))) {
+            return;
+        }
     }
     if (!state_apply(x1_cursor, sheet)) {
         return;

@@ -86,6 +86,9 @@ int x1_font_twin_select(const char *game_path) {
     unsigned int sheet_offset, sheet_bytes;
     int result;
 
+    /* The same font selected again keeps its twin and uploaded sheet images. */
+    if (game_path && twin.data && twin.files == files && strcmp(twin.path, game_path) == 0)
+        return Z_OK;
     x1_font_twin_drop();
     if (!files)
         return Z_ERROR_NOT_FOUND;

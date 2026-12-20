@@ -21,12 +21,15 @@
 #include "ov02/ov02.h"
 #include "ov02/tya_uml.h"
 #include "ov02/umn_event_text_symbol_check.h"
+#include "x1_frame.h"
 #include "x1_picture.h"
 #include "x1_window.h"
 #include "zohar/zlog.h"
 #include "zohar/zmem.h"
 #include "zohar/zr.h"
 #include "x1_text.h"
+
+#include <stdlib.h>
 
 /* The work area of the page loader: the page text and the decoded pictures from its start,
  * the file being read at its end. */
@@ -89,6 +92,9 @@
 
 /* Pages whose text names its owner in a draw callback: see owner_handle. */
 #define TYA_UML_OWNER_COUNT 8
+/* Recent decoded UML pages kept in memory while in U.M.N. so reopening or switching pages
+ * skips CD reads, text parsing and JPEG decoding. Freed on U.M.N./screen exit or init. */
+#define TYA_UML_CACHE_SLOTS 8
 
 /* One 8-byte entry of the picture table that starts 32 bytes into the file. */
 typedef struct TyaUmlTableEntry {
@@ -154,6 +160,128 @@ static s16 *tbl;
  */
 static TyaUmlDispParam *umlOwners[TYA_UML_OWNER_COUNT];
 static int umlOwnerNext;
+
+typedef struct TyaUmlCachedImage {
+    u8 *pixels;
+    s16 x;
+    s16 y;
+    u16 width;
+    s16 height;
+} TyaUmlCachedImage;
+
+typedef struct TyaUmlCacheEntry {
+    int valid;
+    int resource_id;
+    unsigned short plugins;
+    unsigned int owner;
+    unsigned int last_used;
+    u8 *stream;
+    size_t stream_size;
+    int buffer_used;
+    TyaUmlCachedImage images[TYA_UML_IMAGE_COUNT];
+} TyaUmlCacheEntry;
+
+static TyaUmlCacheEntry umlCache[TYA_UML_CACHE_SLOTS];
+static unsigned int umlCacheTick;
+static int umlUploadedResourceId = -1;
+static unsigned short umlLoadedPlugins;
+static ZrContext *umlUploadedContext;
+static ZrImage *umlUploadedImages[TYA_UML_IMAGE_COUNT];
+
+static void uml_upload_invalidate(void) {
+    umlUploadedResourceId = -1;
+    umlLoadedPlugins = 0;
+    umlUploadedContext = 0;
+    memset(umlUploadedImages, 0, sizeof(umlUploadedImages));
+}
+
+static void uml_cache_entry_free(TyaUmlCacheEntry *entry) {
+    int i;
+
+    free(entry->stream);
+    for (i = 0; i < TYA_UML_IMAGE_COUNT; i++)
+        free(entry->images[i].pixels);
+    memset(entry, 0, sizeof(*entry));
+}
+
+void x1_tyaUmlDispCacheClear(void);
+
+/* Releases all cached decoded UML pages and their runtime GPU images. */
+void x1_tyaUmlDispCacheClear(void) {
+    int i;
+
+    for (i = 0; i < TYA_UML_CACHE_SLOTS; i++)
+        uml_cache_entry_free(&umlCache[i]);
+    umlCacheTick = 0;
+    uml_upload_invalidate();
+    for (i = 0; i < TYA_UML_IMAGE_COUNT; i++) {
+        x1_picture_release(&x1_image[i]);
+        x1_image[i].picture = 0;
+    }
+}
+
+static TyaUmlCacheEntry *uml_cache_find(int resource_id, unsigned short plugins, unsigned int owner) {
+    int i;
+
+    for (i = 0; i < TYA_UML_CACHE_SLOTS; i++) {
+        if (umlCache[i].valid && umlCache[i].resource_id == resource_id && umlCache[i].plugins == plugins &&
+            umlCache[i].owner == owner)
+            return &umlCache[i];
+    }
+    return 0;
+}
+
+static TyaUmlCacheEntry *uml_cache_alloc_slot(void) {
+    TyaUmlCacheEntry *victim = &umlCache[0];
+    int i;
+
+    for (i = 0; i < TYA_UML_CACHE_SLOTS; i++) {
+        if (!umlCache[i].valid)
+            return &umlCache[i];
+        if (umlCache[i].last_used < victim->last_used)
+            victim = &umlCache[i];
+    }
+    uml_cache_entry_free(victim);
+    return victim;
+}
+
+static void uml_cache_apply(TyaUmlCacheEntry *entry, TyaUmlDispParam *parameter, u8 *area) {
+    const ZGameRunArgs *session = x1_frame_session();
+    ZrContext *ctx = session != 0 ? session->render : 0;
+    int same_upload = (umlUploadedResourceId == entry->resource_id && umlUploadedContext == ctx && ctx != 0);
+    int i;
+
+    if (entry->stream != 0 && entry->stream_size <= TYA_UML_FILE_AREA_SIZE)
+        memcpy(area, entry->stream, entry->stream_size);
+    for (i = 0; i < TYA_UML_IMAGE_COUNT; i++) {
+        if (entry->images[i].pixels != 0) {
+            ZrImage *image = x1_picture_image(&x1_image[i], entry->images[i].width, entry->images[i].height);
+
+            if (image != 0) {
+                if (!(same_upload && umlUploadedImages[i] == image))
+                    zr_image_update(image, entry->images[i].pixels);
+                x1_image[i].x = entry->images[i].x;
+                x1_image[i].y = entry->images[i].y;
+                x1_image[i].width = entry->images[i].width;
+                x1_image[i].height = entry->images[i].height;
+                x1_image[i].picture = image;
+                umlUploadedImages[i] = image;
+            } else {
+                x1_image[i].picture = 0;
+                umlUploadedImages[i] = 0;
+            }
+        } else {
+            x1_image[i].picture = 0;
+            umlUploadedImages[i] = 0;
+        }
+    }
+    umlUploadedResourceId = entry->resource_id;
+    umlLoadedPlugins = entry->plugins;
+    umlUploadedContext = ctx;
+    entry->last_used = ++umlCacheTick;
+    parameter->loaded_resource_id = parameter->resource_id;
+    parameter->bufferUsed = entry->buffer_used;
+}
 
 static unsigned int owner_handle(TyaUmlDispParam *parameter) {
     int slot;
@@ -279,7 +407,8 @@ static void jpeg_size(const u8 *data, int *width, int *height) {
  * keeps of each channel the five bits the 16-bit texel had, with the alpha the texture
  * memory gave such a texel. Returns 0, or -1 when the picture was not taken.
  */
-static int picture_load(TyaUmlImage *slot, u8 *data, ZmemScope *scope, int *width_out, int *height_out) {
+static int picture_load(TyaUmlImage *slot, u8 *data, ZmemScope *scope, int *width_out, int *height_out,
+                        u8 **cached_pixels_out) {
     JpegDecodeControl request;
     ZrImage *image;
     u8 *pixels;
@@ -321,6 +450,14 @@ static int picture_load(TyaUmlImage *slot, u8 *data, ZmemScope *scope, int *widt
         return -1;
     zr_image_update(image, pixels);
     slot->picture = image;
+    if (cached_pixels_out != 0) {
+        size_t pixel_bytes = (size_t)width * (size_t)height * 4;
+        u8 *copy = malloc(pixel_bytes);
+
+        if (copy != 0)
+            memcpy(copy, pixels, pixel_bytes);
+        *cached_pixels_out = copy;
+    }
     return 0;
 }
 
@@ -331,6 +468,10 @@ static int picture_load(TyaUmlImage *slot, u8 *data, ZmemScope *scope, int *widt
  */
 static int tyaUmlDispLoad(TyaUmlDispParam *parameter) {
     const TyaUmlTableEntry *table;
+    TyaUmlCacheEntry *cached;
+    TyaUmlCacheEntry *cache_slot;
+    int cache_ok;
+    size_t stream_size;
     unsigned short resource_id;
     unsigned int number;
     unsigned int owner;
@@ -360,6 +501,20 @@ static int tyaUmlDispLoad(TyaUmlDispParam *parameter) {
     parameter->mark_count = 0;
     parameter->render_scrolling = 0;
 
+    area = work_area();
+    if (area == 0)
+        return 0;
+
+    owner = owner_handle(parameter);
+    plugins = x1_UmnMailSaveData()->plugin_unlock_flags;
+    cached = uml_cache_find(parameter->resource_id, plugins, owner);
+    if (cached != 0) {
+        uml_cache_apply(cached, parameter, area);
+        return 0;
+    }
+
+    uml_upload_invalidate();
+
     number = resource_id;
     name_0[12] = '0' + number % 10;
     number /= 10;
@@ -369,9 +524,6 @@ static int tyaUmlDispLoad(TyaUmlDispParam *parameter) {
     number /= 10;
     name_0[9] = '0' + number % 10;
 
-    area = work_area();
-    if (area == 0)
-        return 0;
     out = area;
     size = x1_xglCdGetFileSize(name_0);
     blockSize = (size + TYA_UML_SECTOR_SIZE - 1) & -TYA_UML_SECTOR_SIZE;
@@ -381,8 +533,6 @@ static int tyaUmlDispLoad(TyaUmlDispParam *parameter) {
     *(TyaUmlHeader *)out = *(TyaUmlHeader *)file;
     out += TYA_UML_HEADER_SIZE;
     x1_cursor = file + TYA_UML_HEADER_SIZE;
-    owner = owner_handle(parameter);
-    plugins = x1_UmnMailSaveData()->plugin_unlock_flags;
     bold = 0;
     shake = 0;
 
@@ -444,6 +594,15 @@ static int tyaUmlDispLoad(TyaUmlDispParam *parameter) {
     out = write_callback(out, tail, owner);
     out[0] = 0;
     out = __builtin_align_up(out + 1, 16);
+    stream_size = (size_t)(out - area);
+
+    cache_slot = uml_cache_alloc_slot();
+    cache_slot->stream = malloc(stream_size);
+    cache_ok = cache_slot->stream != 0;
+    if (cache_ok) {
+        memcpy(cache_slot->stream, area, stream_size);
+        cache_slot->stream_size = stream_size;
+    }
 
     /*
      * Decode each picture of the table that has data. The original put a 16-byte transfer
@@ -461,8 +620,11 @@ static int tyaUmlDispLoad(TyaUmlDispParam *parameter) {
 
             if (scope == 0)
                 scope = zmem_scope_open(ZMEM_SCREEN, "uml pictures");
-            if (picture_load(&x1_image[i], file + table[i].dataOffset, scope, &width, &height) != 0)
+            if (picture_load(&x1_image[i], file + table[i].dataOffset, scope, &width, &height,
+                             cache_ok ? &cache_slot->images[i].pixels : 0) != 0) {
+                cache_ok = 0;
                 continue;
+            }
             x1_image[i].x = table[i].originX;
             x1_image[i].y = table[i].originY;
             bytes = width * height * 2;
@@ -470,6 +632,16 @@ static int tyaUmlDispLoad(TyaUmlDispParam *parameter) {
             out = __builtin_align_up(out, 16);
             x1_image[i].width = width;
             x1_image[i].height = height;
+            if (cache_ok) {
+                if (cache_slot->images[i].pixels == 0) {
+                    cache_ok = 0;
+                } else {
+                    cache_slot->images[i].x = x1_image[i].x;
+                    cache_slot->images[i].y = x1_image[i].y;
+                    cache_slot->images[i].width = x1_image[i].width;
+                    cache_slot->images[i].height = x1_image[i].height;
+                }
+            }
         }
     }
     if (scope != 0)
@@ -477,7 +649,35 @@ static int tyaUmlDispLoad(TyaUmlDispParam *parameter) {
 
     parameter->loaded_resource_id = parameter->resource_id;
     parameter->bufferUsed = out - area;
+    umlLoadedPlugins = plugins;
+    if (cache_ok) {
+        const ZGameRunArgs *session = x1_frame_session();
+
+        cache_slot->valid = 1;
+        cache_slot->resource_id = parameter->resource_id;
+        cache_slot->plugins = plugins;
+        cache_slot->owner = owner;
+        cache_slot->last_used = ++umlCacheTick;
+        cache_slot->buffer_used = parameter->bufferUsed;
+        umlUploadedResourceId = parameter->resource_id;
+        umlUploadedContext = session != 0 ? session->render : 0;
+        for (i = 0; i < TYA_UML_IMAGE_COUNT; i++)
+            umlUploadedImages[i] = x1_image[i].picture;
+    } else {
+        uml_cache_entry_free(cache_slot);
+    }
     return 0;
+}
+
+void x1_tyaUmlDispPreload(TyaUmlDispParam *parameter);
+
+/* Preloads parameter->resource_id (from cache or disc) before the window begins sliding open. */
+void x1_tyaUmlDispPreload(TyaUmlDispParam *parameter) {
+    if (parameter == 0 || parameter->resource_id < 0)
+        return;
+    if (parameter->resource_id != parameter->loaded_resource_id ||
+        umlLoadedPlugins != x1_UmnMailSaveData()->plugin_unlock_flags)
+        tyaUmlDispLoad(parameter);
 }
 
 /* Font control stream drawn by xglFontPrint in tyaUmlDispType3: no effect, line height 12,
@@ -690,11 +890,16 @@ int x1_tyaUmlDispMain(TyaUmlDispParam *parameter) {
         if (area != 0)
             memset(area, 0, 100);
         memset(x1_image, 0, sizeof(x1_image));
+        uml_upload_invalidate();
         tyaUmlDispType3(parameter);
         return 0;
     }
-    if (parameter->resource_id != parameter->loaded_resource_id)
-        return tyaUmlDispLoad(parameter);
+    if (parameter->resource_id != parameter->loaded_resource_id ||
+        umlLoadedPlugins != x1_UmnMailSaveData()->plugin_unlock_flags) {
+        tyaUmlDispLoad(parameter);
+        if (parameter->resource_id != parameter->loaded_resource_id)
+            return 0;
+    }
 
     tyaUmlDispType3(parameter);
     return 0;
@@ -866,6 +1071,7 @@ static void dbheader_load(TyaUmlDatabase *database) {
     memset(out, 0, 100);
     out += TYA_UML_HEADER_SIZE;
     memset(x1_image, 0, sizeof(x1_image));
+    uml_upload_invalidate();
 
     out[0] = 8;
     out[1] = 8;
@@ -1202,6 +1408,8 @@ int x1_tyaUmlDatabaseMain(TyaUmlDatabase *database) {
         x1_WindowDXMain(window);
         x1_MenuSelectWindow(window, menu);
         disp_index(database, database->state - 3);
+        if (database->state == TYA_UML_DB_CLOSE_3)
+            x1_tyaUmlDispCacheClear();
         database->state = database->state + 1;
         return 0;
     default: return 1;
@@ -1231,11 +1439,8 @@ TyaUmlImage x1_image[TYA_UML_IMAGE_COUNT] = {{0}};
 /* Uses work_buffer for the loads and clears the picture slots. A null work_buffer selects
  * the loader's own work area. */
 void x1_tyaUmlDispInit2(u8 *work_buffer) {
-    int i;
-
+    x1_tyaUmlDispCacheClear();
     umlWorkArea = work_buffer;
-    for (i = TYA_UML_IMAGE_COUNT - 1; i >= 0; i--)
-        x1_image[i].picture = 0;
 }
 
 /* Uses the loader's own work area (the original's fixed area at 0x01000000). */
