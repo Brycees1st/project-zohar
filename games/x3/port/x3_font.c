@@ -21,6 +21,8 @@ static const char *font_twin_path(void) {
 #define FONT_MARK_HEIGHT 32
 #define FONT_SHEET_WIDTH (X3_FONT_CELL_WIDTH * X3_FONT_SHEET_COLUMNS)
 #define FONT_SHEET_HEIGHT (X3_FONT_CELL_HEIGHT * (X3_FONT_GLYPH_COUNT / X3_FONT_SHEET_COLUMNS))
+#define FONT_UNPADDED_WIDTH (X3_FONT_GLYPH_WIDTH * X3_FONT_SHEET_COLUMNS)
+#define FONT_UNPADDED_HEIGHT (X3_FONT_GLYPH_HEIGHT * (X3_FONT_GLYPH_COUNT / X3_FONT_SHEET_COLUMNS))
 #define FONT_GLYPH_BYTES (X3_FONT_GLYPH_WIDTH * X3_FONT_GLYPH_HEIGHT)
 
 static struct {
@@ -120,21 +122,19 @@ ZrImage *x3_font_glyph_sheet(int palette, int *width, int *height) {
     image_gen = x3_picture_image_generation(&built.keys[palette]);
     if (image_gen != 0 && built.glyph_image[palette] == image && built.glyph_gen[palette] == image_gen)
         return image;
-    rgba = malloc((size_t)FONT_SHEET_WIDTH * FONT_SHEET_HEIGHT * 4);
+    rgba = malloc((size_t)FONT_UNPADDED_WIDTH * FONT_UNPADDED_HEIGHT * 4);
     if (!rgba)
         return 0;
     for (glyph = 0; glyph < X3_FONT_GLYPH_COUNT; glyph++) {
         const unsigned char *texels = built.bytes + (size_t)glyph * FONT_GLYPH_BYTES;
-        int cell_x = (glyph % X3_FONT_SHEET_COLUMNS) * X3_FONT_CELL_WIDTH;
-        int cell_y = (glyph / X3_FONT_SHEET_COLUMNS) * X3_FONT_CELL_HEIGHT;
+        int cell_x = (glyph % X3_FONT_SHEET_COLUMNS) * X3_FONT_GLYPH_WIDTH;
+        int cell_y = (glyph / X3_FONT_SHEET_COLUMNS) * X3_FONT_GLYPH_HEIGHT;
 
-        for (y = 0; y < X3_FONT_CELL_HEIGHT; y++) {
-            int source_y = y - 1 < 0 ? 0 : (y - 1 >= X3_FONT_GLYPH_HEIGHT ? X3_FONT_GLYPH_HEIGHT - 1 : y - 1);
-            unsigned char *row = rgba + ((size_t)(cell_y + y) * FONT_SHEET_WIDTH + cell_x) * 4;
+        for (y = 0; y < X3_FONT_GLYPH_HEIGHT; y++) {
+            unsigned char *row = rgba + ((size_t)(cell_y + y) * FONT_UNPADDED_WIDTH + cell_x) * 4;
 
-            for (x = 0; x < X3_FONT_CELL_WIDTH; x++) {
-                int source_x = x - 1 < 0 ? 0 : (x - 1 >= X3_FONT_GLYPH_WIDTH ? X3_FONT_GLYPH_WIDTH - 1 : x - 1);
-                unsigned int level = (texels[source_y * X3_FONT_GLYPH_WIDTH + source_x] >> (2 * palette)) & 3;
+            for (x = 0; x < X3_FONT_GLYPH_WIDTH; x++) {
+                unsigned int level = (texels[y * X3_FONT_GLYPH_WIDTH + x] >> (2 * palette)) & 3;
 
                 put_color(row + x * 4, built.colors[level]);
             }
@@ -146,7 +146,8 @@ ZrImage *x3_font_glyph_sheet(int palette, int *width, int *height) {
         twin.path = font_twin_path();
         twin.index = palette;
         twin.window = "font glyph sheet";
-        zr_image_update_twin(image, rgba, &twin);
+        zr_image_update_twin_padded(image, rgba, X3_FONT_SHEET_COLUMNS, X3_FONT_GLYPH_COUNT / X3_FONT_SHEET_COLUMNS,
+                                    X3_FONT_GLYPH_WIDTH, X3_FONT_GLYPH_HEIGHT, 1, &twin);
     }
     free(rgba);
     built.glyph_image[palette] = image;

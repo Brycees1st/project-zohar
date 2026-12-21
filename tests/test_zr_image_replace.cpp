@@ -1391,6 +1391,185 @@ static void export_twin() {
     use_mod("");
 }
 
+/* Padded cell sheets (zr_image_update_twin_padded, used by Episode III font sheets): replacements
+ * and dumps use the unpadded cell layout (e.g. 640 x 768) while the GPU atlas pads every cell with
+ * clamped edge borders (704 x 832). */
+static void check_padded_sheet() {
+    zr_context_set_resolution(ctx, 0, 0);
+    const char *kFontPath = "mnu\\us\\font1.bin";
+    const char *kFontFile = "textures/mnu/us/font1.bin/00.png";
+    const int cols = 2, rows = 2, cell_w = 4, cell_h = 4, border = 1;
+    const int src_w = cols * cell_w, src_h = rows * cell_h;                         /* 8 x 8 */
+    const int dst_w = cols * (cell_w + 2 * border), dst_h = rows * (cell_h + 2 * border); /* 12 x 12 */
+
+    auto make_cells = [&](int scale, const uint8_t colors[4][4]) {
+        const int w = src_w * scale, h = src_h * scale;
+        std::vector<uint8_t> out(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0);
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                const uint8_t *col = colors[r * cols + c];
+                for (int y = 0; y < cell_h * scale; y++) {
+                    for (int x = 0; x < cell_w * scale; x++) {
+                        uint8_t *p = &out[(static_cast<size_t>(r * cell_h * scale + y) * w +
+                                           static_cast<size_t>(c * cell_w * scale + x)) *
+                                          4u];
+                        p[0] = col[0];
+                        p[1] = col[1];
+                        p[2] = col[2];
+                        p[3] = col[3];
+                    }
+                }
+            }
+        }
+        return out;
+    };
+    const uint8_t orig_colors[4][4] = {
+        {200, 20, 20, 128}, {20, 200, 20, 128}, {20, 20, 200, 128}, {200, 200, 20, 128},
+    };
+    const uint8_t mod_colors[4][4] = {
+        {20, 200, 220, 128}, {220, 20, 200, 128}, {220, 120, 20, 128}, {120, 220, 120, 128},
+    };
+    const std::vector<uint8_t> orig = make_cells(1, orig_colors);
+    const ZrTwinImage twin = {kFontPath, 0, "font glyph sheet"};
+
+    auto draw_cell0_linear = [&](ZrImage *image) {
+        ZrFrame *frame = zr_frame_begin(ctx);
+        zr_clear(frame, 1, 1, rgba(0, 0, 0, 0));
+        ZrState state = {};
+        zr_state_default(&state);
+        state.texture.kind = ZR_TEXTURE_IMAGE;
+        state.texture.image = image;
+        state.texture_function = ZR_TFX_MODULATE;
+        state.texture_alpha = 1;
+        state.filter_linear = 1;
+        state.clamp_u = 1;
+        state.clamp_v = 1;
+        zr_2d_set_state(frame, &state);
+        /* Sample cell (0,0) across its full padded span [0, 6) in the 12x12 atlas: the border must
+         * match cell 0's colour with zero bleed from neighbouring cells. */
+        const float u0 = 0.5f / static_cast<float>(dst_w);
+        const float v0 = 0.5f / static_cast<float>(dst_h);
+        const float u1 = 5.5f / static_cast<float>(dst_w);
+        const float v1 = 5.5f / static_cast<float>(dst_h);
+        Zr2dVertex a = {0, 0, 0, 0x80808080u, u0, v0, 1.0f, 255};
+        Zr2dVertex b = {64 * 16, 0, 0, 0x80808080u, u1, v0, 1.0f, 255};
+        Zr2dVertex c = {0, 64 * 16, 0, 0x80808080u, u0, v1, 1.0f, 255};
+        Zr2dVertex d = {64 * 16, 64 * 16, 0, 0x80808080u, u1, v1, 1.0f, 255};
+        Zr2dVertex tris[6] = {a, b, c, c, b, d};
+        zr_2d_triangles(frame, tris, 6);
+        zr_frame_submit(frame);
+        return read_frame();
+    };
+
+    /* Without a mod: pads original unpadded cells cleanly and keeps scale = 1. */
+    use_mod("");
+    {
+        ZrImage *img = zr_image_create(ctx, dst_w, dst_h);
+        zr_image_update_twin_padded(img, orig.data(), cols, rows, cell_w, cell_h, border, &twin);
+        ZTEST_CHECK_EQ(zr_image_scale(img), 1);
+        const Picture p = draw_cell0_linear(img);
+        ZTEST_CHECK_EQ(p.at(32, 32)[0], 200);
+        ZTEST_CHECK_EQ(p.at(32, 32)[1], 20);
+        ZTEST_CHECK_EQ(p.at(32, 32)[2], 20);
+        /* Near the right/bottom border of cell 0: clamped to cell 0, zero bleed from cell 1 (green). */
+        ZTEST_CHECK_EQ(p.at(62, 62)[0], 200);
+        ZTEST_CHECK_EQ(p.at(62, 62)[1], 20);
+        ZTEST_CHECK_EQ(p.at(62, 62)[2], 20);
+        zr_image_destroy(img);
+    }
+
+    /* With a 4x unpadded PNG replacement (32 x 32 for 8 x 8): accepted, padded to 48 x 48, scale = 4. */
+    {
+        const fs::path folder = fs::path(root) / "padded_4x";
+        const fs::path file = folder / kFontFile;
+        fs::remove_all(folder);
+        fs::create_directories(file.parent_path());
+        const std::vector<uint8_t> mod4 = make_cells(4, mod_colors);
+        ZTEST_CHECK_EQ(zr_image_write_png(file.string().c_str(), src_w * 4, src_h * 4, mod4.data()), Z_OK);
+        use_mod(folder.string());
+
+        ZrImage *img = zr_image_create(ctx, dst_w, dst_h);
+        zr_image_update_twin_padded(img, orig.data(), cols, rows, cell_w, cell_h, border, &twin);
+        ZTEST_CHECK_EQ(zr_image_scale(img), 4);
+        const Picture p = draw_cell0_linear(img);
+        ZTEST_CHECK_EQ(p.at(32, 32)[0], 20);
+        ZTEST_CHECK_EQ(p.at(32, 32)[1], 200);
+        ZTEST_CHECK_EQ(p.at(32, 32)[2], 220);
+        ZTEST_CHECK_EQ(p.at(62, 62)[0], 20);
+        ZTEST_CHECK_EQ(p.at(62, 62)[1], 200);
+        ZTEST_CHECK_EQ(p.at(62, 62)[2], 220);
+        zr_image_destroy(img);
+    }
+
+    /* With a padded-sized PNG (12 x 12, not a multiple of 8 x 8): refused, keeps original pixels. */
+    {
+        const fs::path folder = fs::path(root) / "padded_wrong_size";
+        const fs::path file = folder / kFontFile;
+        fs::remove_all(folder);
+        fs::create_directories(file.parent_path());
+        std::vector<uint8_t> wrong(static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) * 4u, 128);
+        ZTEST_CHECK_EQ(zr_image_write_png(file.string().c_str(), dst_w, dst_h, wrong.data()), Z_OK);
+        use_mod(folder.string());
+
+        ZrImage *img = zr_image_create(ctx, dst_w, dst_h);
+        zr_image_update_twin_padded(img, orig.data(), cols, rows, cell_w, cell_h, border, &twin);
+        ZTEST_CHECK_EQ(zr_image_scale(img), 1);
+        const Picture p = draw_cell0_linear(img);
+        ZTEST_CHECK_EQ(p.at(32, 32)[0], 200);
+        ZTEST_CHECK_EQ(p.at(32, 32)[1], 20);
+        zr_image_destroy(img);
+    }
+
+    /* Dumping a padded sheet writes the unpadded dimensions (8 x 8), matching zmod extract/check. */
+    {
+        const fs::path dump = fs::path(root) / "padded_dump";
+        fs::remove_all(dump);
+        use_mod("");
+        zr_context_set_image_dump(ctx, dump.string().c_str());
+        ZrImage *img = zr_image_create(ctx, dst_w, dst_h);
+        zr_image_update_twin_padded(img, orig.data(), cols, rows, cell_w, cell_h, border, &twin);
+        zr_context_set_image_dump(ctx, nullptr);
+        zr_image_destroy(img);
+
+        const fs::path dumped = dump / kFontFile;
+        ZTEST_CHECK(fs::exists(dumped));
+        int dw = 0, dh = 0;
+        std::ifstream in(dumped, std::ios::binary);
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        uint8_t *rgba = nullptr;
+        ZTEST_CHECK_EQ(zr_image_read_png(bytes.data(), bytes.size(), &dw, &dh, nullptr, nullptr, &rgba), Z_OK);
+        ZTEST_CHECK_EQ(dw, src_w);
+        ZTEST_CHECK_EQ(dh, src_h);
+        zr_image_free_png(rgba);
+    }
+
+    /* Full Episode III font geometry (32 x 32 cells of 20 x 24, border 1 -> 640 x 768 unpadded,
+     * 704 x 832 padded) with a 4x unpadded replacement (2560 x 3072 -> 2816 x 3328 padded). */
+    {
+        const char *kX3FontPath = "mnu\\us\\font1_full.bin";
+        const char *kX3FontFile = "textures/mnu/us/font1_full.bin/00.png";
+        const int x3_cols = 32, x3_rows = 32, x3_cw = 20, x3_ch = 24;
+        const int x3_src_w = x3_cols * x3_cw, x3_src_h = x3_rows * x3_ch;
+        const int x3_dst_w = x3_cols * (x3_cw + 2), x3_dst_h = x3_rows * (x3_ch + 2);
+        const fs::path folder = fs::path(root) / "x3_font_4x";
+        const fs::path file = folder / kX3FontFile;
+        fs::remove_all(folder);
+        fs::create_directories(file.parent_path());
+        std::vector<uint8_t> x3_orig(static_cast<size_t>(x3_src_w) * static_cast<size_t>(x3_src_h) * 4u, 0);
+        std::vector<uint8_t> x3_4x(static_cast<size_t>(x3_src_w * 4) * static_cast<size_t>(x3_src_h * 4) * 4u, 128);
+        ZTEST_CHECK_EQ(zr_image_write_png(file.string().c_str(), x3_src_w * 4, x3_src_h * 4, x3_4x.data()), Z_OK);
+        use_mod(folder.string());
+
+        ZrImage *img = zr_image_create(ctx, x3_dst_w, x3_dst_h);
+        const ZrTwinImage x3_twin = {kX3FontPath, 0, "font glyph sheet"};
+        zr_image_update_twin_padded(img, x3_orig.data(), x3_cols, x3_rows, x3_cw, x3_ch, 1, &x3_twin);
+        ZTEST_CHECK_EQ(zr_image_scale(img), 4);
+        zr_image_destroy(img);
+    }
+
+    use_mod("");
+}
+
 static bool run_backend(const std::string &backend) {
     ZrContextDesc desc = {};
     desc.backend = backend == "vulkan" ? ZR_GPU_BACKEND_VULKAN : ZR_GPU_BACKEND_DEFAULT;
@@ -1402,6 +1581,7 @@ static bool run_backend(const std::string &backend) {
     for (int lines : {0, 1080})
         check_size(lines);
     check_dds_gpu();
+    check_padded_sheet();
     export_twin();
     zr_context_destroy(ctx);
     if (files)

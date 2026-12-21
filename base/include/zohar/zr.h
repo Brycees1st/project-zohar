@@ -847,6 +847,14 @@ bool zr_context_images_named(ZrContext *c);
  * file and why, and the image keeps its pixels. twin says where the picture comes from (null as a
  * null path). A later zr_image_update of the image stores the given pixels at the own size again. */
 void zr_image_update_twin(ZrImage *image, const void *rgba, const ZrTwinImage *twin);
+/* zr_image_update_twin for a grid atlas (columns x rows cells of cell_width x cell_height) whose
+ * GPU image adds a clamped edge border of `border` texels on each side of every cell (so the GPU
+ * image's own size is columns * (cell_width + 2 * border) by rows * (cell_height + 2 * border)).
+ * Replacements and dumps use the unpadded grid size (columns * cell_width by rows * cell_height);
+ * both the original unpadded_rgba and any scaled replacement are padded cell-by-cell with their
+ * clamped edges before upload so linear filtering never bleeds across neighbouring cells. */
+void zr_image_update_twin_padded(ZrImage *image, const void *unpadded_rgba, int columns, int rows, int cell_width,
+                                 int cell_height, int border, const ZrTwinImage *twin);
 
 ZOHAR_EXTERN_C_END
 

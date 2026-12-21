@@ -6672,6 +6672,102 @@ void zr_image_update_twin(ZrImage *image, const void *rgba_pixels, const ZrTwinI
     }
 }
 
+namespace {
+
+void pad_cell_sheet(const uint8_t *src, int src_w, int columns, int rows, int cell_w, int cell_h, int border,
+                    uint8_t *dst) {
+    const int dst_cell_w = cell_w + 2 * border;
+    const int dst_cell_h = cell_h + 2 * border;
+    const int dst_w = columns * dst_cell_w;
+    for (int row = 0; row < rows; row++) {
+        for (int col = 0; col < columns; col++) {
+            const int src_x0 = col * cell_w;
+            const int src_y0 = row * cell_h;
+            const int dst_x0 = col * dst_cell_w;
+            const int dst_y0 = row * dst_cell_h;
+            for (int y = 0; y < dst_cell_h; y++) {
+                const int sy = std::clamp(y - border, 0, cell_h - 1);
+                const uint8_t *srow = src + (static_cast<size_t>(src_y0 + sy) * src_w + src_x0) * 4u;
+                uint8_t *drow = dst + (static_cast<size_t>(dst_y0 + y) * dst_w + dst_x0) * 4u;
+                for (int x = 0; x < border; x++)
+                    std::memcpy(drow + static_cast<size_t>(x) * 4u, srow, 4u);
+                std::memcpy(drow + static_cast<size_t>(border) * 4u, srow, static_cast<size_t>(cell_w) * 4u);
+                const uint8_t *slast = srow + static_cast<size_t>(cell_w - 1) * 4u;
+                for (int x = 0; x < border; x++)
+                    std::memcpy(drow + static_cast<size_t>(border + cell_w + x) * 4u, slast, 4u);
+            }
+        }
+    }
+}
+
+} // namespace
+
+void zr_image_update_twin_padded(ZrImage *image, const void *unpadded_rgba, int columns, int rows, int cell_width,
+                                 int cell_height, int border, const ZrTwinImage *twin) {
+    if (!image || !unpadded_rgba || columns <= 0 || rows <= 0 || cell_width <= 0 || cell_height <= 0 || border < 0)
+        return;
+    const int src_w = columns * cell_width;
+    const int src_h = rows * cell_height;
+    const int dst_w = columns * (cell_width + 2 * border);
+    const int dst_h = rows * (cell_height + 2 * border);
+    if (dst_w != image->width || dst_h != image->height)
+        return;
+
+    const uint8_t *orig_bytes = static_cast<const uint8_t *>(unpadded_rgba);
+    zr_replace::State *replace = image->context->replace;
+    std::shared_ptr<const zr_replace::Picture> picture =
+        zr_replace::active(replace) ? zr_replace::find(replace, src_w, src_h, orig_bytes, twin) : nullptr;
+
+    std::vector<uint8_t> decoded;
+    const uint8_t *src_bytes = orig_bytes;
+    int scale = 1;
+    if (picture && picture->has_pixels()) {
+        const int cand_scale = std::max(1, picture->width / src_w);
+        const int kMaxPaddedSide = 8192;
+        if (dst_w * cand_scale > kMaxPaddedSide || dst_h * cand_scale > kMaxPaddedSide) {
+            zlog_write(log_channel(), ZLOG_WARN,
+                       "the padded replacement for %s#%d (%d x %d at %dx -> %d x %d) exceeds %d on a side; keeping "
+                       "the original sheet",
+                       twin && twin->path ? twin->path : "", twin ? twin->index : -1, picture->width, picture->height,
+                       cand_scale, dst_w * cand_scale, dst_h * cand_scale, kMaxPaddedSide);
+        } else if (picture->gpu_format != ZR_GPU_FORMAT_RGBA8) {
+            const size_t pixel_count = static_cast<size_t>(picture->width) * static_cast<size_t>(picture->height);
+            decoded.resize(pixel_count * 4u);
+            if (zr_dds::decode_bc_to_rgba(picture->gpu_format, picture->width, picture->height,
+                                          picture->compressed.data(), false, decoded.data())) {
+                if (picture->alpha_norm) {
+                    for (size_t i = 3; i < decoded.size(); i += 4)
+                        decoded[i] = zr_image_alpha_from_png(decoded[i], false);
+                }
+                src_bytes = decoded.data();
+                scale = cand_scale;
+            }
+        } else {
+            src_bytes = picture->rgba.data();
+            scale = cand_scale;
+        }
+    }
+
+    const int out_w = dst_w * scale;
+    const int out_h = dst_h * scale;
+    image->replacement.reset();
+    image->replaced_complete = scale > 1 || (picture && picture->has_pixels());
+    image->scale = scale;
+
+    ImageOp op;
+    op.kind = ImageOp::Update;
+    op.image = image;
+    op.width = out_w;
+    op.height = out_h;
+    op.scale = scale;
+    op.pixels.resize(static_cast<size_t>(out_w) * static_cast<size_t>(out_h) * 4u);
+    pad_cell_sheet(src_bytes, src_w * scale, columns, rows, cell_width * scale, cell_height * scale, border * scale,
+                   op.pixels.data());
+    op.alpha_high = widen_alpha_range(image, op.pixels.data(), static_cast<size_t>(out_w) * static_cast<size_t>(out_h));
+    std::lock_guard<std::mutex> lock(image->context->ops_mutex);
+    image->context->pending_ops.push_back(std::move(op));
+}
+
 bool zr_image_replaced_levels(ZrImage *image, int alpha_reference) {
     if (!image)
         return false;
