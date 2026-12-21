@@ -572,6 +572,11 @@ if(TARGET zohar_x1_main AND ZOHAR_GAME_LINK_TESTS)
     add_test(NAME test_x1_font COMMAND test_x1_font)
     set_tests_properties(test_x1_font PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu)
 
+    # HD font shadow ordering under ZR_BLEND_DEST_ALPHA (field dialogue windows) vs ZR_BLEND_NORMAL.
+    zohar_test(test_x1_font_hd_shadow test_x1_font_hd_shadow.c)
+    target_link_libraries(test_x1_font_hd_shadow PRIVATE zohar_x1_main zohar_x1_port zohar_x1_flags zohar_base)
+    target_link_options(test_x1_font_hd_shadow PRIVATE -Wl,--allow-multiple-definition)
+
     # The game-side sound module with the driver, against the user's converted data.
     add_executable(test_x1_sound_game test_x1_sound_game.c)
     target_link_libraries(test_x1_sound_game PRIVATE zohar_x1_main zohar_x1_ssd zohar_x1_port zohar_x1_flags zohar_base)

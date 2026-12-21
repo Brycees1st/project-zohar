@@ -1489,16 +1489,31 @@ static void xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
                 (x1_cursor->effect == FONT_EFFECT_SHADOW || x1_cursor->effect == FONT_EFFECT_OUTLINE) &&
                 !(session != 0 && session->disable_font_shadow);
     if (hd_effect) {
-        /* High-res replacement font with built-in shadow/outline: draw the effect copies FIRST
-         * at depth - 1 using zr_2d_triangles (preserving sub-console-pixel offsets and preventing
-         * AA edge halos), then draw the main glyph on top at depth. */
+        /* High-res replacement font with built-in shadow/outline: normally draw the effect copies
+         * FIRST at depth - 1 using zr_2d_triangles (preserving sub-console-pixel offsets and
+         * preventing AA edge halos), then draw the main glyph on top at depth.
+         * Under ZR_BLEND_DEST_ALPHA ((Cd - Cs) * Ad + Cs, used by field dialogue windows), drawing
+         * the effect first would overwrite framebuffer alpha Ad to 1.0 so the face drawn afterward
+         * evaluates to Cd (the shadow) wherever they overlap. Draw the face first at depth and mask
+         * alpha writes on the effect pass at depth - 1 so the depth test protects the face and
+         * adjacent glyphs keep the window mask's Ad intact. */
         struct FontSprite effect_sprite = sprite;
         const unsigned char saved_depth_test = fontDraw.state.depth_test;
+        const unsigned char saved_color_mask = fontDraw.state.color_mask;
+        const unsigned char saved_mask_write = fontDraw.state.mask_write;
+        const int dest_alpha = fontDraw.state.blend == ZR_BLEND_DEST_ALPHA;
 
+        if (dest_alpha) {
+            sprite_put_triangles(x1_cursor, &sprite);
+        }
         effect_sprite.depth = sprite.depth - 1;
         effect_sprite.rgba =
             pack_color(x1_cursor->effect_red, x1_cursor->effect_green, x1_cursor->effect_blue, x1_cursor->alpha);
-        if (saved_depth_test == ZR_DEPTH_GREATER) {
+        if (dest_alpha) {
+            fontDraw.state.color_mask = ZR_WRITE_RGB;
+            fontDraw.state.mask_write = ZR_MASK_KEEP;
+            zr_2d_set_state(x1_cursor->frame, &fontDraw.state);
+        } else if (saved_depth_test == ZR_DEPTH_GREATER) {
             fontDraw.state.depth_test = ZR_DEPTH_GEQUAL;
             zr_2d_set_state(x1_cursor->frame, &fontDraw.state);
         }
@@ -1532,11 +1547,16 @@ static void xglFontFlushSub(int texture_u, int texture_v, int size, int flags) {
                 }
             }
         }
-        if (fontDraw.state.depth_test != saved_depth_test) {
+        if (fontDraw.state.depth_test != saved_depth_test || fontDraw.state.color_mask != saved_color_mask ||
+            fontDraw.state.mask_write != saved_mask_write) {
             fontDraw.state.depth_test = saved_depth_test;
+            fontDraw.state.color_mask = saved_color_mask;
+            fontDraw.state.mask_write = saved_mask_write;
             zr_2d_set_state(x1_cursor->frame, &fontDraw.state);
         }
-        sprite_put_triangles(x1_cursor, &sprite);
+        if (!dest_alpha) {
+            sprite_put_triangles(x1_cursor, &sprite);
+        }
         return;
     }
     sprite_put(x1_cursor, &sprite);
