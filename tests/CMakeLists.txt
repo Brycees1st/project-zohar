@@ -1663,7 +1663,7 @@ if(TARGET zohar_x3_port)
         add_test(NAME test_x3_symbols COMMAND test_x3_symbols ${_zohar_folder}/x3.project.zpk)
         # The script debugger, detectors, debug actions, probes, step, render, and Episode II clear-data check
         # on the game's own code.
-        foreach(_test test_x3_script_debug test_x3_detectors test_x3_debug_actions test_x3_probes test_x3_step test_x3_render test_x3_episode2_saves test_x3_quick_heal test_x3_cheats test_x3_puzzle_text test_x3_focus_target)
+        foreach(_test test_x3_script_debug test_x3_detectors test_x3_debug_actions test_x3_probes test_x3_step test_x3_render test_x3_episode2_saves test_x3_quick_heal test_x3_cheats test_x3_puzzle_text test_x3_focus_target test_x3_sef_frame_line)
             zohar_test(${_test} ${_test}.c)
             foreach(_unit port main ov01 ov02 ov04)
                 target_link_libraries(${_test} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,zohar_x3_${_unit}>")

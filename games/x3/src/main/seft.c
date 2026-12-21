@@ -1445,7 +1445,7 @@ void x3_sefLoadLineParameters(SefLineData *line) {
     SefCpuBlockInt(0x2A4) = (flags1 & 0x1000) && line->partKeys != 0;
     SefCpuBlockInt(0x2A8) = line->packets[0].resourceKind != 4 || SefCpuBlockInt(0x290) != 0;
     SefCpuBlockInt(0x2AC) = (line->driftWords.words[1] | line->driftWords.words[0]) != 0;
-    SefCpuBlockInt(0x2B0) = ((unsigned int)line->inUse & 0x80010000u) == 0x80010000u;
+    SefCpuBlockInt(0x2B0) = ((unsigned int)line->inUse & 0x8001u) == 0x8001u;
     SefCpuBlockInt(0x2B4) = flags1 & 0x20000;
     SefCpuBlockInt(0x2B8) = line->constantKeys & 1;
     SefCpuBlockInt(0x2BC) = line->constantKeys & 2;
