@@ -87,9 +87,15 @@ bool zdbg_overlay_drawn(const ZdbgOverlay *o);
  * notice overlay is already cached for the current text and window size). */
 bool zdbg_overlay_needs_build(const ZdbgOverlay *o);
 /* Whether the overlay takes the keyboard and the gamepad from the game: while the page
- * or a single panel is open, or a text field of a debug panel is being typed into. The debug
- * panels alone leave them with the game and are worked with the mouse. */
+ * or a single panel is open, while the F1 overlay holds navigation focus, or while a text field
+ * of a debug panel is being typed into. */
 bool zdbg_overlay_takes_input(const ZdbgOverlay *o);
+/* Whether a text field of the debug overlay is currently being typed into. */
+bool zdbg_overlay_wants_text_input(const ZdbgOverlay *o);
+/* Sets whether the F1 debug overlay captures gamepad/keyboard navigation (true) or passes them
+ * through to the game while panels stay visible (false). */
+void zdbg_overlay_set_nav_focus(ZdbgOverlay *o, bool focus);
+bool zdbg_overlay_nav_focus(const ZdbgOverlay *o);
 /* The overlay's font: a TrueType or OpenType file at a size in pixels (0 for the built-in
  * size), or null or "" for the built-in font, which has the Latin letters of ISO 8859-1 only. A
  * language in another script needs a font file that has its letters. It takes effect at the next

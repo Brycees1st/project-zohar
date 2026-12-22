@@ -72,6 +72,11 @@ struct ZdbgOverlay {
     ZrGpuDevice *gpu = nullptr;
     ImGuiContext *context = nullptr;
     bool visible = false;
+    bool nav_focus = false;          /* F1 overlay captures gamepad/keyboard navigation (toggleable to Game) */
+    bool want_initial_focus = false; /* set when F1 opens to focus menu bar / activate gamepad cursor */
+    bool wait_back_release = false;  /* wait for Select/Back release after LB+Select opens F1 */
+    bool wait_cancel_release = false;
+    std::string focus_panel_id; /* panel just opened from menu bar that should take focus */
     std::map<std::string, PanelState> states; /* by panel id, also for panels not registered yet */
     bool single = false;
     Panel single_panel = {};
@@ -84,8 +89,11 @@ struct ZdbgOverlay {
     bool page_open = false;
     bool page_focus = false; /* the page was just opened and takes the focus */
     bool font_pending = false;
+    bool style_dirty = true;
     std::string font_path;
     float font_size = 0;
+    float user_scale = 1.0f;    /* user scale multiplier in [0.75, 2.0], saved in layout ini */
+    float applied_scale = 0.0f; /* last auto_scale * user_scale applied to ImGui style */
     std::string layout_path;    /* the layout file, empty for none */
     std::string layout_written; /* what the file holds, as last read or written */
     std::string open_signature; /* the ids of the open panels at the last frame */
@@ -320,9 +328,11 @@ int apply_open_words(ZdbgOverlay *o) {
     return static_cast<int>(chosen.size());
 }
 
-/* The ids of the open panels, one per line: what the layout file lists. */
+/* The ids of the open panels and user scale, one per line: what the layout file lists. */
 std::string open_signature(const ZdbgOverlay *o) {
-    std::string text;
+    char scale_buf[32];
+    std::snprintf(scale_buf, sizeof(scale_buf), "scale=%.2f\n", o->user_scale);
+    std::string text(scale_buf);
     for (const auto &entry : o->states) {
         if (entry.second.open)
             text += entry.first + "\n";
@@ -331,7 +341,7 @@ std::string open_signature(const ZdbgOverlay *o) {
 }
 
 /* The list of open panels in the layout file, as an entry of the interface library's own file:
- * "[ZoharPanels][Open]" then one "open=ID" line per panel. */
+ * "[ZoharPanels][Open]" then optional "scale=F" and one "open=ID" line per panel. */
 void *layout_read_open(ImGuiContext *, ImGuiSettingsHandler *handler, const char *name) {
     ZdbgOverlay *o = static_cast<ZdbgOverlay *>(handler->UserData);
     if (std::strcmp(name, "Open") != 0)
@@ -343,13 +353,22 @@ void *layout_read_open(ImGuiContext *, ImGuiSettingsHandler *handler, const char
 
 void layout_read_line(ImGuiContext *, ImGuiSettingsHandler *, void *entry, const char *line) {
     ZdbgOverlay *o = static_cast<ZdbgOverlay *>(entry);
-    if (std::strncmp(line, "open=", 5) == 0 && line[5])
+    if (std::strncmp(line, "open=", 5) == 0 && line[5]) {
         o->states[line + 5].open = true;
+    } else if (std::strncmp(line, "scale=", 6) == 0) {
+        float parsed = 0.0f;
+        if (std::sscanf(line + 6, "%f", &parsed) == 1) {
+            o->user_scale = std::clamp(parsed, 0.75f, 2.0f);
+            o->style_dirty = true;
+        }
+    }
 }
 
 void layout_write_all(ImGuiContext *, ImGuiSettingsHandler *handler, ImGuiTextBuffer *out) {
     ZdbgOverlay *o = static_cast<ZdbgOverlay *>(handler->UserData);
     out->appendf("[%s][Open]\n", handler->TypeName);
+    if (std::fabs(o->user_scale - 1.0f) >= 0.01f)
+        out->appendf("scale=%.2f\n", o->user_scale);
     for (const auto &entry : o->states) {
         if (entry.second.open)
             out->appendf("open=%s\n", entry.first.c_str());
@@ -483,8 +502,12 @@ ZdbgOverlay *zdbg_overlay_create(ZpWindow *window, ZrGpuDevice *gpu) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
     io.BackendRendererName = "zr_gpu";
+    /* Use the built-in scalable vector font so DPI / handheld scaling stays sharp. */
+    io.Fonts->AddFontDefaultVector();
     ImGui::StyleColorsDark();
     ImGui_ImplSDL3_InitForOther(static_cast<SDL_Window *>(zp_window_library_handle(window)));
+    /* Merge all connected gamepads so virtual/secondary controllers on handhelds work too. */
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);
     ImGuiSettingsHandler handler;
     handler.TypeName = "ZoharPanels";
     handler.TypeHash = ImHashStr("ZoharPanels");
@@ -607,10 +630,30 @@ template <typename Popup> bool same_popup(const Popup &a, const Popup &b) {
 void zdbg_overlay_set_visible(ZdbgOverlay *o, bool visible) {
     if (o->visible != visible)
         o->passive_cached = false;
+    const bool opening = visible && !o->visible;
     o->visible = visible;
-    if (!visible)
+    if (opening) {
+        o->nav_focus = true;
+        o->want_initial_focus = true;
+        o->wait_back_release = true;
+        o->wait_cancel_release = true;
+    } else if (!visible) {
+        o->nav_focus = false;
+        o->want_initial_focus = false;
+        o->focus_panel_id.clear();
         o->pick_press = false;
+    }
     clear_hidden_input(o);
+}
+
+void zdbg_overlay_set_nav_focus(ZdbgOverlay *o, bool focus) {
+    if (!o)
+        return;
+    o->nav_focus = focus && o->visible;
+}
+
+bool zdbg_overlay_nav_focus(const ZdbgOverlay *o) {
+    return o && o->visible && o->nav_focus;
 }
 
 bool zdbg_overlay_visible(const ZdbgOverlay *o) {
@@ -872,9 +915,20 @@ void zdbg_overlay_set_picture_width(ZdbgOverlay *o, int units) {
 }
 
 bool zdbg_overlay_takes_input(const ZdbgOverlay *o) {
+    if (!o)
+        return false;
     if (o->page_open || o->single)
         return true;
     if (!o->visible)
+        return false;
+    if (o->nav_focus)
+        return true;
+    ImGui::SetCurrentContext(o->context);
+    return ImGui::GetIO().WantTextInput;
+}
+
+bool zdbg_overlay_wants_text_input(const ZdbgOverlay *o) {
+    if (!o || !o->visible)
         return false;
     ImGui::SetCurrentContext(o->context);
     return ImGui::GetIO().WantTextInput;
@@ -979,34 +1033,88 @@ bool zdbg_overlay_event(ZdbgOverlay *o, const ZpEvent *event) {
     const ImGuiIO &io = ImGui::GetIO();
     if (pick_event(o, event))
         return true;
+    /* Clicking outside any overlay window returns keyboard/gamepad navigation to the game while
+     * leaving the F1 panels visible on screen. */
+    if (o->visible && o->nav_focus && !o->page_open && !o->single && event->type == ZP_EVENT_MOUSE_BUTTON &&
+        event->b && !io.WantCaptureMouse) {
+        o->nav_focus = false;
+    }
+    const bool take_nav = o->page_open || o->single || (o->visible && o->nav_focus);
     switch (event->type) {
     case ZP_EVENT_KEY_DOWN:
     case ZP_EVENT_KEY_UP:
-    case ZP_EVENT_TEXT: return (o->page_open || o->single) ? io.WantCaptureKeyboard : io.WantTextInput;
+    case ZP_EVENT_TEXT: return take_nav ? io.WantCaptureKeyboard : io.WantTextInput;
     case ZP_EVENT_MOUSE_MOVE:
     case ZP_EVENT_MOUSE_BUTTON:
     case ZP_EVENT_MOUSE_WHEEL: return io.WantCaptureMouse;
     case ZP_EVENT_GAMEPAD_BUTTON:
-    case ZP_EVENT_GAMEPAD_AXIS: return (o->page_open || o->single) && io.NavActive;
+    case ZP_EVENT_GAMEPAD_AXIS: return take_nav;
     default: return false;
     }
 }
 
 namespace {
 
+/* Automatic UI scale for F1 panels: respects OS DPI scale not already applied via FramebufferScale,
+ * plus gentle window-height scaling (720p -> 1.0x, 1080p -> ~1.38x, 1440p -> ~1.85x, 4K -> 2.0x)
+ * so handheld 1080p screens and high-res displays stay legible out of the box. */
+float overlay_auto_scale(const ZdbgOverlay *o) {
+    if (!o->window)
+        return 1.0f;
+    SDL_Window *sdl_win = static_cast<SDL_Window *>(zp_window_library_handle(o->window));
+    if (!sdl_win)
+        return 1.0f;
+    int win_w = 0, win_h = 0, px_w = 0, px_h = 0;
+    SDL_GetWindowSize(sdl_win, &win_w, &win_h);
+    SDL_GetWindowSizeInPixels(sdl_win, &px_w, &px_h);
+    const float fb_scale = (win_h > 0 && px_h > 0) ? static_cast<float>(px_h) / static_cast<float>(win_h) : 1.0f;
+    const float disp_scale = SDL_GetWindowDisplayScale(sdl_win);
+    const float dpi_extra = (disp_scale > 0.0f && fb_scale > 0.0f) ? (disp_scale / fb_scale) : 1.0f;
+    const float height_scale = win_h > 0 ? static_cast<float>(win_h) / 780.0f : 1.0f;
+    return std::clamp(std::max(dpi_extra, height_scale), 1.0f, 2.0f);
+}
+
+void apply_style_scale(ZdbgOverlay *o, float total_scale) {
+    if (std::fabs(total_scale - o->applied_scale) < 0.01f && !o->style_dirty)
+        return;
+    o->applied_scale = total_scale;
+    o->style_dirty = false;
+    ImGuiStyle style;
+    ImGui::StyleColorsDark(&style);
+    style.FontSizeBase = o->font_size > 0 ? o->font_size : kBuiltInFontSize;
+    style.FontScaleMain = total_scale;
+    style.ScaleAllSizes(total_scale);
+    ImGui::GetStyle() = style;
+}
+
+void focus_main_menu_bar() {
+    ImGuiWindow *bar = ImGui::FindWindowByName("##MainMenuBar");
+    if (!bar)
+        return;
+    ImGui::ClosePopupsOverWindow(nullptr, false);
+    ImGui::ClearActiveID();
+    ImGui::FocusWindow(bar);
+    ImGuiContext &g = *GImGui;
+    g.NavLayer = ImGuiNavLayer_Menu;
+    bar->NavLastIds[ImGuiNavLayer_Menu] = 0;
+    ImGui::NavInitWindow(bar, true);
+    ImGui::SetNavCursorVisibleAfterMove();
+}
+
 /* A font asked for by zdbg_overlay_set_font, loaded between frames. */
 void apply_font(ZdbgOverlay *o) {
     o->font_pending = false;
+    o->style_dirty = true;
     ImGuiIO &io = ImGui::GetIO();
     float size = o->font_size > 0 ? o->font_size : kBuiltInFontSize;
     /* The size of the text of either font. */
     ImGui::GetStyle().FontSizeBase = size;
     if (o->font_path.empty()) {
-        io.FontDefault = nullptr; /* the first font of the atlas, the built-in one */
+        io.FontDefault = nullptr; /* the first font of the atlas, the built-in vector one */
         return;
     }
     if (io.Fonts->Fonts.empty())
-        io.Fonts->AddFontDefault(); /* first, so that going back to it finds it */
+        io.Fonts->AddFontDefaultVector(); /* first, so that going back to it finds it */
     ImFont *font = io.Fonts->AddFontFromFileTTF(o->font_path.c_str(), size);
     if (font)
         io.FontDefault = font;
@@ -1086,9 +1194,13 @@ void draw_menu_bar(ZdbgOverlay *o) {
             if (p.group != group || !panel_allowed(p))
                 continue;
             PanelState &state = o->states[p.id];
+            const bool was_open = state.open;
             std::string label = std::string(zdbg_registry::text_of(p.title_key.c_str())) + "##" + p.id;
-            ImGui::MenuItem(label.c_str(), p.audience == ZDBG_FOR_DEVELOPER ? zstr_get("overlay.menu.dev") : nullptr,
-                            &state.open);
+            if (ImGui::MenuItem(label.c_str(), p.audience == ZDBG_FOR_DEVELOPER ? zstr_get("overlay.menu.dev") : nullptr,
+                                &state.open) &&
+                state.open && !was_open) {
+                o->focus_panel_id = p.id;
+            }
         }
         ImGui::EndMenu();
     }
@@ -1100,6 +1212,25 @@ void draw_menu_bar(ZdbgOverlay *o) {
             if (any && ImGui::MenuItem(
                            (std::string(zdbg_registry::text_of(layout.title_key.c_str())) + "##" + layout.id).c_str()))
                 open_layout(o, layout.id);
+        }
+        ImGui::Separator();
+        char scale_label[64];
+        std::snprintf(scale_label, sizeof(scale_label), "%s: %d%%", zstr_get("overlay.menu.scale"),
+                      static_cast<int>(std::lround(o->user_scale * 100.0f)));
+        ImGui::TextDisabled("%s", scale_label);
+        if (ImGui::Button(" - ##overlay_scale_down")) {
+            o->user_scale = std::clamp(std::round((o->user_scale - 0.15f) * 20.0f) / 20.0f, 0.75f, 2.0f);
+            o->style_dirty = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("100%##overlay_scale_reset")) {
+            o->user_scale = 1.0f;
+            o->style_dirty = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(" + ##overlay_scale_up")) {
+            o->user_scale = std::clamp(std::round((o->user_scale + 0.15f) * 20.0f) / 20.0f, 0.75f, 2.0f);
+            o->style_dirty = true;
         }
         ImGui::Separator();
         if (ImGui::MenuItem(zstr_get("overlay.menu.close_all"))) {
@@ -1114,6 +1245,21 @@ void draw_menu_bar(ZdbgOverlay *o) {
         if (ImGui::MenuItem(zstr_get("overlay.menu.settings_open")))
             o->open_settings(o->open_settings_user);
         ImGui::EndMenu();
+    }
+    /* Gamepad/keyboard focus toggle + compact controller hint on the right side of the bar. */
+    ImGui::Separator();
+    const char *nav_label = o->nav_focus ? zstr_get("overlay.nav.menu") : zstr_get("overlay.nav.game");
+    if (ImGui::MenuItem((std::string(nav_label) + "###overlay.nav_toggle").c_str()))
+        o->nav_focus = !o->nav_focus;
+    zdbg_tooltip(zstr_get(o->nav_focus ? "overlay.nav.menu.tip" : "overlay.nav.game.tip"));
+    if (o->nav_focus && (ImGui::GetIO().BackendFlags & ImGuiBackendFlags_HasGamepad)) {
+        const char *hint = zstr_get("overlay.nav.hint");
+        const float hint_w = ImGui::CalcTextSize(hint).x;
+        const float avail = ImGui::GetContentRegionAvail().x;
+        if (avail > hint_w + ImGui::GetStyle().ItemSpacing.x * 2.0f) {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - hint_w);
+            ImGui::TextDisabled("%s", hint);
+        }
     }
 }
 
@@ -1433,6 +1579,9 @@ void draw_loading(ZdbgOverlay *o) {
 /* The open panels, each in its window. A panel that cannot be used now says why instead. */
 void draw_panels(ZdbgOverlay *o) {
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
+    const float s = o->applied_scale > 0.0f ? o->applied_scale : 1.0f;
+    const ImVec2 default_size(std::min(560.0f * s, viewport->WorkSize.x * 0.90f),
+                              std::min(420.0f * s, viewport->WorkSize.y * 0.85f));
     int placed = 0, index = -1;
     for (const zdbg_registry::Panel &panel : zdbg_registry::panels()) {
         index++;
@@ -1440,9 +1589,10 @@ void draw_panels(ZdbgOverlay *o) {
         if (!state.open || !panel_allowed(panel))
             continue;
         if (o->reset_places) {
-            float step = 24.0f * static_cast<float>(placed++);
-            ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 40.0f + step, viewport->WorkPos.y + 40.0f + step));
-            ImGui::SetNextWindowSize(ImVec2(520, 300));
+            float step = 24.0f * s * static_cast<float>(placed++);
+            ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 24.0f * s + step,
+                                           viewport->WorkPos.y + 24.0f * s + step));
+            ImGui::SetNextWindowSize(default_size);
         } else if (state.tile >= 0) {
             int columns = state.tile_count <= 1 ? 1 : state.tile_count <= 4 ? 2 : 3;
             int rows = (state.tile_count + columns - 1) / columns;
@@ -1455,10 +1605,18 @@ void draw_panels(ZdbgOverlay *o) {
         } else {
             /* A panel's first place, a step down and right of the one before it in the list, so
              * that panels opened together do not hide each other. */
-            float step = 24.0f * static_cast<float>(index % 12);
-            ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 40.0f + step, viewport->WorkPos.y + 40.0f + step),
-                                    ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowSize(ImVec2(520, 300), ImGuiCond_FirstUseEver);
+            float step = 24.0f * s * static_cast<float>(index % 12);
+            const float x = std::min(viewport->WorkPos.x + 24.0f * s + step,
+                                     std::max(viewport->WorkPos.x, viewport->WorkPos.x + viewport->WorkSize.x - default_size.x));
+            const float y = std::min(viewport->WorkPos.y + 24.0f * s + step,
+                                     std::max(viewport->WorkPos.y, viewport->WorkPos.y + viewport->WorkSize.y - default_size.y));
+            ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
+            ImGui::SetNextWindowSize(default_size, ImGuiCond_FirstUseEver);
+        }
+        if (!o->focus_panel_id.empty() && o->focus_panel_id == panel.id) {
+            ImGui::SetNextWindowFocus();
+            ImGui::SetNavCursorVisibleAfterMove();
+            o->focus_panel_id.clear();
         }
         /* The window is known by the panel's id, so that its place stays when the title is
          * translated. */
@@ -1503,18 +1661,37 @@ const ZrGpuUiList *zdbg_overlay_build(ZdbgOverlay *o) {
         apply_font(o);
     if (o->popup_fonts_pending)
         apply_popup_fonts(o);
+    apply_style_scale(o, std::clamp(overlay_auto_scale(o) * o->user_scale, 0.75f, 2.5f));
     /* Panels registered since zdbg_overlay_open_panels are matched against its words too. */
     if (!o->open_words.empty() && zdbg_registry::panels().size() != o->panels_matched)
         apply_open_words(o);
-    /* The debug panels are worked with the mouse, so that the keyboard and the gamepad stay with
-     * the game. Only the page and a single panel are moved through with them. */
+    /* Enable keyboard and gamepad navigation while the page, single panel, or F1 overlay with
+     * navigation focus is open; when the user toggles F1 to "Gamepad: Game", input passes through
+     * to the game while panels remain visible. */
     const ImGuiConfigFlags nav = ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
-    if (o->page_open || o->single)
+    if (o->page_open || o->single || (o->visible && o->nav_focus))
         ImGui::GetIO().ConfigFlags |= nav;
     else
         ImGui::GetIO().ConfigFlags &= ~nav;
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
+
+    bool had_popup_or_active = false;
+    if (o->visible && !o->single && !o->page_open) {
+        if (o->wait_back_release && !ImGui::IsKeyDown(ImGuiKey_GamepadBack))
+            o->wait_back_release = false;
+        if (o->wait_cancel_release && !ImGui::IsKeyDown(ImGuiKey_GamepadFaceRight))
+            o->wait_cancel_release = false;
+        if (o->nav_focus && !o->wait_back_release && !ImGui::IsKeyDown(ImGuiKey_GamepadL1) &&
+            ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false)) {
+            o->nav_focus = false;
+        }
+        ImGuiContext &g = *GImGui;
+        const bool in_menu_bar = g.NavWindow && (g.NavWindow->Flags & ImGuiWindowFlags_MenuBar) != 0 &&
+                                 g.NavLayer == ImGuiNavLayer_Menu;
+        had_popup_or_active =
+            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) || ImGui::IsAnyItemActive() || in_menu_bar;
+    }
 
     /* The world layers, under every panel and over the game picture. */
     if (!o->single && zdbg_world_any_on()) {
@@ -1544,8 +1721,33 @@ const ZrGpuUiList *zdbg_overlay_build(ZdbgOverlay *o) {
     float menu_height = o->visible && !o->single ? ImGui::GetFrameHeight() : 0.0f;
     if (!o->single && o->page_open)
         draw_page(o);
-    if (!o->single && o->visible)
+    if (!o->single && o->visible) {
         draw_panels(o);
+        if (o->nav_focus && !o->page_open) {
+            bool any_open = false;
+            for (const zdbg_registry::Panel &panel : zdbg_registry::panels()) {
+                if (panel_allowed(panel) && o->states[panel.id].open) {
+                    any_open = true;
+                    break;
+                }
+            }
+            if (o->want_initial_focus) {
+                o->want_initial_focus = false;
+                if (!any_open)
+                    focus_main_menu_bar();
+                else if (ImGui::GetIO().BackendFlags & ImGuiBackendFlags_HasGamepad)
+                    ImGui::SetNavCursorVisibleAfterMove();
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false) && !ImGui::IsAnyItemActive() &&
+                !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+                focus_main_menu_bar();
+            } else if (!had_popup_or_active && !o->wait_cancel_release && !ImGui::IsAnyItemActive() &&
+                       !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
+                       ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+                zdbg_overlay_set_visible(o, false);
+            }
+        }
+    }
     /* The problems' notice and mark, over the panels and also while they are hidden. */
     if (o->marks && !o->single)
         zdbg_problems_draw_marks(zdbg_game_changes_allowed(), menu_height);

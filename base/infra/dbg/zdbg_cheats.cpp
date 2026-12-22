@@ -99,6 +99,8 @@ struct CheatsPanelState {
     std::vector<StatEntry> stats;
 
     int selected_member_id = -1; /* -1 = all party */
+    int active_tab = 0;
+    int pending_tab = -1;
 };
 
 std::unordered_map<std::string, std::unique_ptr<CheatsPanelState>> &panels_store() {
@@ -184,7 +186,7 @@ void draw_multipliers_tab(CheatsPanelState &st) {
         draw_help(m.help_key);
 
         int value = cur;
-        ImGui::SetNextItemWidth(160.0f);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.5f);
         if (ImGui::SliderInt("##slider", &value, m.min_value, m.max_value, "x%d")) {
             value = std::clamp(value, m.min_value, m.max_value);
             if (value != cur) {
@@ -259,7 +261,7 @@ void draw_values_tab(CheatsPanelState &st) {
             draw_help(g.help_key);
 
             ImGui::BeginDisabled(!available);
-            ImGui::SetNextItemWidth(110.0f);
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.5f);
             if (ImGui::InputInt("##step", &g.step, 100, 1000))
                 g.step = std::clamp(g.step, 1, INT_MAX);
             ImGui::SameLine();
@@ -323,7 +325,7 @@ void draw_values_tab(CheatsPanelState &st) {
                 break;
             }
         }
-        ImGui::SetNextItemWidth(200.0f);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 15.0f);
         if (ImGui::BeginCombo(zstr_get("cheats.target.label"), preview)) {
             const bool all_sel = st.selected_member_id == -1;
             if (ImGui::Selectable(zstr_get("cheats.target.all_party"), all_sel))
@@ -391,7 +393,7 @@ void draw_values_tab(CheatsPanelState &st) {
             draw_help(mv.help_key);
 
             ImGui::BeginDisabled(!available);
-            ImGui::SetNextItemWidth(110.0f);
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.5f);
             if (ImGui::InputInt("##step", &mv.step, 100, 1000))
                 mv.step = std::clamp(mv.step, 1, INT_MAX);
             if (!mv.add_only) {
@@ -446,10 +448,13 @@ void draw_values_tab(CheatsPanelState &st) {
             };
 
             if (ImGui::BeginTable("##cheat_stats", 4, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingFixedFit)) {
+                const float em = ImGui::GetFontSize();
                 ImGui::TableSetupColumn(zstr_get("cheats.stats.col_stat"), ImGuiTableColumnFlags_WidthStretch);
-                ImGui::TableSetupColumn(zstr_get("cheats.stats.col_value"), ImGuiTableColumnFlags_WidthFixed, 68.0f);
-                ImGui::TableSetupColumn(zstr_get("cheats.stats.col_step"), ImGuiTableColumnFlags_WidthFixed, 82.0f);
-                ImGui::TableSetupColumn("##actions", ImGuiTableColumnFlags_WidthFixed, 68.0f);
+                ImGui::TableSetupColumn(zstr_get("cheats.stats.col_value"), ImGuiTableColumnFlags_WidthFixed,
+                                        em * 5.2f);
+                ImGui::TableSetupColumn(zstr_get("cheats.stats.col_step"), ImGuiTableColumnFlags_WidthFixed,
+                                        em * 6.3f);
+                ImGui::TableSetupColumn("##actions", ImGuiTableColumnFlags_WidthFixed, em * 5.2f);
                 ImGui::TableHeadersRow();
 
                 for (size_t i = 0; i < st.stats.size(); i++) {
@@ -484,7 +489,7 @@ void draw_values_tab(CheatsPanelState &st) {
 
                     ImGui::BeginDisabled(!available);
                     ImGui::TableNextColumn();
-                    ImGui::SetNextItemWidth(76.0f);
+                    ImGui::SetNextItemWidth(em * 5.8f);
                     if (ImGui::InputInt("##step", &se.step, 0, 0))
                         se.step = std::clamp(se.step, 1, 99999);
 
@@ -508,22 +513,60 @@ void draw_cheats_panel(void *user) {
     if (!st)
         return;
 
+    const bool has_toggles = !st->toggles.empty();
+    const bool has_mult = !st->multipliers.empty();
+    const bool has_values =
+        !st->globals.empty() || !st->member_values.empty() || !st->stats.empty() || st->heal_party;
+    int tab_ids[3];
+    int tab_count = 0;
+    if (has_toggles)
+        tab_ids[tab_count++] = 0;
+    if (has_mult)
+        tab_ids[tab_count++] = 1;
+    if (has_values)
+        tab_ids[tab_count++] = 2;
+
+    /* Allow LB/RB tab cycling on a gamepad when focused inside the Cheats panel. */
+    if (tab_count > 1 && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive() &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        const bool prev = ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) && !ImGui::IsKeyDown(ImGuiKey_GamepadBack);
+        const bool next = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false);
+        if (prev || next) {
+            int pos = 0;
+            for (int i = 0; i < tab_count; i++) {
+                if (tab_ids[i] == st->active_tab) {
+                    pos = i;
+                    break;
+                }
+            }
+            pos = (pos + (next ? 1 : tab_count - 1)) % tab_count;
+            st->pending_tab = tab_ids[pos];
+        }
+    }
+
+    auto tab_flags = [&](int id) -> ImGuiTabItemFlags {
+        return st->pending_tab == id ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+    };
+
     if (ImGui::BeginTabBar("##cheats_tabs")) {
-        if (!st->toggles.empty() && ImGui::BeginTabItem(zstr_get("cheats.tab.combat_field"))) {
+        if (has_toggles && ImGui::BeginTabItem(zstr_get("cheats.tab.combat_field"), nullptr, tab_flags(0))) {
+            st->active_tab = 0;
             draw_toggles_tab(*st);
             ImGui::EndTabItem();
         }
-        if (!st->multipliers.empty() && ImGui::BeginTabItem(zstr_get("cheats.tab.multipliers"))) {
+        if (has_mult && ImGui::BeginTabItem(zstr_get("cheats.tab.multipliers"), nullptr, tab_flags(1))) {
+            st->active_tab = 1;
             draw_multipliers_tab(*st);
             ImGui::EndTabItem();
         }
-        if ((!st->globals.empty() || !st->member_values.empty() || !st->stats.empty() || st->heal_party) &&
-            ImGui::BeginTabItem(zstr_get("cheats.tab.values"))) {
+        if (has_values && ImGui::BeginTabItem(zstr_get("cheats.tab.values"), nullptr, tab_flags(2))) {
+            st->active_tab = 2;
             draw_values_tab(*st);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
     }
+    st->pending_tab = -1;
 }
 
 } // namespace

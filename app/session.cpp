@@ -698,7 +698,13 @@ bool handle_event(Session *s, ZpEvent &event) {
         }
         return true;
     }
-    bool used = s->overlay && zdbg_overlay_event(s->overlay, &event);
+    bool used = false;
+    if (s->overlay) {
+        if (!game_menu_is_open(s->menu) || zdbg_overlay_page_open(s->overlay))
+            used = zdbg_overlay_event(s->overlay, &event);
+        else if (release)
+            zdbg_overlay_event(s->overlay, &event);
+    }
     /* Then the settings over the game. The game gets no press while they are open, also none that they have no use
      * for; what is let go and the sticks' travel go on, so that nothing stays held. */
     if (game_menu_is_open(s->menu)) {
@@ -1200,10 +1206,14 @@ bool control_settings(void *user, bool down) {
      * go. The key closes the note. */
     if (s->bug_note_open)
         zdbg_overlay_set_page_open(s->overlay, false);
-    else if (!game_menu_is_open(s->menu) && zdbg_overlay_takes_input(s->overlay))
+    else if (!game_menu_is_open(s->menu) && s->overlay &&
+             (zdbg_overlay_page_open(s->overlay) || zdbg_overlay_wants_text_input(s->overlay)))
         return false;
-    else
+    else {
+        if (!game_menu_is_open(s->menu) && s->overlay)
+            zdbg_overlay_set_nav_focus(s->overlay, false);
         game_menu_press(s->menu);
+    }
     return true;
 }
 

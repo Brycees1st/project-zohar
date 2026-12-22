@@ -14,7 +14,8 @@ namespace {
 
 /* The sources are the platform's: F1, Escape, F5 to F9, F11 by scancode name. See the header for how to add one. */
 const ProgramControlDef kProgramControls[] = {
-    {"overlay", "key:F1", PROGRAM_CONTROL_ALWAYS},
+    /* The combination beside F1, mirroring settings' rightshoulder&start for handhelds and controllers. */
+    {"overlay", "key:F1 pad:leftshoulder&pad:back", PROGRAM_CONTROL_ALWAYS | PROGRAM_CONTROL_YIELDS},
     /* The combination beside the guide button, which the system or Steam may keep for itself. */
     {"settings", "key:Escape pad:guide pad:rightshoulder&pad:start", PROGRAM_CONTROL_ALWAYS | PROGRAM_CONTROL_YIELDS},
     {"window_mode", "key:F11", PROGRAM_CONTROL_ALWAYS},

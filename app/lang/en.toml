@@ -971,9 +971,15 @@
 
 # Debug panels: menu groups, layouts, watched values and tester tools.
 "overlay.menu.layout" = "Layout"
+"overlay.menu.scale" = "Scale"
 "overlay.menu.close_all" = "Close every panel"
 "overlay.menu.forget_places" = "Put the panels back in their first places"
 "overlay.menu.dev" = "dev"
+"overlay.nav.menu" = "Gamepad: Menu"
+"overlay.nav.game" = "Gamepad: Game"
+"overlay.nav.menu.tip" = "Controller navigates F1 menus (game input paused). Click or press Select to pass controller input to the game."
+"overlay.nav.game.tip" = "Controller goes to the game while panels stay open. Click to navigate F1 menus with the controller."
+"overlay.nav.hint" = "D-Pad: Move · A: Select · B: Back · Y: Menu · Select: Game"
 "overlay.group.cheats" = "Cheats"
 "overlay.group.test" = "Test"
 "overlay.group.problems" = "Problems"

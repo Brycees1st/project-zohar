@@ -969,9 +969,15 @@
 
 # Paneles de depuración: grupos del menú, disposiciones, valores vigilados y herramientas de prueba.
 "overlay.menu.layout" = "Disposición"
+"overlay.menu.scale" = "Escala"
 "overlay.menu.close_all" = "Cerrar todos los paneles"
 "overlay.menu.forget_places" = "Devolver los paneles a sus primeros sitios"
 "overlay.menu.dev" = "dev"
+"overlay.nav.menu" = "Mando: Menú"
+"overlay.nav.game" = "Mando: Juego"
+"overlay.nav.menu.tip" = "El mando navega los menús de F1 (entrada al juego pausada). Haz clic o pulsa Select para devolver el mando al juego."
+"overlay.nav.game.tip" = "El mando va al juego mientras los paneles siguen abiertos. Haz clic para navegar los menús de F1 con el mando."
+"overlay.nav.hint" = "Cruceta: Mover · A: Elegir · B: Atrás · Y: Menú · Select: Juego"
 "overlay.group.cheats" = "Trucos"
 "overlay.group.test" = "Pruebas"
 "overlay.group.problems" = "Problemas"

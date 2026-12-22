@@ -597,7 +597,7 @@ int main(int argc, char **argv) {
         InputOptions p;
         input_register_options(r3, nullptr, &p);
         InputRuntime *prt = input_start(&p, log);
-        CHECK_TEXT(program_sources_format(input_program_sources(prt, "overlay")), "key:F1");
+        CHECK_TEXT(program_sources_format(input_program_sources(prt, "overlay")), "key:F1 pad:leftshoulder&pad:back");
         CHECK_TEXT(program_sources_format(input_program_sources(prt, "settings")),
                    "key:Escape pad:guide pad:rightshoulder&pad:start");
         ZTEST_CHECK(input_program_sources(prt, "next_profile").empty());
@@ -622,9 +622,10 @@ int main(int argc, char **argv) {
         ZTEST_CHECK_EQ(input_resolve(prt, INPUT_SWAP), Z_OK);
         event(ZP_EVENT_KEY_UP, 68);
         CHECK_TEXT(program_sources_format(input_program_sources(prt, "overlay")), "key:F11");
-        CHECK_TEXT(program_sources_format(input_program_sources(prt, "window_mode")), "key:F1");
+        CHECK_TEXT(program_sources_format(input_program_sources(prt, "window_mode")),
+                   "key:F1 pad:leftshoulder&pad:back");
         ZTEST_CHECK_EQ(input_program_reset_all(prt), Z_OK);
-        CHECK_TEXT(program_sources_format(input_program_sources(prt, "overlay")), "key:F1");
+        CHECK_TEXT(program_sources_format(input_program_sources(prt, "overlay")), "key:F1 pad:leftshoulder&pad:back");
         /* A game control that takes a program control's key: asked, and swapped with the program control. */
         ZTEST_CHECK_EQ(input_capture_begin(prt, ZI_PROFILE_KEYBOARD, kSquare, true, 0), Z_OK);
         event(ZP_EVENT_KEY_DOWN, 58); /* F1 */
@@ -633,7 +634,7 @@ int main(int argc, char **argv) {
                     pending.others[0].id == "overlay");
         ZTEST_CHECK_EQ(input_resolve(prt, INPUT_SWAP), Z_OK);
         event(ZP_EVENT_KEY_UP, 58);
-        ZTEST_CHECK(input_program_sources(prt, "overlay").size() == 1 && input_program_sources(prt, "overlay")[0].code == KEY_C);
+        ZTEST_CHECK(input_program_sources(prt, "overlay").size() == 2 && input_program_sources(prt, "overlay")[1].code == KEY_C);
         ZTEST_CHECK_EQ(count_of(prt, ZI_PROFILE_KEYBOARD, kSquare), 1);
         ZTEST_CHECK_EQ(input_resolve(prt, INPUT_SWAP), Z_ERROR_NOT_FOUND); /* nothing waits */
         input_program_reset_all(prt);
@@ -736,6 +737,18 @@ int main(int argc, char **argv) {
         ZTEST_CHECK_EQ(n.settings, 1);
         for (const char *name : {"pad:start", "pad:back", "pad:leftshoulder", "pad:rightshoulder"})
             pad_button(name, false);
+        /* Left shoulder and back opens the F1 overlay in that order and alone, without colliding with soft reset. */
+        ZTEST_CHECK_EQ(n.overlay, 0);
+        ZTEST_CHECK(!pad_button("pad:leftshoulder", true));
+        ZTEST_CHECK(pad_button("pad:back", true));
+        ZTEST_CHECK_EQ(n.overlay, 1);
+        pad_button("pad:back", false);
+        pad_button("pad:leftshoulder", false);
+        ZTEST_CHECK(!pad_button("pad:back", true));
+        ZTEST_CHECK(!pad_button("pad:leftshoulder", true));
+        ZTEST_CHECK_EQ(n.overlay, 1);
+        pad_button("pad:leftshoulder", false);
+        pad_button("pad:back", false);
         ZTEST_CHECK(program_controls_trigger(pc, "overlay", true));
         ZTEST_CHECK(!program_controls_trigger(pc, "faster", true)); /* no handler */
         input_stop(prt);
