@@ -16,13 +16,25 @@ extern "C" {
 
 namespace zv {
 
-/* Reusable planar scratch buffers so frame conversion allocates nothing during playback. */
+struct ConvertPool;
+
+/* Reusable per-movie scratch buffers (single-threaded SD strip + lazy worker pool with
+ * per-thread L2-resident strip buffers for HD/4K frames) so frame conversion allocates nothing
+ * during playback. */
 struct ConvertScratch {
-    std::vector<float> y;
-    std::vector<float> u;
-    std::vector<float> v;
-    std::vector<float> yc;
-    std::vector<float> tmp;
+    std::vector<int16_t> y;
+    std::vector<int16_t> y_deb;
+    std::vector<int16_t> u;
+    std::vector<int16_t> v;
+    std::vector<uint8_t> yc;
+    ConvertPool *pool = nullptr;
+
+    ConvertScratch() = default;
+    ~ConvertScratch();
+    ConvertScratch(const ConvertScratch &) = delete;
+    ConvertScratch &operator=(const ConvertScratch &) = delete;
+    ConvertScratch(ConvertScratch &&other) noexcept;
+    ConvertScratch &operator=(ConvertScratch &&other) noexcept;
 };
 
 /* Converts planar 8-bit YUV (4:2:0, 4:2:2 or 4:4:4) into RGBA with alpha 128, applying options

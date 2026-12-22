@@ -176,6 +176,10 @@ zohar_test(test_zv_sfd test_zv_sfd.cpp)
 
 zohar_test(test_zv_filter test_zv_filter.cpp)
 target_include_directories(test_zv_filter PRIVATE ${PROJECT_SOURCE_DIR}/base/services/video)
+if(ZOHAR_HAVE_FFMPEG)
+    target_compile_definitions(test_zv_filter PRIVATE ZOHAR_HAVE_FFMPEG)
+    target_link_libraries(test_zv_filter PRIVATE zohar_ffmpeg)
+endif()
 # Replacement movies with their sound, paced by their time, and the export of a movie's form.
 zohar_test(test_zv_movie_sound test_zv_movie_sound.cpp)
 set_tests_properties(test_zv_movie_sound PROPERTIES SKIP_RETURN_CODE 77)
